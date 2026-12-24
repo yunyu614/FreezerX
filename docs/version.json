@@ -1,6 +1,6 @@
 {
-  "versionName": "1.0.1",
-  "versionCode": 101,
-  "changelog": "• 底层解冻响应提速 3 倍（亮屏轮询缩短至 0.5 秒）\n• 顶部微胶囊默认置顶自适应尺寸、记住拖动位置、取消误触展开\n• 全厂商系统与预装应用默认自由运行，硬排除时钟/天气/日历\n• 托管页卡片去除点击方形阴影，底栏滑动改为单次清脆震动\n• 关于页新增可折叠作者 QQ 13928487 二维码，版权与免责声明独立成页\n• 精修新手教程大字号排版，支持刷机/换机前自助解绑本机",
-  "downloadUrl": "https://github.com/yunyu614/FreezerX/releases/download/v1.0.1/FreezerX-v1.0.1-release.apk"
+  "versionName": "1.0.2",
+  "versionCode": 102,
+  "changelog": "• 顶部微胶囊固定置顶 + 穿透触控（不挡通知栏下拉）+ 宽度收窄 30% 避开状态栏网速\n• 应用托管子选项新增「全部」并默认选中，搜索第三方与系统预装一步到位\n• 优化大字体手机排版与卡片内存文案紧凑化，彻底告别文字截断",
+  "downloadUrl": "https://github.com/yunyu614/FreezerX/releases/download/v1.0.2/FreezerX-v1.0.2-release.apk"
 }
