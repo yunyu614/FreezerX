@@ -1,0 +1,487 @@
+package dev.freezerx.app.power
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.os.Build
+import android.os.PowerManager
+import dev.freezerx.app.channel.ClientChannel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/** Daily aggregated screen-on / screen-off average drain for the 7-day trend bar chart. */
+data class DailyPowerTrend(
+    val dayLabel: String,
+    val avgScreenOnW: Double,
+    val avgScreenOffW: Double,
+    val screenOnMs: Long,
+)
+
+/** Live telemetry state observed by the UI and the persistent notification bar. */
+data class PowerLiveState(
+    val powerW: Double = 0.0,
+    val peakChargeW: Double = 0.0,
+    val currentMa: Int = 0,
+    val voltageV: Double = 0.0,
+    val tempC: Double = 0.0,
+    val level: Int = 0,
+    val charging: Boolean = false,
+    val screenOn: Boolean = true,
+    val cycleCount: Int = -1,
+    val chargeFullMah: Int = -1,
+    val chargeDesignMah: Int = -1,
+    val activeCycle: ChargeCycleRecord? = null,
+    val recentSamples: List<PowerSample> = emptyList(),
+    val recentSlices: List<AppUsageSlice> = emptyList(),
+    val historyCycles: List<ChargeCycleRecord> = emptyList(),
+    val dailyTrends: List<DailyPowerTrend> = emptyList(),
+    val dualCellEnabled: Boolean = false,
+    val notificationEnabled: Boolean = false,
+    val overlayEnabled: Boolean = false,
+    val statusBarWattIcon: Boolean = false,
+    val standbyAlertEnabled: Boolean = true,
+    val abnormalStandbyMessage: String? = null,
+) {
+    val healthPercent: Int?
+        get() = if (chargeFullMah > 0 && chargeDesignMah > 0) {
+            ((chargeFullMah * 100.0) / chargeDesignMah).roundToInt().coerceIn(1, 105)
+        } else null
+}
+
+/**
+ * Samples real-time battery power, integrates energy into discharge cycles and per-app foreground
+ * slices, and exposes live + historical power telemetry for charts and notifications.
+ */
+class PowerMonitor private constructor(private val context: Context) {
+    private val prefs = context.getSharedPreferences("freezerx_power_prefs", Context.MODE_PRIVATE)
+    private val db = PowerDatabase(context)
+    private val batteryManager = context.getSystemService(BatteryManager::class.java)
+    private val powerManager = context.getSystemService(PowerManager::class.java)
+
+    private val _state = MutableStateFlow(
+        PowerLiveState(
+            dualCellEnabled = prefs.getBoolean(KEY_DUAL_CELL, false),
+            notificationEnabled = prefs.getBoolean(KEY_NOTIFY, false),
+            overlayEnabled = prefs.getBoolean(KEY_OVERLAY, false),
+            statusBarWattIcon = false,
+            standbyAlertEnabled = prefs.getBoolean(KEY_STANDBY_ALERT, true),
+        ),
+    )
+    val state: StateFlow<PowerLiveState> = _state.asStateFlow()
+
+    @Volatile
+    private var lastSampleTs = 0L
+
+    @Volatile
+    private var currentCycle: ChargeCycleRecord? = null
+
+    @Volatile
+    private var activeSlicePkg: String? = null
+    private var activeSliceStartTs = 0L
+    private var activeSliceEnergyMwh = 0.0
+    private var activeSlicePowerSum = 0L
+    private var activeSliceTempSum = 0L
+    private var activeSliceCount = 0
+
+    private var highStandbySince = 0L
+    private var lastPruneTs = 0L
+
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_POWER_DISCONNECTED -> startNewCycle()
+                Intent.ACTION_POWER_CONNECTED -> finalizeCurrentSlice(System.currentTimeMillis())
+                Intent.ACTION_SCREEN_OFF -> {
+                    finalizeCurrentSlice(System.currentTimeMillis())
+                    highStandbySince = 0L
+                }
+                Intent.ACTION_SCREEN_ON -> highStandbySince = 0L
+            }
+            sampleNow()
+        }
+    }
+
+    init {
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        runCatching { context.registerReceiver(receiver, filter) }
+        val latestCycles = db.queryCycles(30)
+        currentCycle = latestCycles.firstOrNull()
+        _state.value = _state.value.copy(
+            activeCycle = currentCycle,
+            historyCycles = latestCycles,
+        )
+        sampleNow()
+    }
+
+    fun setDualCell(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DUAL_CELL, enabled).apply()
+        _state.value = _state.value.copy(dualCellEnabled = enabled)
+        sampleNow()
+    }
+
+    fun setNotificationEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_NOTIFY, enabled).apply()
+        _state.value = _state.value.copy(notificationEnabled = enabled)
+        dev.freezerx.app.root.RootFreezerController.get(context).syncConfigNow()
+    }
+
+    fun setOverlayEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_OVERLAY, enabled).apply()
+        _state.value = _state.value.copy(overlayEnabled = enabled)
+        dev.freezerx.app.root.RootFreezerController.get(context).syncConfigNow()
+    }
+
+    /** Ingests continuous power samples recorded by freezerx-daemon while the app was closed. */
+    fun ingestDaemonPowerLog() {
+        val file = java.io.File("/data/adb/freezerx/power_samples.csv")
+        if (!file.canRead()) return
+        val lastIngested = prefs.getLong(KEY_LAST_DAEMON_TS, 0L)
+        var maxTs = lastIngested
+        runCatching {
+            file.useLines { lines ->
+                for (line in lines) {
+                    val p = line.split(',')
+                    if (p.size < 9) continue
+                    val ts = p[0].toLongOrNull() ?: continue
+                    if (ts <= lastIngested) continue
+                    db.insertSample(
+                        PowerSample(
+                            timestamp = ts,
+                            level = p[1].toIntOrNull() ?: 0,
+                            powerMw = p[2].toIntOrNull() ?: 0,
+                            currentMa = p[3].toIntOrNull() ?: 0,
+                            voltageMv = p[4].toIntOrNull() ?: 3850,
+                            tempDeciC = p[5].toIntOrNull() ?: 300,
+                            screenOn = p[6] == "1",
+                            charging = p[7] == "1",
+                            foregroundPackage = null,
+                            frozenCount = p[8].toIntOrNull() ?: 0,
+                        ),
+                    )
+                    if (ts > maxTs) maxTs = ts
+                }
+            }
+        }
+        if (maxTs > lastIngested) prefs.edit().putLong(KEY_LAST_DAEMON_TS, maxTs).apply()
+    }
+
+    fun setStatusBarWattIcon(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_WATT_ICON, enabled).apply()
+        _state.value = _state.value.copy(statusBarWattIcon = enabled)
+    }
+
+    fun setStandbyAlertEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_STANDBY_ALERT, enabled).apply()
+        _state.value = _state.value.copy(standbyAlertEnabled = enabled)
+    }
+
+    /** Updates hardware battery health metrics read by the root daemon from sysfs. */
+    fun updateBatteryHealth(cycleCount: Int, chargeFullUah: Int, chargeDesignUah: Int) {
+        val fullMah = if (chargeFullUah > 20_000) chargeFullUah / 1000 else chargeFullUah
+        val designMah = if (chargeDesignUah > 20_000) chargeDesignUah / 1000 else chargeDesignUah
+        val cur = _state.value
+        if (cur.cycleCount != cycleCount || cur.chargeFullMah != fullMah || cur.chargeDesignMah != designMah) {
+            _state.value = cur.copy(
+                cycleCount = cycleCount,
+                chargeFullMah = fullMah,
+                chargeDesignMah = designMah,
+            )
+        }
+    }
+
+    /**
+     * Device-sticky universal current unit detector across all Android OEMs:
+     *  - Xiaomi / Pixel / most AOSP kernels report microamps (uA, e.g. 800,000 = 800 mA).
+     *  - OPPO / OnePlus / Realme / some Huawei / Honor / Samsung kernels report milliamps (mA, e.g. 800).
+     *  - Once any reading >= 15,000 is seen, permanently locks to uA (preventing 1000x spikes on idle).
+     *  - If screen is on and 3 consecutive samples stay in 80..12,000 without ever seeing >= 15,000,
+     *    auto-switches to mA so any OEM reporting mA works out of the box.
+     */
+    private var detectedMicroAmps: Boolean = run {
+        val brand = "${Build.BRAND} ${Build.MANUFACTURER}".lowercase()
+        val prefersMa = brand.contains("oppo") || brand.contains("oneplus") || brand.contains("realme") ||
+            brand.contains("oplus") || brand.contains("huawei") || brand.contains("honor")
+        prefs.getBoolean(KEY_UNIT_UA, !prefersMa)
+    }
+    private var everSawUa: Boolean = prefs.getBoolean(KEY_UNIT_UA_LOCKED, false)
+    private var lowScreenOnStreak: Int = 0
+
+    private fun toMilliAmps(rawCurrent: Int, screenOn: Boolean): Double {
+        val absRaw = abs(rawCurrent)
+        if (absRaw >= 15_000) {
+            if (!detectedMicroAmps || !everSawUa) {
+                detectedMicroAmps = true
+                everSawUa = true
+                prefs.edit().putBoolean(KEY_UNIT_UA, true).putBoolean(KEY_UNIT_UA_LOCKED, true).apply()
+            }
+            lowScreenOnStreak = 0
+        } else if (detectedMicroAmps && !everSawUa && screenOn && absRaw in 80..12_000) {
+            lowScreenOnStreak++
+            if (lowScreenOnStreak >= 3) {
+                detectedMicroAmps = false
+                prefs.edit().putBoolean(KEY_UNIT_UA, false).apply()
+            }
+        }
+        return if (detectedMicroAmps) absRaw / 1000.0 else absRaw.toDouble()
+    }
+
+    /** Takes one battery measurement, updates cycle & app slice integrals, and refreshes state. */
+    @Synchronized
+    fun sampleNow(): PowerSample {
+        val now = System.currentTimeMillis()
+        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: 0
+        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100)?.takeIf { it > 0 } ?: 100
+        val pct = ((level * 100f) / scale).roundToInt().coerceIn(0, 100)
+        val rawVoltage = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 3850) ?: 3850
+        val voltageMv = if (rawVoltage in 1..20) rawVoltage * 1000 else rawVoltage
+        val tempDeciC = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 300) ?: 300
+        val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_DISCHARGING)
+            ?: BatteryManager.BATTERY_STATUS_DISCHARGING
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+
+        val snap = ClientChannel.get().snapshot.value
+        val screenOn = snap?.screenOn ?: (powerManager?.isInteractive != false)
+        val rawCurrent = batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0
+        val magnitudeMa = toMilliAmps(rawCurrent, screenOn)
+        val multiplier = if (_state.value.dualCellEnabled) 2.0 else 1.0
+        val signedMa = ((if (charging) -magnitudeMa else magnitudeMa) * multiplier).roundToInt()
+        val powerMw = ((signedMa * (voltageMv / 1000.0))).roundToInt()
+
+        val fgPkg = if (screenOn) snap?.foregroundPackage else null
+        val frozenCount = snap?.stats?.frozen ?: 0
+
+        val sample = PowerSample(
+            timestamp = now,
+            level = pct,
+            powerMw = powerMw,
+            currentMa = signedMa,
+            voltageMv = voltageMv,
+            tempDeciC = tempDeciC,
+            screenOn = screenOn,
+            charging = charging,
+            foregroundPackage = fgPkg,
+            frozenCount = frozenCount,
+        )
+        db.insertSample(sample)
+
+        val deltaMs = if (lastSampleTs in 1 until now) (now - lastSampleTs).coerceAtMost(120_000L) else 0L
+        lastSampleTs = now
+
+        if (deltaMs > 0) {
+            updateCycle(now, pct, powerMw, tempDeciC, screenOn, charging, deltaMs)
+            updateAppSlice(now, fgPkg, powerMw, tempDeciC, screenOn, charging, deltaMs)
+            checkStandbyAnomaly(now, powerMw, screenOn, charging, snap)
+        } else if (currentCycle == null) {
+            startNewCycle(pct, tempDeciC, now)
+        }
+
+        if (now - lastPruneTs > 3_600_000L) {
+            lastPruneTs = now
+            db.pruneOld(now)
+        }
+
+        val windowStart = now - 6L * 3_600_000L
+        val cycles = db.queryCycles(30)
+        val liveW = powerMw / 1000.0
+        val nextPeakCharge = if (charging) maxOf(_state.value.peakChargeW, abs(liveW)) else 0.0
+        _state.value = _state.value.copy(
+            powerW = liveW,
+            peakChargeW = nextPeakCharge,
+            currentMa = signedMa,
+            voltageV = voltageMv / 1000.0,
+            tempC = tempDeciC / 10.0,
+            level = pct,
+            charging = charging,
+            screenOn = screenOn,
+            activeCycle = currentCycle,
+            recentSamples = db.querySamples(windowStart, now, 240),
+            recentSlices = db.querySlices(windowStart, now),
+            historyCycles = cycles,
+            dailyTrends = buildDailyTrends(cycles),
+        )
+        return sample
+    }
+
+    private fun buildDailyTrends(cycles: List<ChargeCycleRecord>): List<DailyPowerTrend> {
+        val fmt = java.text.SimpleDateFormat("MM/dd", java.util.Locale.getDefault())
+        return cycles
+            .groupBy { fmt.format(java.util.Date(it.startTs)) }
+            .entries
+            .take(7)
+            .map { (day, list) ->
+                val onMs = list.sumOf { it.screenOnMs }
+                val offMs = list.sumOf { it.screenOffMs }
+                val onMwh = list.sumOf { it.screenOnMwh }
+                val offMwh = list.sumOf { it.screenOffMwh }
+                val onW = if (onMs > 10_000) (onMwh / (onMs / 3_600_000.0)) / 1000.0 else 0.0
+                val offW = if (offMs > 10_000) (offMwh / (offMs / 3_600_000.0)) / 1000.0 else 0.0
+                DailyPowerTrend(day, onW, offW, onMs)
+            }
+            .reversed()
+    }
+
+    fun queryWindow(fromTs: Long, toTs: Long = System.currentTimeMillis()): Pair<List<PowerSample>, List<AppUsageSlice>> =
+        db.querySamples(fromTs, toTs, 240) to db.querySlices(fromTs, toTs)
+
+    fun summarizeApps(slices: List<AppUsageSlice>): List<AppPowerSummary> {
+        // Only include real discharge slices (energyMwh > 0) so charging periods never pollute power ranking with 0W rows.
+        val dischargeSlices = slices.filter { it.energyMwh > 0.01 && it.avgPowerMw > 0 }
+        val grouped = dischargeSlices.groupBy { it.packageName }
+        return grouped.map { (pkg, list) ->
+            val dur = list.sumOf { (it.endTs - it.startTs).coerceAtLeast(0L) }
+            val energy = list.sumOf { it.energyMwh }
+            val avgW = if (dur > 1_000L) (energy / (dur / 3_600_000.0)) / 1000.0 else list.map { it.avgPowerMw / 1000.0 }.average()
+            val avgTemp = list.map { it.avgTempDeciC / 10.0 }.average()
+            AppPowerSummary(pkg, dur, energy, avgW, avgTemp)
+        }.sortedByDescending { it.energyMwh }
+    }
+
+    private fun startNewCycle(level: Int = _state.value.level, tempDeciC: Int = (_state.value.tempC * 10).roundToInt(), now: Long = System.currentTimeMillis()) {
+        val fresh = ChargeCycleRecord(
+            id = 0,
+            startTs = now,
+            endTs = now,
+            startLevel = level,
+            endLevel = level,
+            screenOnMs = 0,
+            screenOffMs = 0,
+            screenOnMwh = 0.0,
+            screenOffMwh = 0.0,
+            maxTempDeciC = tempDeciC,
+        )
+        val id = db.saveCycle(fresh)
+        currentCycle = fresh.copy(id = id)
+    }
+
+    private fun updateCycle(now: Long, level: Int, powerMw: Int, tempDeciC: Int, screenOn: Boolean, charging: Boolean, deltaMs: Long) {
+        val cycle = currentCycle ?: run {
+            startNewCycle(level, tempDeciC, now)
+            return
+        }
+        if (charging) return
+        val energyMwh = (powerMw.coerceAtLeast(0) * (deltaMs / 3_600_000.0))
+        val updated = cycle.copy(
+            endTs = now,
+            endLevel = level,
+            screenOnMs = cycle.screenOnMs + if (screenOn) deltaMs else 0L,
+            screenOffMs = cycle.screenOffMs + if (!screenOn) deltaMs else 0L,
+            screenOnMwh = cycle.screenOnMwh + if (screenOn) energyMwh else 0.0,
+            screenOffMwh = cycle.screenOffMwh + if (!screenOn) energyMwh else 0.0,
+            maxTempDeciC = maxOf(cycle.maxTempDeciC, tempDeciC),
+        )
+        db.saveCycle(updated)
+        currentCycle = updated
+    }
+
+    private fun updateAppSlice(now: Long, pkg: String?, powerMw: Int, tempDeciC: Int, screenOn: Boolean, charging: Boolean, deltaMs: Long) {
+        if (!screenOn || pkg.isNullOrBlank()) {
+            finalizeCurrentSlice(now)
+            return
+        }
+        if (activeSlicePkg != pkg) {
+            finalizeCurrentSlice(now)
+            activeSlicePkg = pkg
+            activeSliceStartTs = now - deltaMs
+            activeSliceEnergyMwh = 0.0
+            activeSlicePowerSum = 0L
+            activeSliceTempSum = 0L
+            activeSliceCount = 0
+        }
+        val mwh = if (!charging) powerMw.coerceAtLeast(0) * (deltaMs / 3_600_000.0) else 0.0
+        activeSliceEnergyMwh += mwh
+        activeSlicePowerSum += powerMw.coerceAtLeast(0)
+        activeSliceTempSum += tempDeciC
+        activeSliceCount++
+        // Flush periodically so live charts stay up to date even during long single-app sessions.
+        if (now - activeSliceStartTs >= 60_000L) {
+            finalizeCurrentSlice(now)
+            activeSlicePkg = pkg
+            activeSliceStartTs = now
+        }
+    }
+
+    private fun finalizeCurrentSlice(now: Long) {
+        val pkg = activeSlicePkg ?: return
+        if (activeSliceCount > 0 && now - activeSliceStartTs >= 3_000L) {
+            db.insertSlice(
+                AppUsageSlice(
+                    startTs = activeSliceStartTs,
+                    endTs = now,
+                    packageName = pkg,
+                    energyMwh = activeSliceEnergyMwh,
+                    avgPowerMw = (activeSlicePowerSum / activeSliceCount).toInt(),
+                    avgTempDeciC = (activeSliceTempSum / activeSliceCount).toInt(),
+                ),
+            )
+        }
+        activeSlicePkg = null
+        activeSliceEnergyMwh = 0.0
+        activeSlicePowerSum = 0L
+        activeSliceTempSum = 0L
+        activeSliceCount = 0
+    }
+
+    private fun checkStandbyAnomaly(
+        now: Long,
+        powerMw: Int,
+        screenOn: Boolean,
+        charging: Boolean,
+        snap: dev.freezerx.common.runtime.RuntimeSnapshot?,
+    ) {
+        if (screenOn || charging || !_state.value.standbyAlertEnabled) {
+            highStandbySince = 0L
+            if (_state.value.abnormalStandbyMessage != null) {
+                _state.value = _state.value.copy(abnormalStandbyMessage = null)
+            }
+            return
+        }
+        if (powerMw >= STANDBY_ALERT_MW) {
+            if (highStandbySince == 0L) highStandbySince = now
+            if (now - highStandbySince >= STANDBY_ALERT_DURATION_MS) {
+                val culprits = snap?.apps
+                    ?.filter { it.state != dev.freezerx.common.runtime.EngineState.FROZEN }
+                    ?.take(3)
+                    ?.joinToString("、") { it.packageName.substringAfterLast('.') }
+                val msg = if (!culprits.isNullOrBlank()) {
+                    "息屏待机功耗偏高 (${String.format("%.2f", powerMw / 1000.0)}W)，未冻结后台：$culprits"
+                } else {
+                    "息屏待机功耗偏高 (${String.format("%.2f", powerMw / 1000.0)}W)"
+                }
+                _state.value = _state.value.copy(abnormalStandbyMessage = msg)
+            }
+        } else {
+            highStandbySince = 0L
+        }
+    }
+
+    companion object {
+        private const val KEY_DUAL_CELL = "dual_cell_x2"
+        private const val KEY_NOTIFY = "notify_enabled"
+        private const val KEY_OVERLAY = "overlay_enabled"
+        private const val KEY_WATT_ICON = "status_bar_watt_icon"
+        private const val KEY_STANDBY_ALERT = "standby_alert"
+        private const val KEY_LAST_DAEMON_TS = "last_daemon_power_ts"
+        private const val KEY_UNIT_UA = "current_unit_is_ua_v2"
+        private const val KEY_UNIT_UA_LOCKED = "current_unit_ua_locked"
+        private const val STANDBY_ALERT_MW = 850
+        private const val STANDBY_ALERT_DURATION_MS = 180_000L
+
+        @Volatile
+        private var instance: PowerMonitor? = null
+
+        fun get(context: Context): PowerMonitor = instance ?: synchronized(this) {
+            instance ?: PowerMonitor(context.applicationContext).also { instance = it }
+        }
+    }
+}

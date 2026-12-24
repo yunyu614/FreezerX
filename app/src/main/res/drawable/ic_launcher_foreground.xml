@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Pure floating sculpted frost-bolt silhouette (NO outer box — seamless in circle/squircle/square/teardrop!) -->
+    <!-- Soft translucent ice shadow/depth facet -->
+    <path
+        android:fillColor="#387DD3FC"
+        android:pathData="M60.5,27.5 L38,56.5 L51.5,56.5 L47.5,80.5 L71.5,49.5 L57.5,49.5 Z" />
+    <!-- Primary luminous sculpted bolt -->
+    <path android:pathData="M58.5,26 L36.5,55.5 L50.5,55.5 L46.5,80 L70,48.5 L55.5,48.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="68"
+                android:endY="78"
+                android:startX="38"
+                android:startY="26"
+                android:type="linear">
+                <item android:color="#FFFFFFFF" android:offset="0.0" />
+                <item android:color="#FFE0F2FE" android:offset="0.65" />
+                <item android:color="#FF7DD3FC" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Minimalist frost star sparkle accent -->
+    <path
+        android:fillColor="#E6FFFFFF"
+        android:pathData="M71,32 L72.6,36.4 L77,38 L72.6,39.6 L71,44 L69.4,39.6 L65,38 L69.4,36.4 Z" />
+</vector>

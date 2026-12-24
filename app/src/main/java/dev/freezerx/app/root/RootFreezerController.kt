@@ -1,0 +1,754 @@
+package dev.freezerx.app.root
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
+import dev.freezerx.app.channel.ClientChannel
+import dev.freezerx.app.power.PowerMonitor
+import dev.freezerx.common.config.FreezeMode
+import dev.freezerx.common.config.HostingProfile
+import dev.freezerx.common.log.LogLevel
+import dev.freezerx.common.log.LogRecord
+import dev.freezerx.common.runtime.AppRuntime
+import dev.freezerx.common.runtime.EngineState
+import dev.freezerx.common.runtime.KernelChannelStatus
+import dev.freezerx.common.runtime.ProcessInfo
+import dev.freezerx.common.runtime.RuntimeSnapshot
+import dev.freezerx.common.runtime.SnapshotStats
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.File
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** One row in the eBPF background wake leaderboard. */
+data class WakeLeaderboardItem(
+    val packageName: String,
+    val wakeCount: Int,
+    val lastFromPackage: String?,
+)
+
+/**
+ * Thin, safety-first controller for the standalone `freezerx-daemon` (C + native eBPF).
+ *
+ * All freezing, unfreezing, `oom_score_adj` guarding, and millisecond eBPF Binder wake-ups run
+ * inside `freezerx-daemon` independently of this UI process. This controller only:
+ *  1. Deploys and starts `freezerx-daemon` via Root.
+ *  2. Exports ONLY verified third-party non-system apps (`!FLAG_SYSTEM && !FLAG_UPDATED_SYSTEM_APP
+ *     && !FLAG_PERSISTENT`) to `/data/adb/freezerx/managed_uids.txt`.
+ *  3. Reads `/data/adb/freezerx/status.json` to update the UI, battery health, and wake leaderboard.
+ */
+class RootFreezerController private constructor(private val context: Context) {
+    private val pm = context.packageManager
+    private val prefs = context.getSharedPreferences("freezerx_daemon_prefs", Context.MODE_PRIVATE)
+    private val running = AtomicBoolean(false)
+
+    @Volatile
+    var hasRoot: Boolean = false
+        private set
+
+    private val _hasRootFlow = MutableStateFlow(false)
+    val hasRootFlow: StateFlow<Boolean> = _hasRootFlow.asStateFlow()
+
+    @Volatile
+    var ebpfAttached: Boolean = false
+        private set
+
+    @Volatile
+    private var optimisticThawUntilMs: Long = 0L
+
+    private val _chargingRelax = MutableStateFlow(prefs.getBoolean(KEY_CHARGING_RELAX, false))
+    val chargingRelax: StateFlow<Boolean> = _chargingRelax.asStateFlow()
+
+    private val _dryRun = MutableStateFlow(prefs.getBoolean(KEY_DRY_RUN, false))
+    val dryRun: StateFlow<Boolean> = _dryRun.asStateFlow()
+
+    private val _socialPushPackages = MutableStateFlow(
+        prefs.getStringSet(KEY_SOCIAL_PUSH, emptySet())?.toSet().orEmpty(),
+    )
+    val socialPushPackages: StateFlow<Set<String>> = _socialPushPackages.asStateFlow()
+
+    private val _wakeLeaderboard = MutableStateFlow<List<WakeLeaderboardItem>>(emptyList())
+    val wakeLeaderboard: StateFlow<List<WakeLeaderboardItem>> = _wakeLeaderboard.asStateFlow()
+
+    private var rootIn: BufferedWriter? = null
+    private var rootOut: BufferedReader? = null
+    private val shellLock = Any()
+    private val logsBuffer = ArrayList<LogRecord>()
+    private var lastConfigSyncAt = 0L
+
+    fun startAsync() {
+        if (running.getAndSet(true)) return
+        Thread({ loop() }, "freezerx-daemon-ctrl").apply { isDaemon = true; start() }
+    }
+
+    fun requestRootAndStart() {
+        if (!running.get() || !hasRoot) {
+            running.set(false)
+            startAsync()
+        }
+    }
+
+    fun setChargingRelax(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CHARGING_RELAX, enabled).apply()
+        _chargingRelax.value = enabled
+        lastConfigSyncAt = 0L
+    }
+
+    fun setDryRun(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DRY_RUN, enabled).apply()
+        _dryRun.value = enabled
+        lastConfigSyncAt = 0L
+    }
+
+    fun setSocialPushMode(packageName: String, enabled: Boolean) {
+        val next = if (enabled) _socialPushPackages.value + packageName else _socialPushPackages.value - packageName
+        prefs.edit().putStringSet(KEY_SOCIAL_PUSH, next).apply()
+        _socialPushPackages.value = next
+        lastConfigSyncAt = 0L
+    }
+
+    fun syncConfigNow() {
+        lastConfigSyncAt = 0L
+    }
+
+    /** Checks whether the bundled FreezerX boot-helper module is installed in /data/adb/modules. */
+    fun isHelperModuleInstalled(): Boolean {
+        val out = execRoot("test -f /data/adb/modules/freezerx_helper/module.prop && echo 1 || echo 0")
+        return out.trim() == "1"
+    }
+
+    /**
+     * Installs the built-in assets/helper/FreezerX-helper.zip directly via Root (no external zip download).
+     * Automatically prefers ksud / apd / magisk CLI installers, falling back to direct module extraction.
+     */
+    fun installBundledHelperModule(): Result<String> = runCatching {
+        val tmpZip = File(context.cacheDir, "FreezerX-helper.zip")
+        context.assets.open("helper/FreezerX-helper.zip").use { input ->
+            tmpZip.outputStream().use { output -> input.copyTo(output) }
+        }
+        val script = """
+            cp '${tmpZip.absolutePath}' /data/local/tmp/FreezerX-helper.zip && chmod 644 /data/local/tmp/FreezerX-helper.zip && {
+                if command -v ksud >/dev/null 2>&1; then
+                    ksud module install /data/local/tmp/FreezerX-helper.zip && echo "OK:KernelSU"
+                elif [ -x /data/adb/ksud ]; then
+                    /data/adb/ksud module install /data/local/tmp/FreezerX-helper.zip && echo "OK:KernelSU"
+                elif [ -x /data/adb/ap/apd ]; then
+                    /data/adb/ap/apd module install /data/local/tmp/FreezerX-helper.zip && echo "OK:APatch"
+                elif command -v magisk >/dev/null 2>&1; then
+                    magisk --install-module /data/local/tmp/FreezerX-helper.zip && echo "OK:Magisk"
+                else
+                    mkdir -p /data/adb/modules/freezerx_helper && unzip -o /data/local/tmp/FreezerX-helper.zip -d /data/adb/modules/freezerx_helper >/dev/null && chmod 755 /data/adb/modules/freezerx_helper/service.sh && echo "OK:Direct"
+                fi
+            }
+            rm -f /data/local/tmp/FreezerX-helper.zip
+        """.trimIndent()
+        val out = execRoot(script)
+        if (out.isBlank()) error("Root 权限未就绪，请先在 Root 管理器中放行 FreezerX")
+        val mode = out.lineSequence().lastOrNull { it.startsWith("OK:") }?.removePrefix("OK:")
+            ?: error("安装未返回成功状态：$out")
+        tmpZip.delete()
+        when (mode) {
+            "KernelSU" -> "已通过 KernelSU 安装开机自启辅助模块，重启后自动生效"
+            "APatch" -> "已通过 APatch 安装开机自启辅助模块，重启后自动生效"
+            "Magisk" -> "已通过 Magisk 安装开机自启辅助模块，重启后自动生效"
+            else -> "已直接写入 /data/adb/modules/freezerx_helper，重启后自动生效"
+        }
+    }
+
+    fun thawPackage(packageName: String) {
+        if (!hasRoot) return
+        applyOptimisticState(setOf(packageName), EngineState.TEMP_THAWED)
+        Thread({
+            val uid = runCatching { pm.getApplicationInfo(packageName, 0).uid }.getOrNull() ?: return@Thread
+            execRoot(
+                "printf 'THAW %d\\n' $uid >> /data/adb/freezerx/cmd.txt; " +
+                    "for f in /sys/fs/cgroup/uid_${uid}/pid_*/cgroup.freeze; do [ -f \"\$f\" ] && echo 0 > \"\$f\" 2>/dev/null; done",
+            )
+            addLog(LogLevel.INFO, "daemon", "已解冻应用: $packageName")
+        }, "freezerx-cmd").start()
+    }
+
+    fun freezePackageNow(packageName: String) {
+        if (!hasRoot) return
+        Thread({
+            val info = runCatching { pm.getApplicationInfo(packageName, 0) }.getOrNull() ?: return@Thread
+            if (!isSafeManageable(info)) {
+                addLog(LogLevel.WARN, "safety", "已拦截对核心系统组件的冻结请求: $packageName")
+                return@Thread
+            }
+            applyOptimisticState(setOf(packageName), EngineState.FROZEN)
+            sendDaemonCmd("FREEZE ${info.uid}")
+            addLog(LogLevel.INFO, "daemon", "已发送立即冻结指令: $packageName")
+        }, "freezerx-cmd").start()
+    }
+
+    fun thawAll() {
+        if (!hasRoot) return
+        // Instant optimistic UI update (< 16ms) so both Overview & Apps tabs reflect thaw immediately
+        optimisticThawUntilMs = System.currentTimeMillis() + 3_000L
+        val currentSnap = ClientChannel.get().snapshot.value
+        val frozenPkgs = currentSnap?.apps?.filter { it.state == EngineState.FROZEN }?.map { it.packageName }?.toSet().orEmpty()
+        if (frozenPkgs.isNotEmpty()) {
+            applyOptimisticState(frozenPkgs, EngineState.TEMP_THAWED)
+        }
+        Thread({
+            val frozenUids = frozenPkgs
+                .mapNotNull { runCatching { pm.getApplicationInfo(it, 0).uid }.getOrNull() }
+                .distinct()
+            val cmdScript = buildString {
+                appendLine("printf 'THAW_ALL\\n' >> /data/adb/freezerx/cmd.txt")
+                for (uid in frozenUids) {
+                    appendLine("printf 'THAW %d\\n' $uid >> /data/adb/freezerx/cmd.txt")
+                }
+                appendLine("for f in /sys/fs/cgroup/uid_*/pid_*/cgroup.freeze; do [ -f \"\$f\" ] && [ \"\$(cat \"\$f\" 2>/dev/null)\" = \"1\" ] && echo 0 > \"\$f\" 2>/dev/null; done")
+            }
+            execRoot(cmdScript)
+            addLog(LogLevel.INFO, "daemon", "已执行全部解冻 (${frozenUids.size} 个应用，60 秒内暂缓回冻)")
+        }, "freezerx-cmd").start()
+    }
+
+    private fun applyOptimisticState(packages: Set<String>, targetState: EngineState) {
+        val snap = ClientChannel.get().snapshot.value ?: return
+        val updatedApps = snap.apps.map { app ->
+            if (app.packageName in packages) app.copy(state = targetState) else app
+        }
+        val frozenCount = updatedApps.count { it.state == EngineState.FROZEN }
+        val tempThawedCount = updatedApps.count { it.state == EngineState.TEMP_THAWED }
+        val exemptedCount = updatedApps.count { it.state == EngineState.EXEMPTED }
+        val pendingCount = updatedApps.count { it.state == EngineState.PENDING_FREEZE }
+        val updatedSnap = snap.copy(
+            generatedAt = System.currentTimeMillis(),
+            apps = updatedApps,
+            stats = snap.stats.copy(
+                frozen = frozenCount,
+                tempThawed = tempThawedCount,
+                exempted = exemptedCount,
+            ),
+        )
+        ClientChannel.get().publishLocalSnapshot(updatedSnap, emptyList())
+    }
+
+    private fun sendDaemonCmd(cmd: String) {
+        execRoot("printf '%s\n' '$cmd' >> /data/adb/freezerx/cmd.txt")
+    }
+
+    private fun loop() {
+        if (!openRootShell()) {
+            hasRoot = false
+            _hasRootFlow.value = false
+            running.set(false)
+            return
+        }
+        hasRoot = true
+        _hasRootFlow.value = true
+        addLog(LogLevel.INFO, "root", "Root 权限已就绪 (uid=0)")
+        deployAndStartDaemon()
+        syncConfigAndManagedUids()
+
+        while (running.get()) {
+            try {
+                val now = System.currentTimeMillis()
+                if (now - lastConfigSyncAt >= 20_000L) {
+                    syncConfigAndManagedUids()
+                }
+                pollDaemonStatus()
+            } catch (t: Throwable) {
+                addLog(LogLevel.WARN, "daemon", "状态同步异常: ${t.message}")
+            }
+            try {
+                Thread.sleep(2_000L)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+    }
+
+    private fun openRootShell(): Boolean = synchronized(shellLock) {
+        try {
+            val proc = ProcessBuilder("su").redirectErrorStream(true).start()
+            rootIn = BufferedWriter(OutputStreamWriter(proc.outputStream))
+            rootOut = BufferedReader(InputStreamReader(proc.inputStream))
+            execRootUnlocked("id").contains("uid=0")
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun execRoot(cmd: String): String = synchronized(shellLock) {
+        if (rootIn == null || rootOut == null) {
+            if (!openRootShell()) return ""
+        }
+        execRootUnlocked(cmd)
+    }
+
+    private fun execRootUnlocked(cmd: String): String {
+        val writer = rootIn ?: return ""
+        val reader = rootOut ?: return ""
+        val marker = "__FX_END_${System.nanoTime()}__"
+        return try {
+            writer.write("${cmd.trimEnd()}\necho $marker\n")
+            writer.flush()
+            val sb = StringBuilder()
+            while (true) {
+                val line = reader.readLine() ?: break
+                if (line.contains(marker)) {
+                    val before = line.substringBefore(marker)
+                    if (before.isNotEmpty()) sb.append(before)
+                    break
+                }
+                if (sb.isNotEmpty()) sb.append('\n')
+                sb.append(line)
+            }
+            sb.toString().trim()
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun deployAndStartDaemon() {
+        try {
+            val dir = File(context.filesDir, "ebpf").apply { mkdirs() }
+            val localBin = File(dir, "freezerx-daemon")
+            val localBpf = File(dir, "freezerx_binder.bpf.o")
+            context.assets.open("ebpf/freezerx-daemon").use { src -> localBin.outputStream().use { src.copyTo(it) } }
+            context.assets.open("ebpf/freezerx_binder.bpf.o").use { src -> localBpf.outputStream().use { src.copyTo(it) } }
+
+            val out = execRoot(
+                """
+                mkdir -p /data/adb/freezerx
+                pkill -f '/data/adb/freezerx/freezerd$' 2>/dev/null || true
+                if ! pidof freezerx-daemon >/dev/null 2>&1 || ! cmp -s ${localBin.absolutePath} /data/adb/freezerx/freezerx-daemon; then
+                  pkill -x freezerx-daemon 2>/dev/null || true
+                  sleep 0.3
+                  cp -f ${localBin.absolutePath} /data/adb/freezerx/freezerx-daemon
+                  cp -f ${localBpf.absolutePath} /data/adb/freezerx/freezerx_binder.bpf.o
+                  chmod 0755 /data/adb/freezerx/freezerx-daemon
+                  nohup /data/adb/freezerx/freezerx-daemon >/data/adb/freezerx/daemon.log 2>&1 &
+                  sleep 1
+                fi
+                cat /data/adb/freezerx/daemon.log 2>/dev/null | tail -n 3
+                """.trimIndent(),
+            )
+            // Persist & sync 7-day trial anchor outside /data/data so uninstall+reinstall cannot reset trial.
+            val lm = dev.freezerx.app.license.LicenseManager.get(context)
+            val localFirst = lm.getFirstInstallTs()
+            val anchorOut = execRoot(
+                """
+                F=/data/adb/freezerx/.fx_anchor
+                if [ -f "${'$'}F" ]; then
+                  cat "${'$'}F"
+                else
+                  echo "$localFirst" > "${'$'}F"
+                  chmod 0600 "${'$'}F"
+                  echo "$localFirst"
+                fi
+                """.trimIndent(),
+            )
+            anchorOut.trim().toLongOrNull()?.let { rootTs ->
+                if (rootTs > 1_600_000_000_000L) lm.syncRootTrialAnchor(rootTs)
+            }
+            addLog(LogLevel.INFO, "daemon", "独立守护进程已启动: ${out.ifBlank { "running" }}")
+        } catch (t: Throwable) {
+            addLog(LogLevel.ERROR, "daemon", "部署守护进程失败: ${t.message}")
+        }
+    }
+
+    /**
+     * Safety classifier:
+     *  - Core system / persistent / non-launchable system services are HARD-BLOCKED forever.
+     *  - Third-party apps are managed with SMART default.
+     *  - Launchable preinstalled system apps (e.g., browser, weather, video, app store) are
+     *    allowed to be managed ONLY if not in the core blocklist, and default to FREE until
+     *    the user explicitly chooses a stricter hosting profile.
+     */
+    private fun isSafeManageable(info: ApplicationInfo): Boolean {
+        if (info.uid < 10_000) return false
+        if (info.flags and ApplicationInfo.FLAG_PERSISTENT != 0) return false
+        val pkg = info.packageName
+        if (pkg == context.packageName || pkg in CORE_SYSTEM_BLOCKLIST) return false
+        if (CORE_SYSTEM_PREFIXES.any { pkg.startsWith(it) }) return false
+        if (isCriticalOemSystemApp(pkg)) return false
+        val isSystem = (info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+        if (isSystem) {
+            // Only allow preinstalled system apps that have a real user-facing launcher icon.
+            return pm.getLaunchIntentForPackage(pkg) != null
+        }
+        return true
+    }
+
+    private fun protectedRolePackages(): Set<String> {
+        val set = HashSet<String>()
+        set += context.packageName
+        runCatching {
+            val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            pm.queryIntentActivities(home, PackageManager.MATCH_DEFAULT_ONLY)
+                .forEach { it.activityInfo?.packageName?.let(set::add) }
+        }
+        runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+                ?.substringBefore('/')?.let(set::add)
+        }
+        runCatching {
+            context.getSystemService(AccessibilityManager::class.java)
+                ?.getEnabledAccessibilityServiceList(-1)
+                ?.forEach { it.resolveInfo.serviceInfo?.packageName?.let(set::add) }
+        }
+        return set
+    }
+
+    private fun syncConfigAndManagedUids() {
+        lastConfigSyncAt = System.currentTimeMillis()
+        val config = ClientChannel.get().config.value
+        val g = config.global
+        val protectedRoles = protectedRolePackages()
+
+        val powerState = PowerMonitor.get(context).state.value
+        val keepAlive = powerState.notificationEnabled || powerState.overlayEnabled
+        val cfgText = buildString {
+            appendLine("enabled=${if (g.masterEnabled) 1 else 0}")
+            appendLine("dry_run=${if (_dryRun.value) 1 else 0}")
+            appendLine("charging_relax=${if (_chargingRelax.value) 1 else 0}")
+            appendLine("keep_service_alive=${if (keepAlive) 1 else 0}")
+            appendLine("dual_cell=${if (powerState.dualCellEnabled) 1 else 0}")
+            appendLine("bg_delay_ms=${g.backgroundDelayMs}")
+            appendLine("screen_off_delay_ms=${g.screenOffDelayMs}")
+            appendLine("temp_thaw_ms=${g.tempThawMs}")
+            appendLine("min_oom_adj=250")
+        }
+
+        val socialSet = _socialPushPackages.value
+        val uidsSb = StringBuilder()
+        val installed = runCatching { pm.getInstalledApplications(0) }.getOrDefault(emptyList())
+        for (info in installed) {
+            if (!isSafeManageable(info)) continue
+            val pkg = info.packageName
+            val isSystem = (info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+            val isOemOrSys = isOemOrSystemPackage(pkg, isSystem)
+            val code = when {
+                pkg in protectedRoles -> 0
+                pkg in socialSet -> 4 // Social Push-Preserving: keep :push / :MSF alive, freeze main & child procs
+                isOemOrSys && pkg !in config.rules -> 0
+                else -> when (config.ruleFor(pkg).toHostingProfile()) {
+                    HostingProfile.FREE -> 0
+                    HostingProfile.SMART -> 1
+                    HostingProfile.AGGRESSIVE -> 2
+                    HostingProfile.ISOLATED -> 3
+                }
+            }
+            uidsSb.append(info.uid).append(' ').append(code).append(' ').append(pkg).append('\n')
+        }
+
+        val tmpCfg = File(context.filesDir, "daemon_config.txt").apply { writeText(cfgText) }
+        val tmpUids = File(context.filesDir, "managed_uids.txt").apply { writeText(uidsSb.toString()) }
+        execRoot(
+            "cp -f ${tmpCfg.absolutePath} /data/adb/freezerx/daemon_config.txt && " +
+                "cp -f ${tmpUids.absolutePath} /data/adb/freezerx/managed_uids.txt",
+        )
+    }
+
+    private fun detectForegroundPackage(): String? {
+        val out = execRoot("dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity=|mResumedActivity:' | head -n 1")
+        return Regex("""u\d+\s+([a-zA-Z0-9_.]+)/""").find(out)?.groupValues?.getOrNull(1)
+    }
+
+    private fun pollDaemonStatus() {
+        val file = File("/data/adb/freezerx/status.json")
+        val raw = if (file.canRead()) {
+            runCatching { file.readText() }.getOrNull()
+        } else {
+            execRoot("cat /data/adb/freezerx/status.json 2>/dev/null")
+        }
+        if (raw.isNullOrBlank()) return
+
+        val root = JSONObject(raw)
+        val ebpf = root.optBoolean("ebpf", false)
+        val dryRun = root.optBoolean("dryRun", false)
+        val screenOn = root.optBoolean("screenOn", true)
+        val cycleCount = root.optInt("cycleCount", -1)
+        val chargeFull = root.optInt("chargeFull", -1)
+        val chargeDesign = root.optInt("chargeDesign", -1)
+        ebpfAttached = ebpf
+
+        PowerMonitor.get(context).updateBatteryHealth(cycleCount, chargeFull, chargeDesign)
+        PowerMonitor.get(context).ingestDaemonPowerLog()
+
+        val appsArr = root.optJSONArray("apps")
+        val runtimeApps = ArrayList<AppRuntime>()
+        val wakes = ArrayList<WakeLeaderboardItem>()
+        var frozenTotal = 0
+        var exemptedTotal = 0
+        var pendingTotal = 0
+        var tempThawTotal = 0
+
+        if (appsArr != null) {
+            for (i in 0 until appsArr.length()) {
+                val o = appsArr.getJSONObject(i)
+                val uid = o.getInt("uid")
+                val pkg = o.getString("pkg")
+                val stateStr = o.getString("state")
+                val procs = o.optInt("procs", 1)
+                val frozenCnt = o.optInt("frozen", 0)
+                val rssKb = o.optLong("rssKb", -1L)
+                val minAdj = o.optInt("minAdj", 0)
+                val wakeCount = o.optInt("wakes", 0)
+                val wakeFromUid = o.optInt("wakeFromUid", -1)
+
+                val rawState = runCatching { EngineState.valueOf(stateStr) }.getOrDefault(EngineState.ACTIVE)
+                val state = if (rawState == EngineState.FROZEN && System.currentTimeMillis() < optimisticThawUntilMs) {
+                    EngineState.TEMP_THAWED
+                } else {
+                    rawState
+                }
+                when (state) {
+                    EngineState.FROZEN -> frozenTotal++
+                    EngineState.EXEMPTED -> exemptedTotal++
+                    EngineState.PENDING_FREEZE -> pendingTotal++
+                    EngineState.TEMP_THAWED -> tempThawTotal++
+                    EngineState.ACTIVE -> Unit
+                }
+
+                val exemptions = if (state == EngineState.EXEMPTED && minAdj < 250) {
+                    listOf("高优先级保活 (adj $minAdj)")
+                } else {
+                    emptyList()
+                }
+                runtimeApps += AppRuntime(
+                    packageName = pkg,
+                    uid = uid,
+                    userId = uid / 100_000,
+                    state = state,
+                    processes = List(procs.coerceAtLeast(1)) { idx ->
+                        ProcessInfo(
+                            pid = idx + 1,
+                            frozen = idx < frozenCnt,
+                            rssKb = if (idx == 0) rssKb else 0L,
+                        )
+                    },
+                    exemptions = exemptions,
+                    since = root.optLong("ts", System.currentTimeMillis()),
+                    frozenSince = if (state == EngineState.FROZEN) root.optLong("ts", 0L) else 0L,
+                )
+
+                if (wakeCount > 0) {
+                    val fromPkg = if (wakeFromUid >= 10_000) {
+                        runCatching { pm.getPackagesForUid(wakeFromUid % 100_000)?.firstOrNull() }.getOrNull()
+                    } else if (wakeFromUid == 1000) {
+                        "系统框架"
+                    } else {
+                        null
+                    }
+                    wakes += WakeLeaderboardItem(pkg, wakeCount, fromPkg)
+                }
+            }
+        }
+        _wakeLeaderboard.value = wakes.sortedByDescending { it.wakeCount }
+
+        val fgPkg = if (screenOn) detectForegroundPackage() else null
+        val modeLabel = buildString {
+            append(if (ebpf) "Root + eBPF" else "Root Cgroup")
+            if (dryRun) append(" (演练)")
+        }
+
+        val snapshot = RuntimeSnapshot(
+            generatedAt = System.currentTimeMillis(),
+            androidSdk = Build.VERSION.SDK_INT,
+            configuredMode = FreezeMode.CGROUP_V2,
+            activeExecutor = modeLabel,
+            screenOn = screenOn,
+            kernel = KernelChannelStatus(
+                type = if (ebpf) "freezerx-ebpf" else "root-cgroup",
+                connected = ebpf,
+                state = if (ebpf) "CONNECTED" else "FALLBACK",
+                detail = if (ebpf) "独立守护进程 + 原生 eBPF 同步 Binder 唤醒" else "独立守护进程 (仅第三方应用, adj≥250)",
+            ),
+            apps = runtimeApps,
+            stats = SnapshotStats(
+                tracked = runtimeApps.size,
+                frozen = frozenTotal,
+                exempted = exemptedTotal,
+                pendingFreeze = pendingTotal,
+                tempThawed = tempThawTotal,
+            ),
+            foregroundPackage = fgPkg,
+        )
+        ClientChannel.get().publishLocalSnapshot(snapshot, drainLogs())
+    }
+
+    @Synchronized
+    private fun addLog(level: LogLevel, tag: String, message: String) {
+        logsBuffer += LogRecord(System.currentTimeMillis(), level, tag, message)
+        if (logsBuffer.size > 200) logsBuffer.removeAt(0)
+    }
+
+    @Synchronized
+    private fun drainLogs(): List<LogRecord> {
+        if (logsBuffer.isEmpty()) return emptyList()
+        val out = logsBuffer.toList()
+        logsBuffer.clear()
+        return out
+    }
+
+    companion object {
+        private const val KEY_CHARGING_RELAX = "charging_relax_v2"
+        private const val KEY_DRY_RUN = "dry_run_mode"
+        private const val KEY_SOCIAL_PUSH = "social_push_packages"
+        const val PKG_WECHAT = "com.tencent.mm"
+        const val PKG_QQ = "com.tencent.mobileqq"
+
+        val CORE_SYSTEM_BLOCKLIST = setOf(
+            "android",
+            "com.android.systemui",
+            "com.android.settings",
+            "com.android.phone",
+            "com.android.telecom",
+            "com.android.launcher3",
+            "com.miui.home",
+            "com.miui.securitycenter",
+            "com.miui.powerkeeper",
+            "com.miui.daemon",
+            "com.miui.core",
+            "com.xiaomi.xmsf",
+            "com.google.android.gms",
+            "com.google.android.gsf",
+            "com.android.vending",
+            "com.android.packageinstaller",
+            "com.miui.packageinstaller",
+            "me.weishu.kernelsu",
+            "com.topjohnwu.magisk",
+            // OPPO / OnePlus / Realme (ColorOS / OxygenOS / RealmeUI) critical system & clock apps
+            "com.coloros.alarmclock",
+            "com.oneplus.deskclock",
+            "com.oplus.battery",
+            "com.oplus.athena",
+            "com.oplus.notificationmanager",
+            "com.oplus.securitypermission",
+            "com.oplus.safecenter",
+            "com.heytap.mcs",
+            "com.coloros.mcs",
+            "com.oppo.launcher",
+            "com.android.launcher",
+            // Other major OEM system clocks, push channels & managers (vivo/iQOO, Huawei/Honor, Samsung, Meizu)
+            "com.android.deskclock",
+            "com.google.android.deskclock",
+            "com.sec.android.app.clockpackage",
+            "com.vivo.alarmclock",
+            "com.vivo.pushservice",
+            "com.vivo.abe",
+            "com.vivo.pem",
+            "com.iqoo.secure",
+            "com.huawei.deskclock",
+            "com.huawei.android.pushagent",
+            "com.huawei.systemmanager",
+            "com.hihonor.deskclock",
+            "com.hihonor.android.pushagent",
+            "com.hihonor.systemmanager",
+            "com.samsung.android.lool",
+            "com.samsung.android.incallui",
+            "com.sec.spp.push",
+            "com.meizu.flyme.alarmclock",
+            "com.bbk.launcher2",
+            "com.sec.android.app.launcher",
+            "com.huawei.android.launcher",
+            "com.hihonor.android.launcher",
+        )
+
+        /**
+         * Returns true for Android system apps AND OEM-preinstalled apps (even when OEMs like
+         * OPPO/OnePlus/Realme install them in /data/app without FLAG_SYSTEM).
+         * All such apps default to FREE (自由运行) unless explicitly changed by the user.
+         */
+        fun isOemOrSystemPackage(pkg: String, isSystemFlag: Boolean): Boolean {
+            if (isSystemFlag) return true
+            val lower = pkg.lowercase()
+            return lower.startsWith("com.coloros.") ||
+                lower.startsWith("com.oplus.") ||
+                lower.startsWith("com.oppo.") ||
+                lower.startsWith("com.oneplus.") ||
+                lower.startsWith("com.heytap.") ||
+                lower.startsWith("com.miui.") ||
+                lower.startsWith("com.xiaomi.") ||
+                lower.startsWith("com.vivo.") ||
+                lower.startsWith("com.bbk.") ||
+                lower.startsWith("com.huawei.") ||
+                lower.startsWith("com.hihonor.") ||
+                lower.startsWith("com.sec.android.") ||
+                lower.startsWith("com.samsung.") ||
+                lower.startsWith("com.meizu.") ||
+                lower.startsWith("com.android.") ||
+                lower.startsWith("com.google.android.")
+        }
+
+        /**
+         * Universal OEM safeguard: protects system clocks, alarms, weather/calendar widgets,
+         * launchers, push channels, dialers, and permission controllers even when OEMs preload
+         * them in /data/app without FLAG_SYSTEM.
+         */
+        private fun isCriticalOemSystemApp(pkg: String): Boolean {
+            val lower = pkg.lowercase()
+            val isOemPrefix = lower.startsWith("com.coloros.") ||
+                lower.startsWith("com.oplus.") ||
+                lower.startsWith("com.oppo.") ||
+                lower.startsWith("com.oneplus.") ||
+                lower.startsWith("com.heytap.") ||
+                lower.startsWith("com.miui.") ||
+                lower.startsWith("com.xiaomi.") ||
+                lower.startsWith("com.vivo.") ||
+                lower.startsWith("com.bbk.") ||
+                lower.startsWith("com.huawei.") ||
+                lower.startsWith("com.hihonor.") ||
+                lower.startsWith("com.sec.android.") ||
+                lower.startsWith("com.meizu.") ||
+                lower.startsWith("com.android.") ||
+                lower.startsWith("com.google.android.")
+
+            if (isOemPrefix && (
+                    lower.contains("weather") ||
+                    lower.contains("clock") ||
+                    lower.contains("calendar")
+                )
+            ) {
+                return true
+            }
+
+            return lower.contains("alarmclock") ||
+                lower.contains("deskclock") ||
+                lower.contains("clockpackage") ||
+                lower == "com.sec.android.daemonapp" ||
+                lower.endsWith(".mcs") ||
+                lower.contains(".incallui") ||
+                lower.contains(".permissioncontroller") ||
+                lower.contains(".packageinstaller") ||
+                lower.startsWith("com.oplus.athena") ||
+                lower.startsWith("com.oplus.battery") ||
+                lower.startsWith("com.coloros.safecenter")
+        }
+
+        val CORE_SYSTEM_PREFIXES = listOf(
+            "com.android.providers.",
+            "com.android.internal.",
+            "com.android.server.",
+            "com.qualcomm.",
+            "com.qti.",
+        )
+
+        fun isCoreProtected(packageName: String): Boolean =
+            packageName in CORE_SYSTEM_BLOCKLIST || CORE_SYSTEM_PREFIXES.any { packageName.startsWith(it) }
+
+        @Volatile
+        private var instance: RootFreezerController? = null
+
+        fun get(context: Context): RootFreezerController = instance ?: synchronized(this) {
+            instance ?: RootFreezerController(context.applicationContext).also { instance = it }
+        }
+    }
+}

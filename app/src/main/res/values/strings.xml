@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FreezerX</string>
+    <string name="xposed_description">Freezes background apps to save power and thawes them on demand</string>
+    <string name="permission_control_label">Control FreezerX</string>
+    <string name="permission_control_description">Allows the holder to send commands to the freezer module.</string>
+
+    <string name="tab_overview">概览</string>
+    <string name="tab_running">运行</string>
+    <string name="tab_rules">规则</string>
+    <string name="tab_settings">设置与日志</string>
+
+    <string-array name="xposed_scope">
+        <item>android</item>
+    </string-array>
+</resources>

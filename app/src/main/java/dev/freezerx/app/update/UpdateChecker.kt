@@ -1,0 +1,149 @@
+package dev.freezerx.app.update
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class UpdateInfo(
+    val versionName: String,
+    val versionCode: Int,
+    val changelog: String,
+    val downloadUrl: String,
+)
+
+/**
+ * Lightweight, non-intrusive update checker:
+ *  - Checks GitHub Releases API (`yunyu614/FreezerX`) and falls back to `version.json` on GitHub Pages.
+ *  - Throttles automatic checks to once every 6 hours and respects user "暂不更新 / 忽略此版本".
+ */
+object UpdateChecker {
+    private const val PREF = "freezerx_update"
+    private const val KEY_LAST_CHECK = "last_check_ts"
+    private const val KEY_IGNORED_VER = "ignored_version"
+    private const val AUTO_CHECK_INTERVAL_MS = 6L * 3_600_000L
+
+    private const val GITHUB_LATEST_API = "https://api.github.com/repos/yunyu614/FreezerX/releases/latest"
+    private const val PAGES_VERSION_JSON = "https://yunyu614.github.io/FreezerX/version.json"
+    private const val RELEASES_PAGE = "https://github.com/yunyu614/FreezerX/releases/latest"
+
+    fun currentVersionName(context: Context): String = runCatching {
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0.0"
+    }.getOrDefault("1.0.0")
+
+    fun currentVersionCode(context: Context): Int = runCatching {
+        context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode.toInt()
+    }.getOrDefault(100)
+
+    fun ignoreVersion(context: Context, versionName: String) {
+        context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+            .edit().putString(KEY_IGNORED_VER, versionName).apply()
+    }
+
+    /**
+     * Checks for a newer release.
+     * @param force true for manual "检查更新" (bypasses 6h throttle & ignored version).
+     */
+    suspend fun check(context: Context, force: Boolean = false): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
+        val prefs = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (!force && now - prefs.getLong(KEY_LAST_CHECK, 0L) < AUTO_CHECK_INTERVAL_MS) {
+            return@withContext Result.success(null)
+        }
+        prefs.edit().putLong(KEY_LAST_CHECK, now).apply()
+
+        val curName = currentVersionName(context)
+        val curCode = currentVersionCode(context)
+
+        val remote = fetchFromPagesJson() ?: fetchFromGitHubReleases()
+            ?: return@withContext if (force) {
+                Result.failure(IllegalStateException("暂时无法连接更新服务器，请稍后再试"))
+            } else {
+                Result.success(null)
+            }
+
+        val isNewer = if (remote.versionCode > 0 && curCode > 0) {
+            remote.versionCode > curCode || compareSemver(remote.versionName, curName) > 0
+        } else {
+            compareSemver(remote.versionName, curName) > 0
+        }
+        if (!isNewer) return@withContext Result.success(null)
+
+        if (!force && prefs.getString(KEY_IGNORED_VER, null) == remote.versionName) {
+            return@withContext Result.success(null)
+        }
+        Result.success(remote)
+    }
+
+    private fun fetchFromPagesJson(): UpdateInfo? = runCatching {
+        val text = httpGet(PAGES_VERSION_JSON) ?: return null
+        val json = JSONObject(text)
+        val ver = json.optString("versionName", "").trim().removePrefix("v")
+        if (ver.isBlank()) return null
+        UpdateInfo(
+            versionName = ver,
+            versionCode = json.optInt("versionCode", 0),
+            changelog = json.optString("changelog", "包含性能优化与问题修复。"),
+            downloadUrl = json.optString("downloadUrl", RELEASES_PAGE).ifBlank { RELEASES_PAGE },
+        )
+    }.getOrNull()
+
+    private fun fetchFromGitHubReleases(): UpdateInfo? = runCatching {
+        val text = httpGet(GITHUB_LATEST_API) ?: return null
+        val json = JSONObject(text)
+        val tag = json.optString("tag_name", "").trim().removePrefix("v")
+        if (tag.isBlank()) return null
+        var apkUrl = json.optString("html_url", RELEASES_PAGE)
+        val assets = json.optJSONArray("assets")
+        if (assets != null) {
+            for (i in 0 until assets.length()) {
+                val a = assets.optJSONObject(i) ?: continue
+                val name = a.optString("name", "")
+                val dl = a.optString("browser_download_url", "")
+                if (name.endsWith(".apk", ignoreCase = true) && dl.isNotBlank()) {
+                    apkUrl = dl
+                    break
+                }
+            }
+        }
+        UpdateInfo(
+            versionName = tag,
+            versionCode = 0,
+            changelog = json.optString("body", "").ifBlank { "包含性能优化与问题修复。" },
+            downloadUrl = apkUrl,
+        )
+    }.getOrNull()
+
+    private fun httpGet(url: String): String? {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 6_000
+            readTimeout = 6_000
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "FreezerX-Updater/1.0")
+        }
+        return try {
+            if (conn.responseCode in 200..299) {
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } else {
+                null
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    internal fun compareSemver(a: String, b: String): Int {
+        val pa = a.removePrefix("v").split('.').map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+        val pb = b.removePrefix("v").split('.').map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+        val len = maxOf(pa.size, pb.size)
+        for (i in 0 until len) {
+            val va = pa.getOrElse(i) { 0 }
+            val vb = pb.getOrElse(i) { 0 }
+            if (va != vb) return va.compareTo(vb)
+        }
+        return 0
+    }
+}

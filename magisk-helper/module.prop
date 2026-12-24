@@ -1,0 +1,6 @@
+id=freezerx_helper
+name=FreezerX Helper (eBPF & Boot Auto-Start)
+version=1.0.0
+versionCode=100
+author=yunyu614
+description=Starts freezerx-daemon at boot for continuous eBPF wake-up, background power curve logging, and overlay/notification persistence.

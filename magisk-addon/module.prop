@@ -1,0 +1,6 @@
+id=freezerx_addon
+name=FreezerX Environment Add-on
+version=0.1.0
+versionCode=1
+author=FreezerX
+description=Optional environment settings for the FreezerX Xposed module: records kernel capabilities and can switch off a vendor's own freezer. The module works without this add-on.

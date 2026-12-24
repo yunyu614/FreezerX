@@ -1,6 +1,6 @@
 {
-  "versionName": "1.0.2",
-  "versionCode": 102,
-  "changelog": "• 顶部微胶囊固定置顶 + 穿透触控（不挡通知栏下拉）+ 宽度收窄 30% 避开状态栏网速\n• 应用托管子选项新增「全部」并默认选中，搜索第三方与系统预装一步到位\n• 优化大字体手机排版与卡片内存文案紧凑化，彻底告别文字截断",
-  "downloadUrl": "https://github.com/yunyu614/FreezerX/releases/download/v1.0.2/FreezerX-v1.0.2-release.apk"
+  "versionName": "1.0.3",
+  "versionCode": 103,
+  "changelog": "• 全新接入 Glasmio (iOS 27 Liquid Glass) 视觉与交互框架，内置 6 套浅/深色自适应流光壁纸\n• 彻底重构 4 大页面与偏好设置独立子页，优化列表流畅度与顶/底玻璃通透度\n• 彻底修复「一键全部解冻」延迟与 Root Shell 断连问题，实现 0 延迟即时同步\n• 关于页新增 Glasmio / Kyant Capsule / SFCompose 开源致谢",
+  "downloadUrl": "https://github.com/yunyu614/FreezerX/releases/download/v1.0.3/FreezerX-v1.0.3-release.apk"
 }

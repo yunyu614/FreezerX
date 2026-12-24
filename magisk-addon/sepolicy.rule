@@ -1,0 +1,11 @@
+# SELinux rules loaded by Magisk / KernelSU / APatch at boot.
+#
+# 1. Allow system_server (where FreezerX runs via LSPosed) to open a Generic Netlink socket
+#    for ReKernel wake-up events.
+allow system_server self netlink_generic_socket { create bind read write setopt getopt getattr }
+
+# 2. Allow system_server to connect to the optional userspace eBPF daemon Unix domain socket
+#    (/dev/socket/freezerx/notify or /dev/socket/freezerd/notify).
+allow system_server socket_device dir { search write add_name remove_name }
+allow system_server socket_device sock_file { read write }
+allow system_server socket_device unix_stream_socket connectto

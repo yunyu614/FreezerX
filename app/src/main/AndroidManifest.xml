@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Only apps signed with the same key can hold this, i.e. only the management app. -->
+    <permission
+        android:name="dev.freezerx.permission.CONTROL"
+        android:description="@string/permission_control_description"
+        android:label="@string/permission_control_label"
+        android:protectionLevel="signature" />
+
+    <uses-permission android:name="dev.freezerx.permission.CONTROL" />
+    <!-- Needed to list every installed app in the rules page. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+        <activity
+            android:name="dev.freezerx.app.ui.MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Receives status snapshots and log records from the module inside system_server.
+             ModuleProvider strictly enforces Binder.getCallingUid() == Process.SYSTEM_UID. -->
+        <provider
+            android:name=".channel.ModuleProvider"
+            android:authorities="dev.freezerx.app.channel"
+            android:enabled="true"
+            android:exported="true" />
+
+        <service
+            android:name=".power.PowerMonitorService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <receiver
+            android:name=".power.NotificationActionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".power.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name=".power.FreezerTileService"
+            android:exported="true"
+            android:label="FreezerX"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

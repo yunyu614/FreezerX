@@ -1,0 +1,771 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * freezerx_daemon.c — Standalone Root + native eBPF freezer & power telemetry daemon.
+ *
+ * Features:
+ *  - Native eBPF tracepoint/binder/binder_transaction for <1ms synchronous Binder thaw + wake stats
+ *  - Triple safety: ONLY manages explicitly exported UIDs, hard-blocks core system apps,
+ *    enforces /proc/<pid>/oom_score_adj >= 200 floor, and thaws everything on clean exit
+ *  - Social Push-Preserving mode (profile=4 for WeChat/QQ): keeps :push / :MSF alive for
+ *    instant notifications while freezing background main & child processes (:appbrand, :tools, :mini)
+ *  - Continuous root-level battery power sampling into /data/adb/freezerx/power_samples.csv
+ *    so power curves never break even if the UI app is swiped away
+ *  - Optional foreground-service watchdog (keep_service_alive=1) to revive notification & overlay
+ */
+#define _GNU_SOURCE
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#include <bpf/bpf.h>
+#include <bpf/libbpf.h>
+
+#define BASE_DIR        "/data/adb/freezerx"
+#define BPF_OBJ_PATH    BASE_DIR "/freezerx_binder.bpf.o"
+#define CFG_PATH        BASE_DIR "/daemon_config.txt"
+#define UIDS_PATH       BASE_DIR "/managed_uids.txt"
+#define CMD_PATH        BASE_DIR "/cmd.txt"
+#define STATUS_TMP_PATH BASE_DIR "/status.json.tmp"
+#define STATUS_PATH     BASE_DIR "/status.json"
+#define POWER_LOG_PATH  BASE_DIR "/power_samples.csv"
+
+#define HARD_MIN_OOM_ADJ 200
+#define MAX_MANAGED      512
+#define MAX_PROCS        1024
+
+struct binder_wake_event {
+    uint32_t target_pid;
+    uint32_t target_uid;
+    uint32_t from_pid;
+    uint32_t code;
+    uint8_t  oneway;
+    uint8_t  pad[3];
+};
+
+/* HostingProfile: 0=FREE, 1=SMART, 2=AGGRESSIVE, 3=ISOLATED, 4=SOCIAL_PUSH */
+struct managed_uid {
+    int  uid;
+    int  profile;
+    char pkg[128];
+    int64_t bg_since_ms;
+    int64_t frozen_since_ms;
+    int64_t temp_thaw_until_ms;
+    uint32_t wake_count;
+    int last_wake_from_uid;
+};
+
+struct proc_entry {
+    int uid;
+    int pid;
+    int oom_adj;
+    long rss_kb;
+    bool frozen;
+    bool keep_push_alive;
+    char cg_path[320];
+    char cmdline[128];
+};
+
+struct daemon_config {
+    bool enabled;
+    bool dry_run;
+    bool charging_relax;
+    bool keep_service_alive;
+    bool dual_cell;
+    int  bg_delay_ms;
+    int  screen_off_delay_ms;
+    int  temp_thaw_ms;
+    int  min_oom_adj;
+};
+
+static volatile sig_atomic_t g_stop = 0;
+static struct daemon_config g_cfg = {
+    .enabled = true,
+    .dry_run = false,
+    .charging_relax = true,
+    .keep_service_alive = false,
+    .dual_cell = false,
+    .bg_delay_ms = 3000,
+    .screen_off_delay_ms = 1000,
+    .temp_thaw_ms = 5000,
+    .min_oom_adj = 250,
+};
+
+static struct managed_uid g_uids[MAX_MANAGED];
+static int g_uid_count = 0;
+
+static struct proc_entry g_procs[MAX_PROCS];
+static int g_proc_count = 0;
+
+static struct bpf_object *g_bpf_obj = NULL;
+static struct bpf_link *g_bpf_link = NULL;
+static struct ring_buffer *g_rb = NULL;
+static int g_frozen_map_fd = -1;
+static bool g_ebpf_attached = false;
+static int g_last_frozen_apps = 0;
+
+static void on_sig(int sig) { (void)sig; g_stop = 1; }
+
+static int64_t now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
+static bool read_file_str(const char *path, char *buf, size_t sz)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    ssize_t n = read(fd, buf, sz - 1);
+    close(fd);
+    if (n <= 0) return false;
+    buf[n] = '\0';
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' '))
+        buf[--n] = '\0';
+    return true;
+}
+
+static bool write_cgroup_freeze(const char *cg_path, bool freeze)
+{
+    int fd = open(cg_path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    const char v = freeze ? '1' : '0';
+    ssize_t n = write(fd, &v, 1);
+    close(fd);
+    return n == 1;
+}
+
+static bool thaw_pid_direct(int pid)
+{
+    char path[64], line[512], cg[640];
+    snprintf(path, sizeof(path), "/proc/%d/cgroup", pid);
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    bool ok = false;
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, "0::", 3) != 0) continue;
+        line[strcspn(line, "\r\n")] = '\0';
+        snprintf(cg, sizeof(cg), "/sys/fs/cgroup%s/cgroup.freeze", line + 3);
+        ok = write_cgroup_freeze(cg, false);
+        break;
+    }
+    fclose(f);
+    return ok;
+}
+
+static int read_proc_uid(int pid)
+{
+    char path[64], line[256];
+    snprintf(path, sizeof(path), "/proc/%d/status", pid);
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    int uid = -1;
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, "Uid:", 4) == 0) {
+            sscanf(line + 4, "%d", &uid);
+            break;
+        }
+    }
+    fclose(f);
+    return uid;
+}
+
+static int read_proc_oom_adj(int pid)
+{
+    char path[64], buf[32];
+    snprintf(path, sizeof(path), "/proc/%d/oom_score_adj", pid);
+    if (!read_file_str(path, buf, sizeof(buf))) return -1000;
+    return atoi(buf);
+}
+
+static long read_proc_rss_kb(int pid)
+{
+    char path[64], line[256];
+    snprintf(path, sizeof(path), "/proc/%d/status", pid);
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    long rss = -1;
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, "VmRSS:", 6) == 0) {
+            sscanf(line + 6, "%ld", &rss);
+            break;
+        }
+    }
+    fclose(f);
+    return rss;
+}
+
+static bool ends_with(const char *s, const char *suffix)
+{
+    size_t sl = strlen(s), sufl = strlen(suffix);
+    if (sl < sufl) return false;
+    return strcmp(s + sl - sufl, suffix) == 0;
+}
+
+static bool is_push_keeper_cmdline(const char *cmd)
+{
+    /* WeChat :push and QQ :MSF keep instant notifications alive while child/main procs freeze */
+    return ends_with(cmd, ":push") ||
+           ends_with(cmd, ":MSF") ||
+           ends_with(cmd, ":pushservice") ||
+           ends_with(cmd, ":daemon");
+}
+
+static bool is_charging(void)
+{
+    char buf[32];
+    if (!read_file_str("/sys/class/power_supply/battery/status", buf, sizeof(buf)))
+        return false;
+    return (strcasecmp(buf, "Charging") == 0 || strcasecmp(buf, "Full") == 0);
+}
+
+static bool is_screen_on(void)
+{
+    static const char *paths[] = {
+        "/sys/class/backlight/panel0-backlight/brightness",
+        "/sys/class/leds/lcd-backlight/brightness",
+        "/sys/class/backlight/panel/brightness",
+        "/sys/class/backlight/mtk_disp_backlight/brightness",
+        "/sys/class/backlight/panel1-backlight/brightness",
+    };
+    char buf[32];
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        if (read_file_str(paths[i], buf, sizeof(buf))) {
+            return atoi(buf) > 0;
+        }
+    }
+    return true;
+}
+
+static struct managed_uid *find_managed(int uid)
+{
+    for (int i = 0; i < g_uid_count; i++) {
+        if (g_uids[i].uid == uid) return &g_uids[i];
+    }
+    return NULL;
+}
+
+static void update_bpf_frozen(int pid, int uid, bool frozen)
+{
+    if (g_frozen_map_fd < 0) return;
+    uint32_t k = (uint32_t)pid;
+    if (frozen) {
+        uint32_t v = (uint32_t)uid;
+        bpf_map_update_elem(g_frozen_map_fd, &k, &v, BPF_ANY);
+    } else {
+        bpf_map_delete_elem(g_frozen_map_fd, &k);
+    }
+}
+
+static int on_ebpf_event(void *ctx, void *data, size_t size)
+{
+    (void)ctx;
+    if (size < sizeof(struct binder_wake_event)) return 0;
+    const struct binder_wake_event *ev = (const struct binder_wake_event *)data;
+    if (ev->oneway) return 0;
+
+    thaw_pid_direct((int)ev->target_pid);
+    update_bpf_frozen((int)ev->target_pid, (int)ev->target_uid, false);
+
+    struct managed_uid *m = find_managed((int)ev->target_uid);
+    if (m) {
+        m->temp_thaw_until_ms = now_ms() + g_cfg.temp_thaw_ms;
+        m->frozen_since_ms = 0;
+        m->wake_count++;
+        m->last_wake_from_uid = read_proc_uid((int)ev->from_pid);
+    }
+    return 0;
+}
+
+static void init_ebpf(void)
+{
+    libbpf_set_print(NULL);
+    g_bpf_obj = bpf_object__open_file(BPF_OBJ_PATH, NULL);
+    if (!g_bpf_obj) return;
+    if (bpf_object__load(g_bpf_obj) != 0) {
+        bpf_object__close(g_bpf_obj);
+        g_bpf_obj = NULL;
+        return;
+    }
+    struct bpf_program *prog = bpf_object__find_program_by_name(g_bpf_obj, "handle_binder_transaction");
+    if (!prog) return;
+    g_bpf_link = bpf_program__attach(prog);
+    if (!g_bpf_link) return;
+    g_frozen_map_fd = bpf_object__find_map_fd_by_name(g_bpf_obj, "frozen_pids");
+    int rb_fd = bpf_object__find_map_fd_by_name(g_bpf_obj, "wake_events");
+    if (rb_fd >= 0) g_rb = ring_buffer__new(rb_fd, on_ebpf_event, NULL, NULL);
+    g_ebpf_attached = (g_bpf_link != NULL && g_frozen_map_fd >= 0 && g_rb != NULL);
+    if (g_ebpf_attached) {
+        fprintf(stderr, "[freezerx-daemon] eBPF attached\n");
+        fflush(stderr);
+    }
+}
+
+static void load_config(void)
+{
+    FILE *f = fopen(CFG_PATH, "r");
+    if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *val = eq + 1;
+        val[strcspn(val, "\r\n")] = '\0';
+        if (strcmp(line, "enabled") == 0) g_cfg.enabled = atoi(val) != 0;
+        else if (strcmp(line, "dry_run") == 0) g_cfg.dry_run = atoi(val) != 0;
+        else if (strcmp(line, "charging_relax") == 0) g_cfg.charging_relax = atoi(val) != 0;
+        else if (strcmp(line, "keep_service_alive") == 0) g_cfg.keep_service_alive = atoi(val) != 0;
+        else if (strcmp(line, "dual_cell") == 0) g_cfg.dual_cell = atoi(val) != 0;
+        else if (strcmp(line, "bg_delay_ms") == 0) g_cfg.bg_delay_ms = atoi(val);
+        else if (strcmp(line, "screen_off_delay_ms") == 0) g_cfg.screen_off_delay_ms = atoi(val);
+        else if (strcmp(line, "temp_thaw_ms") == 0) g_cfg.temp_thaw_ms = atoi(val);
+        else if (strcmp(line, "min_oom_adj") == 0) {
+            int v = atoi(val);
+            g_cfg.min_oom_adj = v < HARD_MIN_OOM_ADJ ? HARD_MIN_OOM_ADJ : v;
+        }
+    }
+    fclose(f);
+}
+
+static void load_managed_uids(void)
+{
+    FILE *f = fopen(UIDS_PATH, "r");
+    if (!f) return;
+    struct managed_uid next[MAX_MANAGED];
+    int count = 0;
+    char line[256];
+    while (fgets(line, sizeof(line), f) && count < MAX_MANAGED) {
+        int uid = 0, profile = 1;
+        char pkg[128] = {0};
+        if (sscanf(line, "%d %d %127s", &uid, &profile, pkg) != 3) continue;
+        if (uid < 10000) continue;
+        if (strcmp(pkg, "com.android.systemui") == 0 || strcmp(pkg, "android") == 0 ||
+            strcmp(pkg, "dev.freezerx.app") == 0)
+            continue;
+        memset(&next[count], 0, sizeof(next[count]));
+        next[count].uid = uid;
+        next[count].profile = profile;
+        snprintf(next[count].pkg, sizeof(next[count].pkg), "%s", pkg);
+        struct managed_uid *prev = find_managed(uid);
+        if (prev) {
+            next[count].bg_since_ms = prev->bg_since_ms;
+            next[count].frozen_since_ms = prev->frozen_since_ms;
+            next[count].temp_thaw_until_ms = prev->temp_thaw_until_ms;
+            next[count].wake_count = prev->wake_count;
+            next[count].last_wake_from_uid = prev->last_wake_from_uid;
+        }
+        count++;
+    }
+    fclose(f);
+    memcpy(g_uids, next, (size_t)count * sizeof(struct managed_uid));
+    g_uid_count = count;
+}
+
+static void scan_cgroup_procs(void)
+{
+    g_proc_count = 0;
+    const char *root = "/sys/fs/cgroup/apps";
+    DIR *d = opendir(root);
+    if (!d) {
+        root = "/sys/fs/cgroup";
+        d = opendir(root);
+    }
+    if (!d) return;
+
+    struct dirent *ue;
+    while ((ue = readdir(d)) != NULL && g_proc_count < MAX_PROCS) {
+        if (strncmp(ue->d_name, "uid_", 4) != 0) continue;
+        int uid = atoi(ue->d_name + 4);
+        if (uid < 10000) continue;
+        struct managed_uid *m = find_managed(uid);
+        if (!m) continue;
+
+        char uid_dir[288];
+        snprintf(uid_dir, sizeof(uid_dir), "%s/%.64s", root, ue->d_name);
+        DIR *pd = opendir(uid_dir);
+        if (!pd) continue;
+
+        struct dirent *pe;
+        while ((pe = readdir(pd)) != NULL && g_proc_count < MAX_PROCS) {
+            if (strncmp(pe->d_name, "pid_", 4) != 0) continue;
+            int pid = atoi(pe->d_name + 4);
+            if (pid <= 0) continue;
+
+            char cg_file[320], frz_buf[8];
+            snprintf(cg_file, sizeof(cg_file), "%.240s/%.48s/cgroup.freeze", uid_dir, pe->d_name);
+            if (!read_file_str(cg_file, frz_buf, sizeof(frz_buf))) continue;
+
+            int adj = read_proc_oom_adj(pid);
+            if (adj <= -1000) continue;
+
+            struct proc_entry *e = &g_procs[g_proc_count++];
+            e->uid = uid;
+            e->pid = pid;
+            e->oom_adj = adj;
+            e->rss_kb = read_proc_rss_kb(pid);
+            e->frozen = (frz_buf[0] == '1');
+            snprintf(e->cg_path, sizeof(e->cg_path), "%s", cg_file);
+
+            char cmd_path[64];
+            snprintf(cmd_path, sizeof(cmd_path), "/proc/%d/cmdline", pid);
+            if (!read_file_str(cmd_path, e->cmdline, sizeof(e->cmdline))) e->cmdline[0] = '\0';
+            e->keep_push_alive = (m->profile == 4 && is_push_keeper_cmdline(e->cmdline));
+        }
+        closedir(pd);
+    }
+    closedir(d);
+}
+
+static void thaw_all_managed(void)
+{
+    scan_cgroup_procs();
+    for (int i = 0; i < g_proc_count; i++) {
+        if (g_procs[i].frozen) {
+            write_cgroup_freeze(g_procs[i].cg_path, false);
+            g_procs[i].frozen = false;
+        }
+        update_bpf_frozen(g_procs[i].pid, g_procs[i].uid, false);
+    }
+    int64_t grace_until = now_ms() + 60000;
+    for (int i = 0; i < g_uid_count; i++) {
+        g_uids[i].frozen_since_ms = 0;
+        g_uids[i].temp_thaw_until_ms = grace_until;
+    }
+}
+
+static void process_commands(void)
+{
+    FILE *f = fopen(CMD_PATH, "r");
+    if (!f) return;
+    char line[128];
+    while (fgets(line, sizeof(line), f)) {
+        int uid = 0;
+        if (strncmp(line, "THAW_ALL", 8) == 0) {
+            thaw_all_managed();
+        } else if (sscanf(line, "THAW %d", &uid) == 1) {
+            struct managed_uid *m = find_managed(uid);
+            if (m) m->temp_thaw_until_ms = now_ms() + 60000;
+            for (int i = 0; i < g_proc_count; i++) {
+                if (g_procs[i].uid == uid) {
+                    write_cgroup_freeze(g_procs[i].cg_path, false);
+                    update_bpf_frozen(g_procs[i].pid, uid, false);
+                }
+            }
+        } else if (sscanf(line, "FREEZE %d", &uid) == 1) {
+            struct managed_uid *m = find_managed(uid);
+            if (m && m->profile != 0) {
+                m->temp_thaw_until_ms = 0;
+                for (int i = 0; i < g_proc_count; i++) {
+                    if (g_procs[i].uid == uid && !g_procs[i].keep_push_alive &&
+                        g_procs[i].oom_adj >= HARD_MIN_OOM_ADJ) {
+                        if (!g_cfg.dry_run && write_cgroup_freeze(g_procs[i].cg_path, true)) {
+                            g_procs[i].frozen = true;
+                            update_bpf_frozen(g_procs[i].pid, uid, true);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fclose(f);
+    unlink(CMD_PATH);
+}
+
+static int g_sysfs_cur_is_ua = -1; /* -1=auto, 1=uA, 0=mA (Oplus/ColorOS/Honor) */
+
+static void record_power_sample(bool screen_on, bool charging)
+{
+    char buf[64];
+    int level = read_file_str("/sys/class/power_supply/battery/capacity", buf, sizeof(buf)) ? atoi(buf) : 0;
+    long raw_cur = read_file_str("/sys/class/power_supply/battery/current_now", buf, sizeof(buf)) ? atol(buf) : 0;
+    long raw_volt = read_file_str("/sys/class/power_supply/battery/voltage_now", buf, sizeof(buf)) ? atol(buf) : 3850000;
+    int temp_dc = read_file_str("/sys/class/power_supply/battery/temp", buf, sizeof(buf)) ? atoi(buf) : 300;
+
+    int volt_mv = (raw_volt > 100000) ? (int)(raw_volt / 1000) : (int)raw_volt;
+    long abs_cur = raw_cur < 0 ? -raw_cur : raw_cur;
+    if (abs_cur >= 15000) {
+        g_sysfs_cur_is_ua = 1;
+    } else if (g_sysfs_cur_is_ua == -1 && screen_on && abs_cur >= 80 && abs_cur < 15000) {
+        g_sysfs_cur_is_ua = 0;
+    }
+    double ma = (g_sysfs_cur_is_ua == 0) ? (double)abs_cur : ((double)abs_cur / 1000.0);
+    if (g_cfg.dual_cell) ma *= 2.0;
+    int signed_ma = (int)(charging ? -ma : ma);
+    int power_mw = (int)((double)signed_ma * ((double)volt_mv / 1000.0));
+
+    FILE *f = fopen(POWER_LOG_PATH, "a");
+    if (!f) return;
+    fprintf(f, "%lld,%d,%d,%d,%d,%d,%d,%d,%d\n",
+            (long long)now_ms(), level, power_mw, signed_ma, volt_mv, temp_dc,
+            screen_on ? 1 : 0, charging ? 1 : 0, g_last_frozen_apps);
+    fclose(f);
+    chmod(POWER_LOG_PATH, 0644);
+
+    /* Cap log file size at ~256KB by truncating when huge */
+    struct stat st;
+    if (stat(POWER_LOG_PATH, &st) == 0 && st.st_size > 262144) {
+        char tmp_path[128];
+        snprintf(tmp_path, sizeof(tmp_path), "%s.trim", POWER_LOG_PATH);
+        FILE *in = fopen(POWER_LOG_PATH, "r");
+        FILE *out = fopen(tmp_path, "w");
+        if (in && out) {
+            fseek(in, st.st_size / 2, SEEK_SET);
+            char line[256];
+            if (fgets(line, sizeof(line), in)) { /* discard partial line */ }
+            while (fgets(line, sizeof(line), in)) fputs(line, out);
+            fclose(in);
+            fclose(out);
+            chmod(tmp_path, 0644);
+            rename(tmp_path, POWER_LOG_PATH);
+        } else {
+            if (in) fclose(in);
+            if (out) fclose(out);
+        }
+    }
+}
+
+static void check_service_watchdog(void)
+{
+    if (!g_cfg.keep_service_alive) return;
+    /* Check if dev.freezerx.app is running; if swiped away, revive its foreground service */
+    int rc = system("pidof dev.freezerx.app >/dev/null 2>&1");
+    if (rc != 0) {
+        (void)system("am start-foreground-service -n dev.freezerx.app/.power.PowerMonitorService >/dev/null 2>&1");
+    }
+}
+
+static void evaluate_and_write_status(bool screen_on, bool charging)
+{
+    int64_t now = now_ms();
+    int delay_ms = screen_on ? g_cfg.bg_delay_ms : g_cfg.screen_off_delay_ms;
+    bool pause_by_charge = (charging && g_cfg.charging_relax);
+
+    char buf[64];
+    int cycle_count = read_file_str("/sys/class/power_supply/battery/cycle_count", buf, sizeof(buf)) ? atoi(buf) : -1;
+    int charge_full = read_file_str("/sys/class/power_supply/battery/charge_full", buf, sizeof(buf)) ? atoi(buf) : -1;
+    int charge_design = read_file_str("/sys/class/power_supply/battery/charge_full_design", buf, sizeof(buf)) ? atoi(buf) : -1;
+
+    FILE *out = fopen(STATUS_TMP_PATH, "w");
+    if (!out) return;
+
+    fprintf(out, "{\"ts\":%lld,\"ebpf\":%s,\"dryRun\":%s,\"enabled\":%s,\"screenOn\":%s,\"charging\":%s,"
+                 "\"cycleCount\":%d,\"chargeFull\":%d,\"chargeDesign\":%d,\"apps\":[",
+            (long long)now,
+            g_ebpf_attached ? "true" : "false",
+            g_cfg.dry_run ? "true" : "false",
+            g_cfg.enabled ? "true" : "false",
+            screen_on ? "true" : "false",
+            charging ? "true" : "false",
+            cycle_count, charge_full, charge_design);
+
+    bool first_app = true;
+    int frozen_apps_total = 0;
+
+    for (int i = 0; i < g_uid_count; i++) {
+        struct managed_uid *m = &g_uids[i];
+        int p_count = 0, target_count = 0, frozen_cnt = 0, min_adj = 1000;
+        long total_rss = 0;
+
+        for (int j = 0; j < g_proc_count; j++) {
+            if (g_procs[j].uid != m->uid) continue;
+            p_count++;
+            if (!g_procs[j].keep_push_alive) {
+                target_count++;
+                if (g_procs[j].oom_adj < min_adj) min_adj = g_procs[j].oom_adj;
+            }
+            if (g_procs[j].frozen) frozen_cnt++;
+            if (g_procs[j].rss_kb > 0) total_rss += g_procs[j].rss_kb;
+        }
+        if (p_count == 0) {
+            m->bg_since_ms = 0;
+            m->frozen_since_ms = 0;
+            continue;
+        }
+
+        const char *state = "ACTIVE";
+        int eff_min_adj = (m->profile >= 2) ? HARD_MIN_OOM_ADJ : g_cfg.min_oom_adj;
+
+        if (!g_cfg.enabled || pause_by_charge || m->profile == 0) {
+            for (int j = 0; j < g_proc_count; j++) {
+                if (g_procs[j].uid == m->uid && g_procs[j].frozen) {
+                    write_cgroup_freeze(g_procs[j].cg_path, false);
+                    g_procs[j].frozen = false;
+                    update_bpf_frozen(g_procs[j].pid, m->uid, false);
+                }
+            }
+            frozen_cnt = 0;
+            m->bg_since_ms = 0;
+            m->frozen_since_ms = 0;
+            state = (m->profile == 0) ? "EXEMPTED" : "ACTIVE";
+        } else if (m->profile == 4) {
+            /* Social Push-Preserving mode:
+             * 1. Whenever the app is in foreground / active call / playing audio (min_adj < 200),
+             *    unfreeze ALL processes of the UID immediately so sending messages/media never spins!
+             * 2. Once truly in background, wait at least 12s (for message ACKs to finish), then keep
+             *    :push / :MSF unfrozen while freezing main & heavy child processes (:tool/:qzone/:appbrand). */
+            int social_delay_ms = delay_ms < 12000 ? 12000 : delay_ms;
+            if (min_adj < HARD_MIN_OOM_ADJ) {
+                for (int j = 0; j < g_proc_count; j++) {
+                    if (g_procs[j].uid == m->uid && g_procs[j].frozen) {
+                        write_cgroup_freeze(g_procs[j].cg_path, false);
+                        g_procs[j].frozen = false;
+                        update_bpf_frozen(g_procs[j].pid, m->uid, false);
+                    }
+                }
+                frozen_cnt = 0;
+                m->bg_since_ms = 0;
+                m->frozen_since_ms = 0;
+                state = (min_adj <= 0) ? "ACTIVE" : "EXEMPTED";
+            } else if (now < m->temp_thaw_until_ms) {
+                state = "TEMP_THAWED";
+            } else {
+                int newly_frozen = 0, eligible = 0;
+                for (int j = 0; j < g_proc_count; j++) {
+                    if (g_procs[j].uid != m->uid) continue;
+                    if (g_procs[j].keep_push_alive || g_procs[j].oom_adj < HARD_MIN_OOM_ADJ) {
+                        if (g_procs[j].frozen) {
+                            write_cgroup_freeze(g_procs[j].cg_path, false);
+                            g_procs[j].frozen = false;
+                            update_bpf_frozen(g_procs[j].pid, m->uid, false);
+                        }
+                        continue;
+                    }
+                    eligible++;
+                    if (g_procs[j].frozen) {
+                        newly_frozen++;
+                    } else if (!g_cfg.dry_run) {
+                        if (m->bg_since_ms == 0) m->bg_since_ms = now;
+                        if (now - m->bg_since_ms >= social_delay_ms && write_cgroup_freeze(g_procs[j].cg_path, true)) {
+                            g_procs[j].frozen = true;
+                            update_bpf_frozen(g_procs[j].pid, m->uid, true);
+                            newly_frozen++;
+                        }
+                    }
+                }
+                frozen_cnt = newly_frozen;
+                if (eligible == 0) {
+                    m->bg_since_ms = 0;
+                    state = "ACTIVE";
+                } else if (newly_frozen > 0) {
+                    state = "FROZEN";
+                    frozen_apps_total++;
+                } else {
+                    state = "PENDING_FREEZE";
+                }
+            }
+        } else if (min_adj < eff_min_adj) {
+            for (int j = 0; j < g_proc_count; j++) {
+                if (g_procs[j].uid == m->uid && g_procs[j].frozen) {
+                    write_cgroup_freeze(g_procs[j].cg_path, false);
+                    g_procs[j].frozen = false;
+                    update_bpf_frozen(g_procs[j].pid, m->uid, false);
+                }
+            }
+            frozen_cnt = 0;
+            m->bg_since_ms = 0;
+            m->frozen_since_ms = 0;
+            state = (min_adj <= 0) ? "ACTIVE" : "EXEMPTED";
+        } else if (now < m->temp_thaw_until_ms) {
+            state = "TEMP_THAWED";
+        } else {
+            if (m->bg_since_ms == 0) m->bg_since_ms = now;
+            if (frozen_cnt >= target_count && target_count > 0) {
+                if (m->frozen_since_ms == 0) m->frozen_since_ms = now;
+                state = "FROZEN";
+                frozen_apps_total++;
+            } else if (now - m->bg_since_ms >= delay_ms) {
+                if (g_cfg.dry_run) {
+                    state = "PENDING_FREEZE";
+                } else {
+                    int ok_cnt = 0;
+                    for (int j = 0; j < g_proc_count; j++) {
+                        if (g_procs[j].uid != m->uid) continue;
+                        if (write_cgroup_freeze(g_procs[j].cg_path, true)) {
+                            g_procs[j].frozen = true;
+                            update_bpf_frozen(g_procs[j].pid, m->uid, true);
+                            ok_cnt++;
+                        }
+                    }
+                    frozen_cnt = ok_cnt;
+                    if (ok_cnt == p_count) {
+                        m->frozen_since_ms = now;
+                        state = "FROZEN";
+                        frozen_apps_total++;
+                    } else {
+                        state = "PENDING_FREEZE";
+                    }
+                }
+            } else {
+                state = "PENDING_FREEZE";
+            }
+        }
+
+        if (!first_app) fputc(',', out);
+        first_app = false;
+        fprintf(out, "{\"uid\":%d,\"pkg\":\"%s\",\"state\":\"%s\",\"procs\":%d,\"frozen\":%d,"
+                     "\"rssKb\":%ld,\"minAdj\":%d,\"wakes\":%u,\"wakeFromUid\":%d}",
+                m->uid, m->pkg, state, p_count, frozen_cnt, total_rss, min_adj,
+                m->wake_count, m->last_wake_from_uid);
+    }
+
+    g_last_frozen_apps = frozen_apps_total;
+    fprintf(out, "]}\n");
+    fclose(out);
+    chmod(STATUS_TMP_PATH, 0644);
+    rename(STATUS_TMP_PATH, STATUS_PATH);
+}
+
+int main(void)
+{
+    signal(SIGTERM, on_sig);
+    signal(SIGINT, on_sig);
+    mkdir(BASE_DIR, 0755);
+
+    init_ebpf();
+
+    int64_t last_tick = 0;
+    int64_t last_power = 0;
+    int64_t last_watchdog = 0;
+    while (!g_stop) {
+        if (g_rb) ring_buffer__poll(g_rb, 200);
+        else usleep(200000);
+
+        process_commands();
+
+        int64_t now = now_ms();
+        bool screen_on = is_screen_on();
+        bool charging = is_charging();
+
+        if (now - last_tick >= (screen_on ? 500 : 5000)) {
+            last_tick = now;
+            load_config();
+            load_managed_uids();
+            scan_cgroup_procs();
+            evaluate_and_write_status(screen_on, charging);
+        }
+        if (now - last_power >= (screen_on ? 5000 : 30000)) {
+            last_power = now;
+            record_power_sample(screen_on, charging);
+        }
+        if (now - last_watchdog >= 4000) {
+            last_watchdog = now;
+            check_service_watchdog();
+        }
+    }
+
+    thaw_all_managed();
+    if (g_rb) ring_buffer__free(g_rb);
+    if (g_bpf_link) bpf_link__destroy(g_bpf_link);
+    if (g_bpf_obj) bpf_object__close(g_bpf_obj);
+    return 0;
+}
