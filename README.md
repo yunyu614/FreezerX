@@ -7,7 +7,7 @@
   <p>
     <img src="https://img.shields.io/badge/Android-12--17-0EA5E9?style=flat-square&logo=android&logoColor=white" alt="Android 12-17" />
     <img src="https://img.shields.io/badge/Engine-Native%20eBPF-10B981?style=flat-square" alt="Native eBPF" />
-    <img src="https://img.shields.io/badge/Version-v1.0.0-6366F1?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/Version-v1.0.3-6366F1?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/Trial-7天全功能免费-F59E0B?style=flat-square" alt="7 Days Trial" />
   </p>
   <p>
@@ -70,3 +70,7 @@
 > Copyright © 2026 **yunyu614 (liancan)**. All Rights Reserved.
 >
 > FreezerX 全部源代码、界面设计、图标资源与内置 eBPF 守护进程均为作者原创作品。未经作者书面授权，禁止反编译、二次打包、绕过授权校验或用于商业倒卖。本软件仅在本地采集功耗与进程状态，不上传任何个人隐私数据。
+
+## 📄 授权
+
+本项目为专有软件，保留所有权利，仅供个人使用；免费/Pro 边界见上文「试用与 Pro 授权」，完整条款见 [LICENSE](LICENSE)。反馈渠道：[GitHub Issues](https://github.com/yunyu614/FreezerX/issues)。
