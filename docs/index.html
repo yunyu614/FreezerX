@@ -1,246 +1,176 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FreezerX v1.1.1 — 原生 eBPF 后台智冻与液态玻璃能效中心</title>
-  <style>
-    :root {
-      --bg: #f3ede4;
-      --bg-2: #e7d7c1;
-      --glass: rgba(255, 255, 255, 0.72);
-      --glass-strong: rgba(255, 255, 255, 0.86);
-      --text: #0f172a;
-      --muted: #5a6577;
-      --accent: #007aff;
-      --accent-soft: rgba(0, 122, 255, 0.12);
-      --green: #10b981;
-      --border: rgba(255, 255, 255, 0.85);
-      --stroke: rgba(15, 23, 42, 0.08);
-      --shadow: 0 18px 42px rgba(90, 68, 42, 0.10);
-    }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #12100e;
-        --bg-2: #2b221a;
-        --glass: rgba(28, 30, 36, 0.68);
-        --glass-strong: rgba(34, 37, 45, 0.88);
-        --text: #f8fafc;
-        --muted: #9aa4b2;
-        --accent: #0a84ff;
-        --accent-soft: rgba(10, 132, 255, 0.18);
-        --green: #34d399;
-        --border: rgba(255, 255, 255, 0.14);
-        --stroke: rgba(255, 255, 255, 0.08);
-        --shadow: 0 20px 48px rgba(0, 0, 0, 0.45);
-      }
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    html { scroll-behavior: smooth; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "MiSans", "Segoe UI", sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.65;
-      -webkit-font-smoothing: antialiased;
-      overflow-x: hidden;
-    }
-    .silk-bg {
-      position: fixed; inset: 0; z-index: -1; pointer-events: none;
-      background:
-        radial-gradient(640px circle at 12% 10%, var(--bg-2), transparent 62%),
-        radial-gradient(560px circle at 88% 18%, rgba(0, 122, 255, 0.14), transparent 58%),
-        radial-gradient(600px circle at 50% 92%, rgba(16, 185, 129, 0.12), transparent 60%);
-    }
-    .wrap { max-width: 1000px; margin: 0 auto; padding: 28px 18px 80px; }
-
-    /* Non-sticky minimal top brand header (scrolls away cleanly, never blocks reading) */
-    .top-brand {
-      display: flex; align-items: center; justify-content: center; gap: 9px;
-      font-weight: 800; font-size: 18px; letter-spacing: -0.3px; margin-bottom: 18px;
-    }
-    .brand-dot {
-      width: 10px; height: 10px; border-radius: 50%;
-      background: linear-gradient(135deg, #007aff, #10b981);
-      box-shadow: 0 0 12px rgba(0, 122, 255, 0.55);
-    }
-
-    /* Hero */
-    .hero { text-align: center; padding: 8px 0 32px; }
-    .pill {
-      display: inline-flex; align-items: center; gap: 6px;
-      padding: 6px 14px; border-radius: 999px;
-      background: var(--accent-soft); color: var(--accent);
-      font-size: 12.5px; font-weight: 600; margin-bottom: 16px;
-    }
-    h1 {
-      font-size: clamp(32px, 7.2vw, 54px); font-weight: 800;
-      letter-spacing: -1.2px; line-height: 1.18; margin-bottom: 16px;
-    }
-    .hero-sub {
-      max-width: 600px; margin: 0 auto 26px; color: var(--muted);
-      font-size: clamp(14.5px, 3.5vw, 16.5px);
-    }
-    .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-bottom: 28px; }
-    .btn {
-      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      padding: 13px 26px; border-radius: 999px; font-weight: 600; font-size: 15px;
-      text-decoration: none; white-space: nowrap;
-      transition: transform .18s ease, box-shadow .18s ease;
-    }
-    .btn:hover { transform: translateY(-2px); }
-    .btn-primary { background: var(--accent); color: #fff; box-shadow: 0 12px 26px rgba(0, 122, 255, 0.30); }
-    .btn-glass {
-      background: var(--glass-strong); color: var(--text);
-      border: 1px solid var(--border); backdrop-filter: blur(18px);
-    }
-
-    /* Stats strip */
-    .stats {
-      display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;
-      margin: 0 auto 30px; max-width: 780px;
-    }
-    @media (max-width: 640px) { .stats { grid-template-columns: repeat(2, 1fr); } }
-    .stat {
-      padding: 14px 12px; border-radius: 22px;
-      background: var(--glass); border: 1px solid var(--border);
-      backdrop-filter: blur(18px); text-align: center;
-    }
-    .stat strong { display: block; font-size: 20px; font-weight: 800; color: var(--accent); }
-    .stat span { font-size: 12px; color: var(--muted); }
-
-    .hero-banner {
-      width: 100%; border-radius: 28px; overflow: hidden;
-      border: 1px solid var(--border); box-shadow: var(--shadow);
-    }
-    .hero-banner img { display: block; width: 100%; height: auto; }
-
-    /* Sections */
-    .section-head { margin: 54px 0 18px; }
-    .section-head h2 { font-size: 25px; font-weight: 800; letter-spacing: -0.5px; }
-    .section-head p { font-size: 14px; color: var(--muted); margin-top: 4px; }
-
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 14px; }
-    .card {
-      padding: 20px; border-radius: 24px;
-      background: var(--glass); border: 1px solid var(--border);
-      backdrop-filter: blur(20px); box-shadow: var(--shadow);
-    }
-    .card h3 { font-size: 16.5px; font-weight: 700; margin-bottom: 6px; }
-    .card p { font-size: 13.8px; color: var(--muted); }
-
-    .oem-grid { display: flex; flex-wrap: wrap; gap: 10px; }
-    .oem-chip {
-      padding: 8px 15px; border-radius: 999px;
-      background: var(--glass); border: 1px solid var(--border);
-      font-size: 13.5px; font-weight: 600;
-    }
-
-    footer {
-      margin-top: 64px; padding-top: 24px; border-top: 1px solid var(--stroke);
-      text-align: center; font-size: 13px; color: var(--muted);
-    }
-    footer a { color: var(--accent); text-decoration: none; }
-  </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="FreezerX 是一款 Android 后台冻结与功耗分析 App。查看实机截图、安装指南与常见问题，下载适用于 Android 12–17 的官方 APK。需要 Root 权限。">
+  <meta name="color-scheme" content="light dark">
+  <meta property="og:title" content="FreezerX · 后台冻结与功耗分析">
+  <meta property="og:description" content="按应用管理后台活动，查看功耗曲线和唤醒记录。下载 Android 正式版。">
+  <meta property="og:image" content="https://yunyu614.github.io/FreezerX/banner.jpg">
+  <link rel="canonical" href="https://yunyu614.github.io/FreezerX/">
+  <link rel="icon" href="assets/freezerx.svg" type="image/svg+xml">
+  <title>FreezerX — Android 后台冻结与功耗分析</title>
+  <script>
+    try {
+      const mode = localStorage.getItem('freezerx-theme');
+      document.documentElement.dataset.theme = mode === 'light' || mode === 'dark' ? mode :
+        (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    } catch { /* Storage may be disabled. */ }
+  </script>
+  <link rel="stylesheet" href="assets/site.css">
+  <script defer src="assets/site.js"></script>
 </head>
-<body>
-  <div class="silk-bg"></div>
-  <div class="wrap">
-    <div class="top-brand"><span class="brand-dot"></span>FreezerX</div>
-
-    <section class="hero">
-      <div class="pill">v1.1.1 正式发布 · 轻量液态玻璃 UI · ~3.7 MB 极速小包</div>
-      <h1>静默压制后台<br />实时洞察整机能效</h1>
-      <p class="hero-sub">
-        面向 Android 12–17 的原生 C + eBPF 后台智冻与功耗分析中心。无需 LSPosed、无需刷第三方内核，授予 Root 权限 1 秒激活。
-      </p>
-      <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/yunyu614/FreezerX/releases/download/v1.1.1/FreezerX-v1.1.1-release.apk">直接下载 APK (v1.1.1)</a>
-        <a class="btn btn-glass" href="https://github.com/yunyu614/FreezerX/releases/latest">GitHub Releases</a>
-        <a class="btn btn-glass" href="https://afdian.com/a/liancan">爱发电获取 Pro</a>
+<body id="top">
+  <svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0" class="symbols">
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+    <symbol id="zoom" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5M7.5 10.5h6m-3-3v6"/></symbol>
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M21 13a9 9 0 0 1-10-10 9 9 0 1 0 10 10Z"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></symbol>
+    <symbol id="system" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2.5"/><path d="M8 21h8m-4-4v4"/></symbol>
+  </svg>
+  <a class="skip" href="#main">跳到正文</a>
+  <div class="sky">
+    <header class="container bar">
+      <a class="brand" href="#top"><img src="assets/freezerx.svg" alt="" width="36" height="36">FreezerX</a>
+      <nav id="nav" aria-label="页面导航">
+        <a href="#features">功能亮点</a>
+        <a href="#install">安装指南</a>
+        <a href="#faq">常见问题</a>
+        <a href="https://github.com/yunyu614/FreezerX/releases">更新日志</a>
+      </nav>
+      <div class="tools">
+        <a class="pro" href="https://afdian.com/a/liancan">获取 Pro <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+        <label class="theme" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#system"/></svg>
+          <select aria-label="网页主题">
+            <option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option>
+          </select>
+        </label>
+        <button class="menu" hidden aria-label="导航菜单" aria-controls="nav" aria-expanded="false">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h18M3 16h18"/></svg>
+        </button>
       </div>
-      <div class="stats">
-        <div class="stat"><strong>~3.7 MB</strong><span>R8 极致瘦身安装包</span></div>
-        <div class="stat"><strong>&lt;1 ms</strong><span>eBPF 同步 Binder 唤醒</span></div>
-        <div class="stat"><strong>6 套</strong><span>浅/深色流光折射壁纸</span></div>
-        <div class="stat"><strong>7 天</strong><span>新设备全功能免费试用</span></div>
+    </header>
+    <div class="container hero" id="main">
+      <div class="intro">
+        <a class="version" href="https://github.com/yunyu614/FreezerX/releases/latest"><span class="dot"></span><span data-version>v1.1.1</span> 正式版 <svg class="icon" aria-hidden="true"><use href="#chevron"/></svg></a>
+        <h1>Freezer<span>X</span></h1>
+        <p class="tagline">冻结后台，看清耗电。</p>
+        <p class="lead">一款为 Android 打造的后台管理 App。<br>按应用设置省电策略，追踪功耗与唤醒记录。</p>
+        <div class="actions">
+          <a class="button primary" data-apk href="https://github.com/yunyu614/FreezerX/releases/download/v1.1.1/FreezerX-v1.1.1-release.apk"><svg class="icon" aria-hidden="true"><use href="#download"/></svg>下载 APK</a>
+          <a class="button secondary" href="https://github.com/yunyu614/FreezerX">
+            <svg class="icon" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><path d="M12 1a11 11 0 0 0-3.48 21.44c.55.1.75-.24.75-.53v-2.05c-3.06.66-3.7-1.3-3.7-1.3-.5-1.27-1.22-1.61-1.22-1.61-1-.68.08-.67.08-.67 1.1.08 1.68 1.13 1.68 1.13.98 1.68 2.57 1.19 3.2.91.1-.71.38-1.19.7-1.47-2.44-.28-5.01-1.22-5.01-5.44 0-1.2.43-2.18 1.14-2.95-.11-.28-.49-1.4.11-2.91 0 0 .93-.3 3.03 1.13a10.45 10.45 0 0 1 5.52 0c2.1-1.43 3.02-1.13 3.02-1.13.61 1.51.23 2.63.12 2.91.71.77 1.14 1.75 1.14 2.95 0 4.23-2.58 5.15-5.03 5.43.4.35.75 1.02.75 2.06v3.01c0 .29.2.64.76.53A11 11 0 0 0 12 1Z"/></svg>GitHub</a>
+        </div>
+        <p class="platform">Android 12–17 <i></i> ARM64 <i></i> 需要 Root 权限</p>
       </div>
-      <div class="hero-banner">
-        <img src="banner.jpg" alt="FreezerX Banner" />
+      <figure class="showcase">
+        <div class="devices">
+          <a class="device" href="assets/overview.webp" data-shot="0"><img src="assets/overview.webp" alt="FreezerX 运行中枢实机截图" width="1178" height="2560" fetchpriority="high"></a>
+          <a class="device" href="assets/power.webp" data-shot="1"><img src="assets/power.webp" alt="FreezerX 能效中心实机截图" width="1178" height="2560" fetchpriority="high"></a>
+        </div>
+        <figcaption><a href="assets/overview.webp" data-shot="0"><svg class="icon" aria-hidden="true"><use href="#zoom"/></svg>查看实机截图</a></figcaption>
+      </figure>
+    </div>
+  </div>
+  <main>
+    <section id="features" class="container section" aria-labelledby="feature-heading">
+      <h2 id="feature-heading">功能亮点</h2>
+      <p class="subtitle">从选择省电方案，到追踪一次后台唤醒。</p>
+      <div class="features">
+        <article>
+          <div>
+            <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M3.3 7l17.4 10M3.3 17 20.7 7M9 4l3 3 3-3M9 20l3-3 3 3M3.4 10.5l4.3-1.1L6.6 5.2m10.8 13.6-1.1-4.2 4.3-1.1m0-3-4.3-1.1 1.1-4.2M6.6 18.8l1.1-4.2-4.3-1.1"/></svg>
+            <h3>后台自动冻结</h3>
+            <p>日常用「均衡省电」，频繁切换应用时选「消息优先」。原生 eBPF 监听唤醒事件，遇到异常也能一键全部解冻。</p>
+            <a class="more" href="assets/overview.webp" data-shot="0">查看运行中枢 <svg class="icon" aria-hidden="true"><use href="#zoom"/></svg></a>
+          </div>
+          <a class="screen" href="assets/overview.webp" data-shot="0" tabindex="-1"><img src="assets/overview.webp" alt="运行中枢的冻结状态与省电方案" width="1178" height="2560" loading="lazy"></a>
+        </article>
+        <article>
+          <div>
+            <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>
+            <h3>实时功耗分析</h3>
+            <p>沿时间轴对照功耗、电量、温度和前台应用。再看耗电榜与唤醒榜，区分亮屏使用和息屏待机的消耗。</p>
+            <a class="more" href="assets/power.webp" data-shot="1">查看能效中心 <svg class="icon" aria-hidden="true"><use href="#zoom"/></svg></a>
+          </div>
+          <a class="screen" href="assets/power.webp" data-shot="1" tabindex="-1"><img src="assets/power.webp" alt="能效中心的电池健康度与功耗曲线" width="1178" height="2560" loading="lazy"></a>
+        </article>
+        <article>
+          <div>
+            <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M14 17.5h7M17.5 14v7"/></svg>
+            <h3>分应用托管</h3>
+            <p>四档策略可单独设置。让闹钟自由运行，给购物应用开启强力省电。微信和 QQ 还可以单独保留消息推送进程。</p>
+            <a class="more" href="assets/apps.webp" data-shot="2">查看应用托管 <svg class="icon" aria-hidden="true"><use href="#zoom"/></svg></a>
+          </div>
+          <a class="screen" href="assets/apps.webp" data-shot="2" tabindex="-1"><img src="assets/apps.webp" alt="应用列表中的托管策略和冻结进程" width="1178" height="2560" loading="lazy"></a>
+        </article>
+        <article>
+          <div>
+            <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h7m5 0h4M4 17h4m5 0h7"/><circle cx="13.5" cy="7" r="2.5"/><circle cx="10.5" cy="17" r="2.5"/></svg>
+            <h3>液态玻璃界面</h3>
+            <p>六套壁纸搭配深浅主题。想在其他应用里查看功耗，可以打开通知栏监控，或在镜头旁显示功耗微胶囊。</p>
+            <a class="more" href="assets/preferences.webp" data-shot="3">查看偏好设置 <svg class="icon" aria-hidden="true"><use href="#zoom"/></svg></a>
+          </div>
+          <a class="screen" href="assets/preferences.webp" data-shot="3" tabindex="-1"><img src="assets/preferences.webp" alt="偏好设置中的主题、壁纸和监控选项" width="1178" height="2560" loading="lazy"></a>
+        </article>
       </div>
     </section>
-
-    <div class="section-head" id="features">
-      <h2>核心亮点</h2>
-      <p>克制、流畅、低功耗，专为追求极致续航的 Android 玩机用户打磨</p>
+    <section id="install" class="container section" aria-labelledby="install-heading">
+      <h2 id="install-heading">三步开始使用</h2>
+      <p class="subtitle">请先确认手机为 ARM64 架构，运行 Android 12–17，且已取得 Root 权限。</p>
+      <div class="guide">
+        <ol>
+          <li><h3>下载并安装 APK</h3><p>在手机上打开 <a data-apk href="https://github.com/yunyu614/FreezerX/releases/download/v1.1.1/FreezerX-v1.1.1-release.apk">FreezerX <span data-version>v1.1.1</span> 安装包</a>，按系统提示安装。也可以到 <a href="https://github.com/yunyu614/FreezerX/releases/latest">GitHub Releases</a> 选择以 .apk 结尾的文件。</p></li>
+          <li><h3>授予核心权限</h3><p>首次打开 App，授予 Root 和「读取应用列表」权限。按需开启通知、自启动，并将 FreezerX 的电池策略设为「无限制」。</p></li>
+          <li><h3>选择省电方案</h3><p>建议先选「均衡省电」，在中枢确认运行状态。再到「托管」把闹钟、输入法等需要常驻的应用设为「自由运行」。</p></li>
+        </ol>
+        <a class="setup" data-shot="4" href="assets/permissions.webp">
+          <img src="assets/permissions.webp" alt="首次启动时的权限引导页" width="1178" height="2560" loading="lazy">
+          <span><svg class="icon" aria-hidden="true"><use href="#zoom"/></svg>查看授权界面</span>
+        </a>
+      </div>
+    </section>
+    <section id="faq" class="container section faq" aria-labelledby="faq-heading">
+      <h2 id="faq-heading">常见问题</h2>
+      <div class="questions">
+        <details><summary>需要刷机或安装 LSPosed 吗？</summary><p>FreezerX 是独立 Android App，直接安装 APK 即可，不依赖 LSPosed 或第三方 ReKernel 内核。后台冻结需要 Root，可通过 KernelSU、APatch 或 Magisk 授权。原生 eBPF 能力取决于设备内核，请以中枢显示的状态为准。</p></details>
+        <details id="oems"><summary>我的手机要在哪儿开启后台权限？</summary><p>先打开「偏好 → 权限管理中心」。小米 / Redmi（HyperOS、MIUI）可开启自启动并将电池策略设为无限制；OPPO / 一加 / realme（ColorOS）允许后台活动和自启动；vivo / iQOO（OriginOS）允许后台高耗电。华为、荣耀、三星和 Pixel 等机型请在应用信息中检查电池和后台运行限制。不同系统的选项名称可能不同。</p></details>
+        <details><summary>托管页只显示少量应用，怎么办？</summary><p>在「权限管理中心」允许「读取应用列表」，然后返回托管页。如果系统没有弹出授权框，请在系统的应用权限设置中手动开启。</p></details>
+        <details><summary>微信或 QQ 收消息有延迟怎么办？</summary><p>在中枢开启对应的保通知选项。如果仍有延迟，把应用改成「自由运行」。需要立即恢复时，点「一键全部解冻」，再检查系统的通知与后台限制。</p></details>
+        <details><summary>怎么查看耗电和唤醒原因？</summary><p>在「能效」里选择时间范围，对照功耗曲线和前台应用时间轴。唤醒榜可查看唤醒次数和来源；要核对具体时间，打开「偏好 → 实时运行日志」。</p></details>
+        <details><summary>可以先试用再决定是否购买 Pro 吗？</summary><p>新设备有 7 天全功能试用期。在「偏好 → 激活与 Pro 授权」查看剩余时间，或到 <a href="https://afdian.com/a/liancan">作者的爱发电主页</a> 了解 Pro。</p></details>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <div class="container">
+      <div class="footrow">
+        <a class="brand" href="#top"><img src="assets/freezerx.svg" alt="" width="30" height="30">FreezerX</a>
+        <div class="links"><a href="https://github.com/yunyu614/FreezerX">GitHub</a><a href="https://github.com/yunyu614/FreezerX/releases/latest">下载正式版</a><a href="https://github.com/yunyu614/FreezerX/issues">问题反馈</a><a href="https://afdian.com/a/liancan">爱发电</a></div>
+      </div>
+      <p id="credits">开源致谢：<a href="https://github.com/Kyant0/AndroidLiquidGlass">AndroidLiquidGlass</a>、<a href="https://github.com/Kyant0/Capsule">Capsule</a>、<a href="https://developer.android.com/compose">Jetpack Compose</a> 和 <a href="https://github.com/libbpf/libbpf">libbpf</a></p>
+      <p>© 2026 yunyu614 (liancan). All Rights Reserved. <span>联系作者 QQ：13928487</span></p>
     </div>
-    <div class="grid">
-      <div class="card">
-        <h3>🧊 轻量液态玻璃交互</h3>
-        <p>采用 Kyant0/AndroidLiquidGlass 实时光学折射底栏与悬浮胶囊，搭配 6 套有机流光壁纸，120fps 丝滑无负担。</p>
+  </footer>
+  <dialog id="viewer" aria-labelledby="caption">
+    <div class="viewer-body">
+      <div class="viewer-bar">
+        <span id="caption" aria-live="polite"></span>
+        <a class="original" target="_blank" rel="noopener" aria-label="在新标签页查看原图"><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+        <button class="close" aria-label="关闭截图" autofocus><svg class="icon" aria-hidden="true"><use href="#close"/></svg></button>
       </div>
-      <div class="card">
-        <h3>⚡ 原生 eBPF 毫秒唤醒</h3>
-        <p>ARM64 C 守护进程直接挂载内核 binder_transaction 探针，同步跨进程调用毫秒解冻，告别卡死与无响应。</p>
-      </div>
-      <div class="card">
-        <h3>💬 微信 / QQ 保通知专项</h3>
-        <p>仅放行 :push 与 :MSF 消息通道，退后台自动冻结小程序与冗余子进程，收消息不漏且杜绝后台偷跑。</p>
-      </div>
-      <div class="card">
-        <h3>📊 全链路能效与唤醒榜</h3>
-        <p>功耗/电量/温度三线叠加曲线、前台应用时间轴、真实放电耗电榜、跨厂商实时唤醒榜与 sysfs 电池健康度。</p>
-      </div>
-      <div class="card">
-        <h3>🛡️ 三重防黑屏安全护栏</h3>
-        <p>核心系统黑名单 + 持久化豁免 + oom_score_adj ≥ 200 硬红线，支持 0 延迟一键全部解冻。</p>
-      </div>
-      <div class="card">
-        <h3>🧩 内置开机自启防掉模块</h3>
-        <p>无需手动找 zip，App 内一键适配 KernelSU / APatch / Magisk 刷入，划掉后台自动恢复守护与监控。</p>
-      </div>
-    </div>
-
-    <div class="section-head" id="oems">
-      <h2>多系统主流厂商适配</h2>
-      <p>内置跨厂商权限跳转中心（读取应用列表、自启动管理、系统电池无限制策略）与双电芯功率校准</p>
-    </div>
-    <div class="oem-grid">
-      <span class="oem-chip">小米 / Redmi · HyperOS &amp; MIUI</span>
-      <span class="oem-chip">OPPO / 一加 / Realme · ColorOS</span>
-      <span class="oem-chip">vivo / iQOO · OriginOS</span>
-      <span class="oem-chip">华为 / 荣耀 · HarmonyOS &amp; MagicOS</span>
-      <span class="oem-chip">三星 · One UI</span>
-      <span class="oem-chip">Pixel / 类原生 · AOSP 12–17</span>
-    </div>
-
-    <div class="section-head" id="credits">
-      <h2>开源致谢</h2>
-      <p>FreezerX 的视觉与底层体验基于以下优秀开源项目构建</p>
-    </div>
-    <div class="grid">
-      <div class="card">
-        <h3>AndroidLiquidGlass (Kyant0)</h3>
-        <p>Apache-2.0 · 轻量高帧率 Compose Liquid Glass 实时光学折射特效库。</p>
-      </div>
-      <div class="card">
-        <h3>Capsule (Kyant0)</h3>
-        <p>Apache-2.0 · 苹果连续曲率超椭圆圆角（ContinuousRoundedRectangle）。</p>
-      </div>
-      <div class="card">
-        <h3>AndroidX Compose &amp; libbpf</h3>
-        <p>Apache-2.0 / LGPL · 现代声明式 UI 与 Linux eBPF 内核基础设施。</p>
+      <img class="full-shot" alt="" width="1178" height="2560">
+      <div class="viewer-controls">
+        <button class="prev" aria-label="上一张"><svg class="icon" aria-hidden="true"><use href="#chevron"/></svg></button>
+        <span class="counter"></span>
+        <button class="next" aria-label="下一张"><svg class="icon" aria-hidden="true"><use href="#chevron"/></svg></button>
       </div>
     </div>
-
-    <footer>
-      <p>Copyright © 2026 yunyu614 (liancan). All Rights Reserved. · 联系作者 QQ：13928487</p>
-      <p style="margin-top: 6px;">
-        <a href="https://github.com/yunyu614/FreezerX">GitHub</a> ·
-        <a href="https://github.com/yunyu614/FreezerX/releases/latest">下载正式版</a> ·
-        <a href="https://afdian.com/a/liancan">爱发电</a>
-      </p>
-    </footer>
-  </div>
+  </dialog>
 </body>
 </html>
