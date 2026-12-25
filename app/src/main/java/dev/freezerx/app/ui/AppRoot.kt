@@ -63,9 +63,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,6 +82,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -89,6 +92,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -295,10 +299,12 @@ fun AppRoot(
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     var lastBackPressTs by remember { mutableLongStateOf(0L) }
 
-    // Preload installed apps asynchronously on Dispatchers.IO so tab switching is 0-lag
+    // Preload installed apps asynchronously on Dispatchers.IO and auto-reload after onboarding or returning from system permission settings
     val profiles = remember { apps.profiles() }
     var cachedAppsByProfile by remember { mutableStateOf<Map<Int, List<InstalledApp>>>(emptyMap()) }
-    LaunchedEffect(profiles) {
+    var appReloadEpoch by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(profiles, onboardingDone, appReloadEpoch) {
         val loaded = withContext(Dispatchers.IO) {
             val pm = context.packageManager
             profiles.associate { handle ->
@@ -312,6 +318,18 @@ fun AppRoot(
             }
         }
         cachedAppsByProfile = loaded
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val total = cachedAppsByProfile.values.sumOf { it.size }
+                if (total <= 5) appReloadEpoch++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val dark = LocalFreezerDark.current
@@ -392,12 +410,7 @@ fun AppRoot(
 
                 if (Page.Overview in visitedPages) {
                     val active = page == Page.Overview
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .zIndex(if (active) 1f else 0f)
-                            .graphicsLayer { alpha = if (active) 1f else 0f },
-                    ) {
+                    Box(Modifier.fillMaxSize().activeTabSlot(active)) {
                         OverviewScreen(
                             snapshot = snapshot,
                             link = link,
@@ -433,12 +446,7 @@ fun AppRoot(
 
                 if (Page.Power in visitedPages) {
                     val active = page == Page.Power
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .zIndex(if (active) 1f else 0f)
-                            .graphicsLayer { alpha = if (active) 1f else 0f },
-                    ) {
+                    Box(Modifier.fillMaxSize().activeTabSlot(active)) {
                         PowerScreen(
                             power = power,
                             monitor = monitor,
@@ -450,18 +458,14 @@ fun AppRoot(
 
                 if (Page.Apps in visitedPages) {
                     val active = page == Page.Apps
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .zIndex(if (active) 1f else 0f)
-                            .graphicsLayer { alpha = if (active) 1f else 0f },
-                    ) {
+                    Box(Modifier.fillMaxSize().activeTabSlot(active)) {
                         AppsScreen(
                             profiles = profiles,
                             cachedAppsByProfile = cachedAppsByProfile,
                             snapshot = snapshot,
                             config = config,
                             bottomPadding = bottomContentPadding,
+                            onReloadApps = { appReloadEpoch++ },
                             update = { transform -> channel.updateConfig(transform) },
                             send = { cmd -> channel.send(cmd) },
                         )
@@ -470,12 +474,7 @@ fun AppRoot(
 
                 if (Page.Settings in visitedPages) {
                     val active = page == Page.Settings
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .zIndex(if (active) 1f else 0f)
-                            .graphicsLayer { alpha = if (active) 1f else 0f },
-                    ) {
+                    Box(Modifier.fillMaxSize().activeTabSlot(active)) {
                         SettingsScreen(
                             config = config,
                             logs = logs,
@@ -653,3 +652,17 @@ private fun LiveStatusPill(
         }
     }
 }
+
+/**
+ * Keeps retained tab composition & scroll state alive in memory while giving inactive tabs
+ * a 0x0 layout box so ZERO draw work and ZERO touch events can ever bleed through.
+ */
+private fun Modifier.activeTabSlot(active: Boolean): Modifier =
+    if (active) {
+        this.zIndex(1f)
+    } else {
+        this.zIndex(0f).layout { measurable, constraints ->
+            measurable.measure(constraints)
+            layout(0, 0) {}
+        }
+    }

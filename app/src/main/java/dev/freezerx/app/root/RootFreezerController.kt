@@ -85,6 +85,10 @@ class RootFreezerController private constructor(private val context: Context) {
     private val shellLock = Any()
     private val logsBuffer = ArrayList<LogRecord>()
     private var lastConfigSyncAt = 0L
+    private var lastAppStates = HashMap<String, EngineState>()
+    private val localWakeCounts = HashMap<String, Int>()
+    private val localWakeSources = HashMap<String, String>()
+    private var daemonLogSeeded = false
 
     fun startAsync() {
         if (running.getAndSet(true)) return
@@ -482,6 +486,21 @@ class RootFreezerController private constructor(private val context: Context) {
         PowerMonitor.get(context).updateBatteryHealth(cycleCount, chargeFull, chargeDesign)
         PowerMonitor.get(context).ingestDaemonPowerLog()
 
+        if (!daemonLogSeeded) {
+            daemonLogSeeded = true
+            addLog(
+                LogLevel.INFO,
+                "system",
+                "设备 ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${if (ebpf) "原生 eBPF 已挂载" else "Root cgroup v2 模式"}",
+            )
+            val dlog = execRoot("tail -n 15 /data/adb/freezerx/daemon.log 2>/dev/null")
+            if (dlog.isNotBlank()) {
+                dlog.lineSequence().filter { it.isNotBlank() }.forEach { line ->
+                    addLog(LogLevel.DEBUG, "ebpf", line.trim())
+                }
+            }
+        }
+
         val appsArr = root.optJSONArray("apps")
         val runtimeApps = ArrayList<AppRuntime>()
         val wakes = ArrayList<WakeLeaderboardItem>()
@@ -489,6 +508,8 @@ class RootFreezerController private constructor(private val context: Context) {
         var exemptedTotal = 0
         var pendingTotal = 0
         var tempThawTotal = 0
+        val currentStates = HashMap<String, EngineState>()
+        val fgPkgNow = if (screenOn) detectForegroundPackage() else null
 
         if (appsArr != null) {
             for (i in 0 until appsArr.length()) {
@@ -500,7 +521,7 @@ class RootFreezerController private constructor(private val context: Context) {
                 val frozenCnt = o.optInt("frozen", 0)
                 val rssKb = o.optLong("rssKb", -1L)
                 val minAdj = o.optInt("minAdj", 0)
-                val wakeCount = o.optInt("wakes", 0)
+                val daemonWakeCount = o.optInt("wakes", 0)
                 val wakeFromUid = o.optInt("wakeFromUid", -1)
 
                 val rawState = runCatching { EngineState.valueOf(stateStr) }.getOrDefault(EngineState.ACTIVE)
@@ -509,12 +530,41 @@ class RootFreezerController private constructor(private val context: Context) {
                 } else {
                     rawState
                 }
+                currentStates[pkg] = state
                 when (state) {
                     EngineState.FROZEN -> frozenTotal++
                     EngineState.EXEMPTED -> exemptedTotal++
                     EngineState.PENDING_FREEZE -> pendingTotal++
                     EngineState.TEMP_THAWED -> tempThawTotal++
                     EngineState.ACTIVE -> Unit
+                }
+
+                // Track live state transitions for rich runtime logs & cross-OEM wake leaderboard
+                val prevState = lastAppStates[pkg]
+                if (prevState != null && prevState != state) {
+                    val appLabel = runCatching {
+                        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+                    }.getOrDefault(pkg)
+                    when {
+                        state == EngineState.FROZEN -> {
+                            val memStr = if (rssKb >= 1024) "${rssKb / 1024}MB" else if (rssKb > 0) "${rssKb}KB" else ""
+                            addLog(LogLevel.INFO, "freeze", "已冻结 $appLabel (${procs}进程${if (memStr.isNotEmpty()) " · $memStr" else ""})")
+                        }
+                        prevState == EngineState.FROZEN && System.currentTimeMillis() >= optimisticThawUntilMs -> {
+                            val reason = when {
+                                pkg == fgPkgNow -> "前台切回"
+                                state == EngineState.TEMP_THAWED -> "同步 Binder / 系统唤醒"
+                                state == EngineState.EXEMPTED -> "高优先级服务保活"
+                                else -> "后台活动唤醒"
+                            }
+                            localWakeCounts[pkg] = (localWakeCounts[pkg] ?: 0) + 1
+                            localWakeSources[pkg] = reason
+                            addLog(LogLevel.INFO, "wake", "已唤醒 $appLabel（$reason）")
+                        }
+                        state == EngineState.EXEMPTED && minAdj < 250 -> {
+                            addLog(LogLevel.DEBUG, "exempt", "保活豁免 $appLabel (adj=$minAdj)")
+                        }
+                    }
                 }
 
                 val exemptions = if (state == EngineState.EXEMPTED && minAdj < 250) {
@@ -539,21 +589,23 @@ class RootFreezerController private constructor(private val context: Context) {
                     frozenSince = if (state == EngineState.FROZEN) root.optLong("ts", 0L) else 0L,
                 )
 
-                if (wakeCount > 0) {
-                    val fromPkg = if (wakeFromUid >= 10_000) {
+                val effectiveWakes = maxOf(daemonWakeCount, localWakeCounts[pkg] ?: 0)
+                if (effectiveWakes > 0) {
+                    val fromPkg = if (daemonWakeCount > 0 && wakeFromUid >= 10_000) {
                         runCatching { pm.getPackagesForUid(wakeFromUid % 100_000)?.firstOrNull() }.getOrNull()
-                    } else if (wakeFromUid == 1000) {
+                    } else if (daemonWakeCount > 0 && wakeFromUid == 1000) {
                         "系统框架"
                     } else {
-                        null
+                        localWakeSources[pkg]
                     }
-                    wakes += WakeLeaderboardItem(pkg, wakeCount, fromPkg)
+                    wakes += WakeLeaderboardItem(pkg, effectiveWakes, fromPkg)
                 }
             }
         }
+        lastAppStates = currentStates
         _wakeLeaderboard.value = wakes.sortedByDescending { it.wakeCount }
 
-        val fgPkg = if (screenOn) detectForegroundPackage() else null
+        val fgPkg = fgPkgNow
         val modeLabel = buildString {
             append(if (ebpf) "Root + eBPF" else "Root Cgroup")
             if (dryRun) append(" (演练)")

@@ -271,7 +271,7 @@ fun SettingsScreen(
                 HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
                 GlassSwitchLine(
                     title = "顶部极简磨砂微胶囊",
-                    subtitle = if (licenseState.hasProAccess) "固定置顶显示功耗、温度与已冻数，穿透触控不挡下拉" else "Pro 功能（点击前往激活）",
+                    subtitle = if (licenseState.hasProAccess) "固定置顶显示实时功耗、温度与已冻应用数" else "Pro 功能（点击前往激活）",
                     checked = overlayOn,
                     onCheckedChange = { on ->
                         if (on && !licenseState.hasProAccess) {

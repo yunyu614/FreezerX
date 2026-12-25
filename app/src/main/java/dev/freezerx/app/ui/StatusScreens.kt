@@ -491,6 +491,7 @@ fun AppsScreen(
     snapshot: RuntimeSnapshot?,
     config: ModuleConfig,
     bottomPadding: Dp = 112.dp,
+    onReloadApps: () -> Unit = {},
     update: ((ModuleConfig) -> ModuleConfig) -> Boolean,
     send: (ControlCommand) -> Unit,
 ) {
@@ -626,13 +627,40 @@ fun AppsScreen(
             label = "appsTabAnim",
             modifier = Modifier.fillMaxSize(),
         ) { _ ->
-            if (displayed.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        if (safeInstalled.isEmpty()) "正在加载应用列表…" else "当前筛选下暂无应用",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.secondaryContent,
-                    )
+            if (displayed.isEmpty() || (safeInstalled.size <= 3 && query.isEmpty())) {
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                Box(Modifier.fillMaxSize().padding(bottom = bottomPadding), contentAlignment = Alignment.Center) {
+                    if (safeInstalled.size <= 3) {
+                        LiquidGlassCard(radius = 24.dp, contentPadding = 20.dp) {
+                            Text("应用列表权限受限", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "当前系统仅返回了 ${safeInstalled.size} 个应用。请在系统权限设置中允许 FreezerX「读取应用列表」，返回后将自动刷新。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondaryContent,
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                LiquidActionButton(
+                                    onClick = { OemPermissionNavigator.openAppListPermission(ctx) },
+                                    prominent = true,
+                                    compact = true,
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("前往授权", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                                LiquidActionButton(
+                                    onClick = onReloadApps,
+                                    compact = true,
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("重新扫描", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                            }
+                        }
+                    } else {
+                        Text(
+                            "当前筛选下暂无应用",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.secondaryContent,
+                        )
+                    }
                 }
             } else {
                 LazyColumn(

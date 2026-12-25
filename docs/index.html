@@ -3,250 +3,264 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FreezerX — Android 原生 eBPF 后台智冻与能效中心</title>
+  <title>FreezerX v1.1.0 — 原生 eBPF 后台智冻与液态玻璃能效中心</title>
   <style>
     :root {
-      --bg: #f4f5f9;
-      --card: rgba(255, 255, 255, 0.88);
-      --card-solid: #ffffff;
-      --text: #11131a;
-      --muted: #5c6375;
-      --accent: #0284c7;
-      --accent-soft: rgba(2, 132, 199, 0.12);
-      --border: rgba(15, 23, 42, 0.08);
-      --shadow: 0 12px 32px rgba(15, 23, 42, 0.06);
+      --bg: #f3ede4;
+      --bg-2: #e7d7c1;
+      --glass: rgba(255, 255, 255, 0.72);
+      --glass-strong: rgba(255, 255, 255, 0.86);
+      --text: #0f172a;
+      --muted: #5a6577;
+      --accent: #007aff;
+      --accent-soft: rgba(0, 122, 255, 0.12);
+      --green: #10b981;
+      --border: rgba(255, 255, 255, 0.85);
+      --stroke: rgba(15, 23, 42, 0.08);
+      --shadow: 0 18px 42px rgba(90, 68, 42, 0.10);
     }
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: #0b0d13;
-        --card: rgba(24, 27, 38, 0.86);
-        --card-solid: #171a24;
-        --text: #f4f6fb;
-        --muted: #98a2b8;
-        --accent: #38bdf8;
-        --accent-soft: rgba(56, 189, 248, 0.16);
-        --border: rgba(255, 255, 255, 0.10);
-        --shadow: 0 16px 36px rgba(0, 0, 0, 0.35);
+        --bg: #12100e;
+        --bg-2: #2b221a;
+        --glass: rgba(28, 30, 36, 0.68);
+        --glass-strong: rgba(34, 37, 45, 0.88);
+        --text: #f8fafc;
+        --muted: #9aa4b2;
+        --accent: #0a84ff;
+        --accent-soft: rgba(10, 132, 255, 0.18);
+        --green: #34d399;
+        --border: rgba(255, 255, 255, 0.14);
+        --stroke: rgba(255, 255, 255, 0.08);
+        --shadow: 0 20px 48px rgba(0, 0, 0, 0.45);
       }
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html { scroll-behavior: smooth; }
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "MiSans", "Segoe UI", sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "MiSans", "Segoe UI", sans-serif;
       background: var(--bg);
       color: var(--text);
       line-height: 1.65;
       -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
     }
-    .aurora {
+    .silk-bg {
       position: fixed; inset: 0; z-index: -1; pointer-events: none;
       background:
-        radial-gradient(560px circle at 10% 8%, rgba(14, 165, 233, 0.20), transparent 60%),
-        radial-gradient(520px circle at 90% 15%, rgba(16, 185, 129, 0.15), transparent 60%);
+        radial-gradient(640px circle at 12% 10%, var(--bg-2), transparent 62%),
+        radial-gradient(560px circle at 88% 18%, rgba(0, 122, 255, 0.14), transparent 58%),
+        radial-gradient(600px circle at 50% 92%, rgba(16, 185, 129, 0.12), transparent 60%);
     }
-    .wrap { max-width: 980px; margin: 0 auto; padding: 16px 18px 72px; }
+    .wrap { max-width: 1000px; margin: 0 auto; padding: 18px 18px 80px; }
 
-    /* Mobile-first clean floating navbar (never wraps awkwardly!) */
+    /* Floating Liquid Glass Navbar */
     nav {
-      position: sticky; top: 12px; z-index: 20;
+      position: sticky; top: 14px; z-index: 20;
       display: flex; align-items: center; justify-content: space-between; gap: 12px;
       padding: 10px 16px; border-radius: 999px;
-      background: var(--card); border: 1px solid var(--border);
-      backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
-      box-shadow: var(--shadow); margin-bottom: 32px;
+      background: var(--glass); border: 1px solid var(--border);
+      backdrop-filter: blur(24px) saturate(160%); -webkit-backdrop-filter: blur(24px) saturate(160%);
+      box-shadow: var(--shadow); margin-bottom: 36px;
     }
-    .brand {
-      display: flex; align-items: center; gap: 8px;
-      font-weight: 800; font-size: 17px; letter-spacing: -0.3px; white-space: nowrap;
-    }
+    .brand { display: flex; align-items: center; gap: 9px; font-weight: 800; font-size: 17px; letter-spacing: -0.3px; }
     .brand-dot {
       width: 10px; height: 10px; border-radius: 50%;
-      background: linear-gradient(135deg, #38bdf8, #10b981);
-      box-shadow: 0 0 10px rgba(56, 189, 248, 0.6);
+      background: linear-gradient(135deg, #007aff, #10b981);
+      box-shadow: 0 0 12px rgba(0, 122, 255, 0.55);
     }
-    .nav-links { display: flex; align-items: center; gap: 14px; }
-    .nav-links a {
-      color: var(--muted); text-decoration: none; font-size: 14px; font-weight: 500;
-      white-space: nowrap;
-    }
+    .nav-links { display: flex; align-items: center; gap: 16px; }
+    .nav-links a { color: var(--muted); text-decoration: none; font-size: 14px; font-weight: 500; white-space: nowrap; }
     .nav-links a:hover { color: var(--accent); }
     .nav-cta {
-      padding: 6px 14px; border-radius: 999px;
+      padding: 7px 15px; border-radius: 999px;
       background: var(--accent); color: #fff !important; font-size: 13px !important; font-weight: 600 !important;
     }
-    @media (max-width: 560px) {
-      .hide-sm { display: none; }
-    }
+    @media (max-width: 600px) { .hide-sm { display: none; } }
 
     /* Hero */
-    .hero { text-align: center; padding: 12px 0 28px; }
+    .hero { text-align: center; padding: 8px 0 32px; }
     .pill {
-      display: inline-block; padding: 6px 14px; border-radius: 999px;
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 6px 14px; border-radius: 999px;
       background: var(--accent-soft); color: var(--accent);
       font-size: 12.5px; font-weight: 600; margin-bottom: 16px;
-      letter-spacing: 0.2px;
     }
     h1 {
-      font-size: clamp(32px, 7.5vw, 54px); font-weight: 800;
-      letter-spacing: -1px; line-height: 1.2; margin-bottom: 16px;
+      font-size: clamp(32px, 7.2vw, 54px); font-weight: 800;
+      letter-spacing: -1.2px; line-height: 1.18; margin-bottom: 16px;
     }
     .hero-sub {
-      max-width: 580px; margin: 0 auto 26px; color: var(--muted);
-      font-size: clamp(14.5px, 3.6vw, 16.5px);
+      max-width: 600px; margin: 0 auto 26px; color: var(--muted);
+      font-size: clamp(14.5px, 3.5vw, 16.5px);
     }
-    .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-bottom: 32px; }
+    .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-bottom: 28px; }
     .btn {
-      display: inline-flex; align-items: center; justify-content: center;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
       padding: 13px 26px; border-radius: 999px; font-weight: 600; font-size: 15px;
       text-decoration: none; white-space: nowrap;
       transition: transform .18s ease, box-shadow .18s ease;
     }
     .btn:hover { transform: translateY(-2px); }
-    .btn-primary { background: var(--accent); color: #fff; box-shadow: 0 10px 24px rgba(2, 132, 199, 0.28); }
-    .btn-ghost { background: var(--card-solid); color: var(--text); border: 1px solid var(--border); }
+    .btn-primary { background: var(--accent); color: #fff; box-shadow: 0 12px 26px rgba(0, 122, 255, 0.30); }
+    .btn-glass {
+      background: var(--glass-strong); color: var(--text);
+      border: 1px solid var(--border); backdrop-filter: blur(18px);
+    }
+
+    /* Stats strip */
+    .stats {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;
+      margin: 0 auto 30px; max-width: 780px;
+    }
+    @media (max-width: 640px) { .stats { grid-template-columns: repeat(2, 1fr); } }
+    .stat {
+      padding: 14px 12px; border-radius: 22px;
+      background: var(--glass); border: 1px solid var(--border);
+      backdrop-filter: blur(18px); text-align: center;
+    }
+    .stat strong { display: block; font-size: 20px; font-weight: 800; color: var(--accent); }
+    .stat span { font-size: 12px; color: var(--muted); }
 
     .hero-banner {
-      width: 100%; border-radius: 24px; overflow: hidden;
+      width: 100%; border-radius: 28px; overflow: hidden;
       border: 1px solid var(--border); box-shadow: var(--shadow);
     }
     .hero-banner img { display: block; width: 100%; height: auto; }
 
     /* Sections */
-    .section-head { margin: 52px 0 18px; }
-    .section-head h2 { font-size: 24px; font-weight: 800; letter-spacing: -0.4px; }
+    .section-head { margin: 54px 0 18px; }
+    .section-head h2 { font-size: 25px; font-weight: 800; letter-spacing: -0.5px; }
     .section-head p { font-size: 14px; color: var(--muted); margin-top: 4px; }
 
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 14px; }
     .card {
-      background: var(--card); border: 1px solid var(--border);
-      border-radius: 22px; padding: 20px; backdrop-filter: blur(16px);
-      box-shadow: var(--shadow);
+      padding: 20px; border-radius: 24px;
+      background: var(--glass); border: 1px solid var(--border);
+      backdrop-filter: blur(20px); box-shadow: var(--shadow);
     }
     .card h3 { font-size: 16.5px; font-weight: 700; margin-bottom: 6px; }
-    .card p { font-size: 14px; color: var(--muted); }
-    .card code {
-      font-size: 12.5px; padding: 1px 6px; border-radius: 6px;
-      background: var(--accent-soft); color: var(--accent);
-    }
+    .card p { font-size: 13.8px; color: var(--muted); }
 
-    .badge { display: inline-block; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 8px; margin-bottom: 10px; }
-    .b-green { background: rgba(16,185,129,.15); color: #10b981; }
-    .b-blue { background: rgba(14,165,233,.15); color: #0ea5e9; }
-    .b-amber { background: rgba(245,158,11,.15); color: #f59e0b; }
-    .b-red { background: rgba(239,68,68,.15); color: #ef4444; }
-
-    /* Pricing / Trial Banner */
-    .trial-box {
-      margin-top: 48px; padding: 26px 24px; border-radius: 26px;
-      background: linear-gradient(135deg, rgba(2,132,199,0.12), rgba(16,185,129,0.10));
-      border: 1px solid var(--border); text-align: center;
+    .oem-grid { display: flex; flex-wrap: wrap; gap: 10px; }
+    .oem-chip {
+      padding: 8px 15px; border-radius: 999px;
+      background: var(--glass); border: 1px solid var(--border);
+      font-size: 13.5px; font-weight: 600;
     }
-    .trial-box h2 { font-size: 22px; font-weight: 800; margin-bottom: 8px; }
-    .trial-box p { font-size: 14px; color: var(--muted); max-width: 560px; margin: 0 auto 18px; }
 
     footer {
-      margin-top: 56px; padding-top: 22px; border-top: 1px solid var(--border);
-      text-align: center; font-size: 12.5px; color: var(--muted);
+      margin-top: 64px; padding-top: 24px; border-top: 1px solid var(--stroke);
+      text-align: center; font-size: 13px; color: var(--muted);
     }
     footer a { color: var(--accent); text-decoration: none; }
   </style>
 </head>
 <body>
-  <div class="aurora"></div>
+  <div class="silk-bg"></div>
   <div class="wrap">
     <nav>
       <div class="brand"><span class="brand-dot"></span>FreezerX</div>
       <div class="nav-links">
         <a href="#features" class="hide-sm">核心能力</a>
-        <a href="#tiers" class="hide-sm">托管策略</a>
-        <a href="https://github.com/yunyu614/FreezerX" target="_blank">GitHub</a>
-        <a href="https://afdian.com/a/liancan" target="_blank" class="nav-cta">获取 Pro</a>
+        <a href="#oems" class="hide-sm">多厂商适配</a>
+        <a href="#credits" class="hide-sm">开源致谢</a>
+        <a href="https://afdian.com/a/liancan" class="hide-sm">获取 Pro</a>
+        <a class="nav-cta" href="https://github.com/yunyu614/FreezerX/releases/download/v1.1.0/FreezerX-v1.1.0-release.apk">下载 v1.1.0</a>
       </div>
     </nav>
 
     <section class="hero">
-      <div class="pill">Android 12–17 · 原生 eBPF · 7 天全功能免费试用</div>
-      <h1>静默压制后台<br />实时洞察能效</h1>
-      <p class="hero-sub">内置独立 ARM64 C + eBPF 守护进程，无需 LSPosed 与 ReKernel。在官方内核上实现同步 Binder 毫秒唤醒、微信/QQ 保通知专项压制与 24 小时功耗曲线分析。</p>
+      <div class="pill">v1.1.0 正式发布 · 轻量液态玻璃 UI · ~3.7 MB 极速小包</div>
+      <h1>静默压制后台<br />实时洞察整机能效</h1>
+      <p class="hero-sub">
+        面向 Android 12–17 的原生 C + eBPF 后台智冻与功耗分析中心。无需 LSPosed、无需刷第三方内核，授予 Root 权限 1 秒激活。
+      </p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://afdian.com/a/liancan" target="_blank">前往爱发电获取 Pro 激活码</a>
-        <a class="btn btn-ghost" href="https://github.com/yunyu614/FreezerX/releases" target="_blank">查看 GitHub 发布页</a>
+        <a class="btn btn-primary" href="https://github.com/yunyu614/FreezerX/releases/download/v1.1.0/FreezerX-v1.1.0-release.apk">直接下载 APK (v1.1.0)</a>
+        <a class="btn btn-glass" href="https://github.com/yunyu614/FreezerX/releases/latest">GitHub Releases</a>
+        <a class="btn btn-glass" href="https://afdian.com/a/liancan">爱发电获取 Pro</a>
+      </div>
+      <div class="stats">
+        <div class="stat"><strong>~3.7 MB</strong><span>R8 极致瘦身安装包</span></div>
+        <div class="stat"><strong>&lt;1 ms</strong><span>eBPF 同步 Binder 唤醒</span></div>
+        <div class="stat"><strong>6 套</strong><span>浅/深色流光折射壁纸</span></div>
+        <div class="stat"><strong>7 天</strong><span>新设备全功能免费试用</span></div>
       </div>
       <div class="hero-banner">
-        <img src="banner.jpg" alt="FreezerX 界面展示" />
+        <img src="banner.jpg" alt="FreezerX Banner" />
       </div>
     </section>
 
     <div class="section-head" id="features">
-      <h2>核心能力</h2>
-      <p>从底层内核唤醒到上层实时能效，全链路原创打造</p>
+      <h2>核心亮点</h2>
+      <p>克制、流畅、低功耗，专为追求极致续航的 Android 玩机用户打磨</p>
     </div>
     <div class="grid">
       <div class="card">
-        <h3>⚡ 原生 eBPF 秒级唤醒</h3>
-        <p>挂载内核 <code>binder_transaction</code> 探针，同步跨进程调用毫秒级自动解冻，不卡死、不丢响应、免刷第三方内核。</p>
+        <h3>🧊 轻量液态玻璃交互</h3>
+        <p>采用 Kyant0/AndroidLiquidGlass 实时光学折射底栏与悬浮胶囊，搭配 6 套有机流光壁纸，120fps 丝滑无负担。</p>
+      </div>
+      <div class="card">
+        <h3>⚡ 原生 eBPF 毫秒唤醒</h3>
+        <p>ARM64 C 守护进程直接挂载内核 binder_transaction 探针，同步跨进程调用毫秒解冻，告别卡死与无响应。</p>
       </div>
       <div class="card">
         <h3>💬 微信 / QQ 保通知专项</h3>
-        <p>前台与语音通话全量放行，退后台仅保留 <code>:push</code> 与 <code>:MSF</code> 推送进程，自动冻结小程序与冗余子进程。</p>
+        <p>仅放行 :push 与 :MSF 消息通道，退后台自动冻结小程序与冗余子进程，收消息不漏且杜绝后台偷跑。</p>
       </div>
       <div class="card">
-        <h3>📊 全链路实时能效中心</h3>
-        <p>功耗 / 电量 / 温度三线叠加图、前台应用图标时间轴、真实放电耗电榜、唤醒源排行与电池健康度。</p>
+        <h3>📊 全链路能效与唤醒榜</h3>
+        <p>功耗/电量/温度三线叠加曲线、前台应用时间轴、真实放电耗电榜、跨厂商实时唤醒榜与 sysfs 电池健康度。</p>
       </div>
       <div class="card">
-        <h3>💊 镜头旁极简磨砂微胶囊</h3>
-        <p>超小磨砂悬浮胶囊贴合前摄挖孔，实时显示功耗、温度与已冻数量；APK 内置开机自启辅助模块一键刷入。</p>
+        <h3>🛡️ 三重防黑屏安全护栏</h3>
+        <p>核心系统黑名单 + 持久化豁免 + oom_score_adj ≥ 200 硬红线，支持 0 延迟一键全部解冻。</p>
       </div>
       <div class="card">
-        <h3>🛡️ 三重系统防黑屏护栏</h3>
-        <p>底层硬编码保护系统核心与 <code>oom_score_adj &lt; 200</code> 关键进程，不改系统分区，卸载重启即完全还原。</p>
-      </div>
-      <div class="card">
-        <h3>🔑 7 天试用 · 一机一码</h3>
-        <p>新设备自动享有 7 天全功能免费体验；采用 Ed25519 数字签名与一机一码绑定，安全防共享。</p>
+        <h3>🧩 内置开机自启防掉模块</h3>
+        <p>无需手动找 zip，App 内一键适配 KernelSU / APatch / Magisk 刷入，划掉后台自动恢复守护与监控。</p>
       </div>
     </div>
 
-    <div class="section-head" id="tiers">
-      <h2>四个应用托管策略</h2>
-      <p>无需复杂参数，按应用属性一键分档</p>
+    <div class="section-head" id="oems">
+      <h2>多系统主流厂商适配</h2>
+      <p>内置跨厂商权限跳转中心（读取应用列表、自启动管理、系统电池无限制策略）与双电芯功率校准</p>
+    </div>
+    <div class="oem-grid">
+      <span class="oem-chip">小米 / Redmi · HyperOS &amp; MIUI</span>
+      <span class="oem-chip">OPPO / 一加 / Realme · ColorOS</span>
+      <span class="oem-chip">vivo / iQOO · OriginOS</span>
+      <span class="oem-chip">华为 / 荣耀 · HarmonyOS &amp; MagicOS</span>
+      <span class="oem-chip">三星 · One UI</span>
+      <span class="oem-chip">Pixel / 类原生 · AOSP 12–17</span>
+    </div>
+
+    <div class="section-head" id="credits">
+      <h2>开源致谢</h2>
+      <p>FreezerX 的视觉与底层体验基于以下优秀开源项目构建</p>
     </div>
     <div class="grid">
       <div class="card">
-        <span class="badge b-green">自由运行</span>
-        <h3>完全不管控</h3>
-        <p>永不冻结，适合代理 / VPN、输入法、无障碍插件、闹钟与关键通讯软件。</p>
+        <h3>AndroidLiquidGlass (Kyant0)</h3>
+        <p>Apache-2.0 · 轻量高帧率 Compose Liquid Glass 实时光学折射特效库。</p>
       </div>
       <div class="card">
-        <span class="badge b-blue">智能托管</span>
-        <h3>默认推荐</h3>
-        <p>退后台自动冻结，听歌、导航、下载或有前台服务时自动豁免不打断。</p>
+        <h3>Capsule (Kyant0)</h3>
+        <p>Apache-2.0 · 苹果连续曲率超椭圆圆角（ContinuousRoundedRectangle）。</p>
       </div>
       <div class="card">
-        <span class="badge b-amber">强力省电</span>
-        <h3>专治后台大户</h3>
-        <p>退后台无视音频与常驻通知直接快速冻结，适合电商、短视频、资讯与游戏。</p>
-      </div>
-      <div class="card">
-        <span class="badge b-red">严格隔离</span>
-        <h3>彻底锁死</h3>
-        <p>拦截后台自启与非同步唤醒，仅手动点开才运行，适合极少使用的工具类软件。</p>
+        <h3>AndroidX Compose &amp; libbpf</h3>
+        <p>Apache-2.0 / LGPL · 现代声明式 UI 与 Linux eBPF 内核基础设施。</p>
       </div>
     </div>
 
-    <section class="trial-box">
-      <h2>免费体验 7 天，满意再支持</h2>
-      <p>支持 KernelSU / APatch / Magisk（Android 12–17）。7 天后免费版保留基础冻结与均衡方案，激活 Pro 永久解锁微信/QQ 专项、微胶囊悬浮窗、极致续航与配置备份。</p>
-      <a class="btn btn-primary" href="https://afdian.com/a/liancan" target="_blank">支持作者 · 获取 Pro 永久激活码</a>
-    </section>
-
     <footer>
-      <p>Copyright © 2026 <strong>yunyu614 (liancan)</strong>. All Rights Reserved.</p>
-      <p style="margin-top:6px;">
+      <p>Copyright © 2026 yunyu614 (liancan). All Rights Reserved. · 联系作者 QQ：13928487</p>
+      <p style="margin-top: 6px;">
         <a href="https://github.com/yunyu614/FreezerX">GitHub</a> ·
-        <a href="https://afdian.com/a/liancan">爱发电</a> ·
-        未经作者书面授权禁止反编译、二次打包与商业倒卖
+        <a href="https://github.com/yunyu614/FreezerX/releases/latest">下载正式版</a> ·
+        <a href="https://afdian.com/a/liancan">爱发电</a>
       </p>
     </footer>
   </div>

@@ -1,6 +1,6 @@
 {
-  "versionName": "1.0.3",
-  "versionCode": 103,
-  "changelog": "• 全新接入 Glasmio (iOS 27 Liquid Glass) 视觉与交互框架，内置 6 套浅/深色自适应流光壁纸\n• 彻底重构 4 大页面与偏好设置独立子页，优化列表流畅度与顶/底玻璃通透度\n• 彻底修复「一键全部解冻」延迟与 Root Shell 断连问题，实现 0 延迟即时同步\n• 关于页新增 Glasmio / Kyant Capsule / SFCompose 开源致谢",
-  "downloadUrl": "https://github.com/yunyu614/FreezerX/releases/download/v1.0.3/FreezerX-v1.0.3-release.apk"
+  "versionName": "1.1.0",
+  "versionCode": 110,
+  "changelog": "• 全新切换至轻量低功耗 Kyant0/AndroidLiquidGlass 液态玻璃引擎，安装包瘦身至 ~3.7 MB，滑动与切换丝滑流畅\n• 彻底修复托管页空列表点击穿透设置页问题，并在授权后自动重载应用列表\n• 引导页与权限中心全面适配多厂商（小米/OPPO/vivo/华为/三星/原生），新增自启动与电池无限制策略快捷引导\n• 修复唤醒榜一直为空的问题，并大幅充实实时运行日志（冻结、唤醒、豁免与 eBPF 启动明细）\n• 重写新手使用教程、更新开源致谢与版权免责声明，精简微胶囊文案",
+  "downloadUrl": "https://github.com/yunyu614/FreezerX/releases/download/v1.1.0/FreezerX-v1.1.0-release.apk"
 }

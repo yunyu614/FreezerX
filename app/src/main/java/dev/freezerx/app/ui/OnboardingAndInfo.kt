@@ -1,14 +1,18 @@
 package dev.freezerx.app.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -91,21 +95,19 @@ const val AUTHOR_QQ = "13928487"
 const val GITHUB_URL = "https://github.com/yunyu614/FreezerX"
 const val AFDIAN_URL = "https://afdian.com/a/liancan"
 const val BACKDROP_URL = "https://github.com/Kyant0/AndroidLiquidGlass"
-const val APP_VERSION = "1.0.3"
+const val APP_VERSION = "1.1.0"
 
 const val COPYRIGHT_TEXT =
     "Copyright © 2026 $AUTHOR_NAME. All Rights Reserved.\n" +
-        "FreezerX 全部源代码、交互设计、图标资源与内置 eBPF 守护进程均为作者原创作品，受著作权法保护。" +
-        "未经作者书面许可，严禁反编译、二次打包、去除或绕过授权校验、冒充原作者发布或用于任何商业倒卖；" +
-        "请仅通过作者官方渠道获取与个人合法使用。"
+        "FreezerX 应用程序核心逻辑、后台冻结策略引擎、功耗分析模块、原生 eBPF 守护进程与品牌图标均为作者原创作品，受著作权法保护。\n" +
+        "未经作者书面许可，严禁反编译、二次打包、去除或绕过授权校验、冒充原作者发布或用于任何商业倒卖。"
 
 const val DISCLAIMER_TEXT =
-    "FreezerX 是一款基于 Linux cgroup v2 与原生 eBPF 的后台托管与功耗监测工具。\n\n" +
-        "【版权声明】\n$COPYRIGHT_TEXT\n\n" +
-        "【免责声明】\n" +
-        "1. 本软件需要 Root 权限运行底层守护进程，不会修改系统分区文件，卸载软件并重启设备即可完全恢复系统原状。\n" +
-        "2. 核心系统组件与高优先级进程已在底层硬编码保护，但不同 ROM 与内核存在差异，若出现应用消息延迟或异常，请将对应应用调整为「自由运行」或点击「一键全部解冻」。\n" +
-        "3. 本软件仅在本地采集功耗与进程状态，不上传任何个人隐私数据。使用本软件即表示您已阅读并同意以上版权与免责声明，并自行承担 Root 操作的潜在风险。"
+    "FreezerX 是一款基于 Linux cgroup v2 与原生 eBPF 的 Android 后台托管与能效监测工具。\n\n" +
+        "1. Root 与系统安全：本软件仅通过 Root 驱动独立守护进程，不修改任何系统分区文件；卸载并重启即可完全恢复原状。\n" +
+        "2. 兼容性说明：不同厂商 ROM 与内核实现存在差异，如遇个别应用消息延迟，请将其设为「自由运行」或点击「一键全部解冻」。\n" +
+        "3. 隐私承诺：所有功耗采样、进程与唤醒统计仅在设备本地存储处理，绝不上传任何个人隐私数据。\n" +
+        "4. 开源组件声明：本软件界面动效与液态玻璃折射基于 Apache-2.0 许可的第三方开源组件构建，详见「关于 → 开源致谢」。"
 
 object OnboardingPrefs {
     private const val PREF = "freezerx_onboarding"
@@ -116,6 +118,128 @@ object OnboardingPrefs {
 
     fun markCompleted(context: Context) {
         context.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(KEY_DONE, true).apply()
+    }
+}
+
+/**
+ * Multi-OEM permission & power-policy navigator covering HyperOS/MIUI, ColorOS/OnePlus/Realme,
+ * OriginOS/vivo/iQOO, HarmonyOS/MagicOS/Huawei/Honor, OneUI/Samsung, Meizu, Lenovo, and AOSP.
+ */
+object OemPermissionNavigator {
+    private fun tryStart(context: Context, vararg intents: Intent): Boolean {
+        for (intent in intents) {
+            val ok = runCatching {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        return false
+    }
+
+    fun openAppDetails(context: Context) {
+        tryStart(
+            context,
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")),
+        )
+    }
+
+    /** Opens OEM-specific app permission editor (for "读取应用列表") with guaranteed App Details fallback. */
+    fun openAppListPermission(context: Context) {
+        val pkg = context.packageName
+        val mfr = Build.MANUFACTURER.lowercase()
+        val candidates = buildList {
+            if (mfr.contains("xiaomi") || mfr.contains("redmi") || mfr.contains("poco")) {
+                add(
+                    Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                        setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity")
+                        putExtra("extra_pkgname", pkg)
+                    },
+                )
+                add(
+                    Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                        putExtra("extra_pkgname", pkg)
+                    },
+                )
+            }
+            if (mfr.contains("oppo") || mfr.contains("oneplus") || mfr.contains("realme")) {
+                add(
+                    Intent().setComponent(
+                        ComponentName("com.coloros.securitypermission", "com.coloros.securitypermission.permission.PermissionAppAllPermissionActivity"),
+                    ).putExtra("packageName", pkg),
+                )
+            }
+            if (mfr.contains("vivo") || mfr.contains("iqoo")) {
+                add(
+                    Intent().setComponent(
+                        ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.SoftPermissionDetailActivity"),
+                    ).putExtra("packagename", pkg),
+                )
+            }
+            add(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
+        }
+        if (!tryStart(context, *candidates.toTypedArray())) {
+            Toast.makeText(context, "请在系统设置 → 应用管理中手动允许读取应用列表", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** Opens OEM-specific Auto-Start settings with safe fallback to App Details. */
+    fun openAutoStartSettings(context: Context) {
+        val mfr = Build.MANUFACTURER.lowercase()
+        val candidates = buildList {
+            if (mfr.contains("xiaomi") || mfr.contains("redmi") || mfr.contains("poco")) {
+                add(Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")))
+            }
+            if (mfr.contains("oppo") || mfr.contains("oneplus") || mfr.contains("realme")) {
+                add(Intent().setComponent(ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity")))
+                add(Intent().setComponent(ComponentName("com.oplus.safecenter", "com.oplus.safecenter.startupapp.StartupAppListActivity")))
+                add(Intent().setComponent(ComponentName("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity")))
+            }
+            if (mfr.contains("vivo") || mfr.contains("iqoo")) {
+                add(Intent().setComponent(ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity")))
+                add(Intent().setComponent(ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager")))
+            }
+            if (mfr.contains("huawei") || mfr.contains("honor")) {
+                add(Intent().setComponent(ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity")))
+                add(Intent().setComponent(ComponentName("com.hihonor.systemmanager", "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity")))
+            }
+            if (mfr.contains("meizu")) {
+                add(Intent().setComponent(ComponentName("com.meizu.safe", "com.meizu.safe.permission.SmartBGActivity")))
+            }
+            if (mfr.contains("samsung")) {
+                add(Intent().setComponent(ComponentName("com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity")))
+            }
+            add(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+        }
+        tryStart(context, *candidates.toTypedArray())
+    }
+
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        val pm = context.getSystemService(PowerManager::class.java)
+        return runCatching { pm?.isIgnoringBatteryOptimizations(context.packageName) == true }.getOrDefault(false)
+    }
+
+    /** Opens system battery optimization / unrestricted background policy across all OEMs. */
+    @SuppressLint("BatteryLife")
+    fun openBatteryOptimization(context: Context) {
+        val pkg = context.packageName
+        val mfr = Build.MANUFACTURER.lowercase()
+        val candidates = buildList {
+            if (!isIgnoringBatteryOptimizations(context)) {
+                add(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$pkg")))
+            }
+            if (mfr.contains("xiaomi") || mfr.contains("redmi") || mfr.contains("poco")) {
+                add(
+                    Intent().setComponent(
+                        ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"),
+                    ).putExtra("package_name", pkg).putExtra("package_label", "FreezerX"),
+                )
+            }
+            add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            add(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
+        }
+        tryStart(context, *candidates.toTypedArray())
     }
 }
 
@@ -176,7 +300,7 @@ internal fun FreezerModalSheet(
 }
 
 /**
- * First-launch 3-step onboarding wizard over organic wallpaper.
+ * First-launch 3-step onboarding wizard with full multi-OEM permission setup.
  */
 @Composable
 fun OnboardingFlow(
@@ -201,6 +325,7 @@ fun OnboardingFlow(
         )
     }
     var overlayOk by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var batteryOk by remember { mutableStateOf(OemPermissionNavigator.isIgnoringBatteryOptimizations(context)) }
     var appListChecked by remember {
         mutableStateOf(runCatching { context.packageManager.getInstalledApplications(0).size > 5 }.getOrDefault(false))
     }
@@ -212,6 +337,7 @@ fun OnboardingFlow(
                 notifyGranted = Build.VERSION.SDK_INT < 33 ||
                     context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
                 overlayOk = Settings.canDrawOverlays(context)
+                batteryOk = OemPermissionNavigator.isIgnoringBatteryOptimizations(context)
                 appListChecked = runCatching { context.packageManager.getInstalledApplications(0).size > 5 }.getOrDefault(false)
             }
         }
@@ -234,7 +360,7 @@ fun OnboardingFlow(
         ) {
             PageLargeTitle(
                 title = "欢迎使用 FreezerX",
-                subtitle = "第 ${step + 1} / 3 步 · ${when (step) { 0 -> "免责声明与安全须知"; 1 -> "一站式权限授权"; else -> "快速初始化" }}",
+                subtitle = "第 ${step + 1} / 3 步 · ${when (step) { 0 -> "免责声明与安全须知"; 1 -> "多系统一站式权限授权"; else -> "快速初始化" }}",
             )
             Spacer(Modifier.height(16.dp))
 
@@ -242,7 +368,7 @@ fun OnboardingFlow(
                 when (current) {
                     0 -> Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp) {
-                            Text("免责声明", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
+                            Text("版权与免责声明", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
                             Spacer(Modifier.height(10.dp))
                             Text(DISCLAIMER_TEXT, style = MaterialTheme.typography.bodyMedium, color = palette.secondaryContent)
                         }
@@ -250,7 +376,7 @@ fun OnboardingFlow(
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                                 Checkbox(checked = agreed, onCheckedChange = { agreed = it })
                                 Spacer(Modifier.width(6.dp))
-                                Text("我已阅读并同意上述免责声明", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = palette.content)
+                                Text("我已阅读并同意上述声明", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = palette.content)
                             }
                         }
                     }
@@ -258,7 +384,7 @@ fun OnboardingFlow(
                     1 -> Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         PermissionSetupCard(
                             title = "Root 权限（必选）",
-                            subtitle = "用于运行独立 eBPF 守护进程、冻结后台应用与读取底层电池健康",
+                            subtitle = "驱动原生 eBPF 守护进程、cgroup v2 冻结与底层电池健康读取",
                             status = if (hasRoot) "已就绪" else "待授权",
                             done = hasRoot,
                             actionLabel = "请求 Root",
@@ -266,14 +392,34 @@ fun OnboardingFlow(
                         )
                         PermissionSetupCard(
                             title = "读取应用列表（必选）",
-                            subtitle = "用于识别已安装的第三方应用与图标（提前授权，进主页不再弹窗）",
-                            status = if (appListChecked) "已授权" else "待授权",
+                            subtitle = "识别已安装应用与图标；若点击无系统弹窗，将自动跳转权限页供您手动开启",
+                            status = if (appListChecked) "已授权" else "待开启",
                             done = appListChecked,
-                            actionLabel = "授予应用列表权限",
+                            actionLabel = "前往权限页开启",
                             onAction = {
                                 val count = runCatching { context.packageManager.getInstalledApplications(0).size }.getOrDefault(0)
-                                appListChecked = count > 5
+                                if (count > 5) {
+                                    appListChecked = true
+                                } else {
+                                    OemPermissionNavigator.openAppListPermission(context)
+                                }
                             },
+                        )
+                        PermissionSetupCard(
+                            title = "系统省电策略 / 电池无限制（推荐）",
+                            subtitle = "避免系统在息屏时杀掉 FreezerX 导致功耗采样中断",
+                            status = if (batteryOk) "已设为无限制" else "建议开启",
+                            done = batteryOk,
+                            actionLabel = "设为无限制",
+                            onAction = { OemPermissionNavigator.openBatteryOptimization(context) },
+                        )
+                        PermissionSetupCard(
+                            title = "允许自启动（各厂商自行开启）",
+                            subtitle = "适配小米/OPPO/vivo/华为/三星等系统，部分系统无法自动检测状态，请按需手动打开",
+                            status = "手动设置",
+                            done = false,
+                            actionLabel = "前往自启动设置",
+                            onAction = { OemPermissionNavigator.openAutoStartSettings(context) },
                         )
                         PermissionSetupCard(
                             title = "通知权限（推荐）",
@@ -287,7 +433,7 @@ fun OnboardingFlow(
                         )
                         PermissionSetupCard(
                             title = "悬浮窗权限（可选）",
-                            subtitle = "用于在前摄镜头上方显示超小磨砂功耗微胶囊",
+                            subtitle = "用于在前摄镜头上方显示极简磨砂功耗微胶囊",
                             status = if (overlayOk) "已授权" else "可选",
                             done = overlayOk,
                             actionLabel = "前往开启",
@@ -464,6 +610,7 @@ fun PermissionsSheet(visible: Boolean, rootController: RootFreezerController, on
         )
     }
     var overlayOk by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var batteryOk by remember { mutableStateOf(OemPermissionNavigator.isIgnoringBatteryOptimizations(context)) }
     var appListCount by remember {
         mutableIntStateOf(runCatching { context.packageManager.getInstalledApplications(0).size }.getOrDefault(0))
     }
@@ -474,6 +621,7 @@ fun PermissionsSheet(visible: Boolean, rootController: RootFreezerController, on
                 notifyOk = Build.VERSION.SDK_INT < 33 ||
                     context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
                 overlayOk = Settings.canDrawOverlays(context)
+                batteryOk = OemPermissionNavigator.isIgnoringBatteryOptimizations(context)
                 appListCount = runCatching { context.packageManager.getInstalledApplications(0).size }.getOrDefault(0)
             }
         }
@@ -496,18 +644,31 @@ fun PermissionsSheet(visible: Boolean, rootController: RootFreezerController, on
         item {
             PermissionSetupCard(
                 title = "读取应用列表",
-                subtitle = "当前可见应用数：$appListCount（若数量异常偏少请前往系统应用权限放行）",
+                subtitle = "当前可见应用数：$appListCount（若数量异常偏少请前往系统权限页放行）",
                 status = if (appListCount > 5) "正常" else "受限",
                 done = appListCount > 5,
-                actionLabel = "前往应用权限设置",
-                onAction = {
-                    runCatching {
-                        context.startActivity(
-                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    }
-                },
+                actionLabel = "前往应用权限页",
+                onAction = { OemPermissionNavigator.openAppListPermission(context) },
+            )
+        }
+        item {
+            PermissionSetupCard(
+                title = "系统省电策略 / 电池无限制",
+                subtitle = "防止息屏或长时间待机后功耗记录与微胶囊被系统回收",
+                status = if (batteryOk) "已设无限制" else "建议开启",
+                done = batteryOk,
+                actionLabel = "前往电池策略设置",
+                onAction = { OemPermissionNavigator.openBatteryOptimization(context) },
+            )
+        }
+        item {
+            PermissionSetupCard(
+                title = "允许自启动（多厂商手动设置）",
+                subtitle = "各厂商入口不同且无法统一检测状态，建议前往系统自启动管理手动开启",
+                status = "手动设置",
+                done = false,
+                actionLabel = "前往自启动管理",
+                onAction = { OemPermissionNavigator.openAutoStartSettings(context) },
             )
         }
         item {
@@ -523,7 +684,7 @@ fun PermissionsSheet(visible: Boolean, rootController: RootFreezerController, on
         item {
             PermissionSetupCard(
                 title = "悬浮窗权限",
-                subtitle = "镜头上方极简磨砂微胶囊",
+                subtitle = "顶部极简磨砂功耗微胶囊",
                 status = if (overlayOk) "已授权" else "未授权",
                 done = overlayOk,
                 actionLabel = "前往开启",
@@ -540,55 +701,77 @@ fun PermissionsSheet(visible: Boolean, rootController: RootFreezerController, on
     }
 }
 
+/** Rewritten concise, scannable, comprehensive Tutorial Sheet (short cards, zero walls of text). */
 @Composable
 fun TutorialBottomSheet(visible: Boolean, onDismiss: () -> Unit) {
     val palette = LocalFreezerPalette.current
     FreezerModalSheet(visible = visible, title = "新手使用教程", onDismiss = onDismiss) {
         item {
-            Text(
-                "3 分钟看懂 FreezerX 的一键方案、4 种应用托管策略与核心特色功能",
-                style = MaterialTheme.typography.bodySmall,
-                color = palette.secondaryContent,
+            TutorialSection(
+                "1. 快速上手 3 步走",
+                "• 授权 Root：中枢页点击授权，1 秒挂载原生 eBPF 守护，无需重启。\n" +
+                    "• 放行权限：在「权限管理」中打开读取应用列表、电池无限制与自启动。\n" +
+                    "• 选好方案：日常直接用「均衡省电」，基本开箱即用。",
             )
         }
         item {
             TutorialSection(
-                "一、三个「一键省电方案」怎么选？",
-                "• 均衡省电（推荐日常）：切后台 3 秒冻结、息屏 1 秒加速、临时唤醒后 3 秒回冻。流畅与续航最平衡。\n" +
-                    "• 极致续航（重度省电）：切后台 1 秒立即冻结、息屏 1 秒、唤醒后 2 秒回冻。适合追求极限待机与低发热。\n" +
-                    "• 消息优先（稳收通知）：切后台 8 秒、息屏 3 秒、唤醒后 6 秒回冻。适合频繁切换多任务或担心通知延迟的场景。",
+                "2. 一键省电方案对比",
+                "• 均衡省电：切后台 3s 冻结、息屏 1s、回冻 3s，日常主力机首选。\n" +
+                    "• 极致续航：切后台 1s 秒冻、回冻 2s，适合重度续航与控温。\n" +
+                    "• 消息优先：切后台 8s、回冻 6s，高频切应用更从容。",
             )
         }
         item {
             LiquidGlassCard(radius = 20.dp, contentPadding = 16.dp) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("二、四个「应用托管策略」区别", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
-                    StrategyExplainRow("自由运行", Color(0xFF10B981), "完全不管控、永不冻结。适合代理/VPN、输入法、无障碍插件、闹钟与极关键通讯软件。")
-                    StrategyExplainRow("智能托管", Color(0xFF0A84FF), "默认推荐。退后台自动冻结，但正在听歌、导航、下载或有前台服务时会自动豁免不打断。")
-                    StrategyExplainRow("强力省电", Color(0xFFF59E0B), "退后台无视音频与常驻通知直接快速冻结，仅保留推送与前台点开。适合电商、短视频、资讯、游戏等后台大户。")
-                    StrategyExplainRow("严格隔离", Color(0xFFFF453A), "彻底锁死，拦截后台自启与非同步唤醒，只有手动点开才运行。适合清理工具、检测软件、极少使用的工具应用。")
+                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Text("3. 应用托管 4 档策略", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
+                    StrategyExplainRow("自由运行", Color(0xFF10B981), "永不冻结。适合 VPN/代理、输入法、闹钟、无障碍插件。")
+                    StrategyExplainRow("智能托管", Color(0xFF0A84FF), "默认推荐。退后台自动冻，听歌/导航/下载自动豁免。")
+                    StrategyExplainRow("强力省电", Color(0xFFF59E0B), "退后台快速冻结。适合购物、短视频、资讯与游戏。")
+                    StrategyExplainRow("严格隔离", Color(0xFFFF453A), "拦截自启与唤醒，仅手动打开才运行。适合低频工具。")
                 }
             }
         }
         item {
             TutorialSection(
-                "三、微信 / QQ 保通知专项",
-                "在中枢页一键开启后，底层守护进程仅放行微信 :push 与 QQ :MSF 消息推送进程，退后台自动冻结小程序（:appbrand）、浏览器核（:tools）与冗余子进程，实现「收消息不漏 + 后台零偷跑」。",
+                "4. 微信 / QQ 保通知专项",
+                "• 开启后仅放行微信 :push 与 QQ :MSF 消息通道。\n" +
+                    "• 退后台自动冻结小程序、内置浏览器与多余子进程。\n" +
+                    "• 既不漏消息，又杜绝后台偷跑发热。",
             )
         }
         item {
             TutorialSection(
-                "四、内置开机自启辅助模块",
-                "无需再去网盘或外部下载 zip！在偏好设置点击「开机自启与防掉模块」，会自动适配 KernelSU / Magisk / APatch 刷入；重启后即可实现开机自动拉起守护进程，且划掉后台卡片后 2–4 秒自动恢复通知栏与微胶囊。",
+                "5. 各厂商防杀后台建议",
+                "• 小米 / HyperOS：开启自启动 + 省电策略选「无限制」+ 放行应用列表。\n" +
+                    "• OPPO / 一加 / ColorOS：允许完全后台行为 + 允许自启动。\n" +
+                    "• vivo / OriginOS：高耗电后台允许 + 允许自启动。\n" +
+                    "• 三星 / 华为 / 原生：电池设为「不受限制」，建议刷入内置防掉模块。",
             )
         }
         item {
             TutorialSection(
-                "五、如何确认压制真的生效 & 功耗说明",
-                "• 中枢页「已冻结」大于 0、托管页「运行中」标签变为「已冻结」，即代表进程已被内核 cgroup v2 真正暂停调度。\n" +
-                    "• 能效页「唤醒榜」有数字说明原生 eBPF 正在内核态拦截同步 Binder 并毫秒解冻。\n" +
-                    "• 充电时电池处于净充入状态，耗电榜会自动隐藏 0W 充电记录并回退显示今日真实放电排行。\n" +
-                    "• 双电芯快充机型（小米/OPPO/vivo 等）若亮屏功耗显示偏小一半，请在「偏好 → 通知栏与微胶囊监控」开启「双电芯校准 ×2」。",
+                "6. 功耗、微胶囊与双电芯",
+                "• 双电芯快充机型若亮屏功率偏小一半，请打开「双电芯校准 ×2」。\n" +
+                    "• 充电时耗电榜会自动隐藏 0W 充电态，展示今日放电排行。\n" +
+                    "• 顶部微胶囊可在「偏好 → 监控与微胶囊」随时开关。",
+            )
+        }
+        item {
+            TutorialSection(
+                "7. 唤醒榜与实时日志",
+                "• 能效页「唤醒榜」记录被冻应用触发 eBPF/系统唤醒的次数与来源。\n" +
+                    "• 偏好页「实时运行日志」完整记录每次冻结、唤醒与豁免明细。\n" +
+                    "• 若某应用频繁唤醒，可到托管页将其调为「强力省电」或「严格隔离」。",
+            )
+        }
+        item {
+            TutorialSection(
+                "8. 常见问题速查",
+                "• 托管页应用很少？点击卡片「前往授权」放行读取应用列表，返回自动刷新。\n" +
+                    "• 某软件收不到通知？将其托管策略改为「自由运行」或点「一键全部解冻」。\n" +
+                    "• 划掉后台卡片后监控停了？在偏好页一键刷入内置开机自启防掉模块即可。",
             )
         }
     }
@@ -609,8 +792,8 @@ private fun StrategyExplainRow(badge: String, color: Color, desc: String) {
         }
         Text(
             desc,
-            style = MaterialTheme.typography.bodyMedium,
-            lineHeight = 21.sp,
+            style = MaterialTheme.typography.bodySmall,
+            lineHeight = 20.sp,
             color = palette.secondaryContent,
             modifier = Modifier.weight(1f),
         )
@@ -623,7 +806,7 @@ private fun TutorialSection(title: String, body: String) {
     LiquidGlassCard(radius = 20.dp, contentPadding = 16.dp) {
         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
         Spacer(Modifier.height(6.dp))
-        Text(body, style = MaterialTheme.typography.bodyMedium, lineHeight = 21.sp, color = palette.secondaryContent)
+        Text(body, style = MaterialTheme.typography.bodySmall, lineHeight = 21.sp, color = palette.secondaryContent)
     }
 }
 
@@ -758,11 +941,16 @@ fun AboutSheet(visible: Boolean, onDismiss: () -> Unit) {
         item {
             LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("版本：v$APP_VERSION", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
+                    Text("FreezerX v$APP_VERSION", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
+                    Text(
+                        "面向 Android 12–17 的原生 eBPF + cgroup v2 后台智冻与全链路能效分析中心。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryContent,
+                    )
                     Text("作者：$AUTHOR_NAME", style = MaterialTheme.typography.bodyMedium, color = palette.content)
                     Text(
-                        "GitHub：$GITHUB_URL",
-                        style = MaterialTheme.typography.bodyMedium,
+                        "官方网站 / 仓库：$GITHUB_URL",
+                        style = MaterialTheme.typography.bodySmall,
                         color = palette.accent,
                         modifier = Modifier.clickable {
                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(GITHUB_URL))) }
@@ -814,7 +1002,7 @@ fun AboutSheet(visible: Boolean, onDismiss: () -> Unit) {
                 Text("开源致谢", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "FreezerX 的液态玻璃折射与圆角视觉基于以下优秀开源项目构建，特此致谢：",
+                    "FreezerX v$APP_VERSION 的轻量液态玻璃体验与底层能力离不开以下开源项目与社区生态，特此致谢：",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryContent,
                 )
@@ -822,7 +1010,7 @@ fun AboutSheet(visible: Boolean, onDismiss: () -> Unit) {
                 CreditRow(
                     name = "AndroidLiquidGlass / Backdrop (Kyant0)",
                     license = "Apache-2.0",
-                    desc = "轻量高帧率 Compose Liquid Glass 实时光学折射特效库",
+                    desc = "轻量低功耗 Compose Liquid Glass 实时光学折射特效库",
                     url = BACKDROP_URL,
                 )
                 HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
@@ -836,8 +1024,15 @@ fun AboutSheet(visible: Boolean, onDismiss: () -> Unit) {
                 CreditRow(
                     name = "AndroidX Jetpack Compose & Material 3",
                     license = "Apache-2.0",
-                    desc = "现代 Android 声明式 UI 与动效框架",
+                    desc = "现代 Android 声明式 UI、动效与无障碍框架",
                     url = "https://developer.android.com/jetpack/compose",
+                )
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
+                CreditRow(
+                    name = "Linux eBPF / libbpf & Root 生态",
+                    license = "LGPL / BSD",
+                    desc = "感谢 libbpf 及 KernelSU / APatch / Magisk 社区基础设施",
+                    url = "https://github.com/libbpf/libbpf",
                 )
             }
         }
@@ -931,20 +1126,32 @@ fun LegalSheet(visible: Boolean, onDismiss: () -> Unit) {
     FreezerModalSheet(visible = visible, title = "版权与免责声明", onDismiss = onDismiss) {
         item {
             LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
-                Text("版权声明", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
+                Text("原创版权声明", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
                 Spacer(Modifier.height(6.dp))
-                Text(COPYRIGHT_TEXT, style = MaterialTheme.typography.bodyMedium, lineHeight = 21.sp, color = palette.secondaryContent)
+                Text(COPYRIGHT_TEXT, style = MaterialTheme.typography.bodySmall, lineHeight = 21.sp, color = palette.secondaryContent)
             }
         }
         item {
             LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
-                Text("免责声明", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
+                Text("第三方开源组件声明", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "1. 本软件需要 Root 权限运行底层守护进程，不会修改系统分区文件，卸载软件并重启设备即可完全恢复系统原状。\n\n" +
-                        "2. 核心系统组件与高优先级进程已在底层硬编码保护，但不同 ROM 与内核存在差异，若出现应用消息延迟或异常，请将对应应用调整为「自由运行」或点击「一键全部解冻」。\n\n" +
-                        "3. 本软件仅在本地采集功耗与进程状态，不上传任何个人隐私数据。使用本软件即表示您已阅读并同意以上条款并自行承担 Root 操作风险。",
-                    style = MaterialTheme.typography.bodyMedium,
+                    "本应用使用了基于 Apache License 2.0 协议发布的开源库（包括 Kyant0/AndroidLiquidGlass、Kyant0/Capsule、AndroidX Jetpack Compose 等），相关组件保留其原作者版权与开源协议声明。",
+                    style = MaterialTheme.typography.bodySmall,
+                    lineHeight = 21.sp,
+                    color = palette.secondaryContent,
+                )
+            }
+        }
+        item {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Text("隐私承诺与免责条款", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "1. 本地优先：所有功耗曲线、进程状态与日志仅保存在您的设备本地，绝不收集或上传个人隐私信息。\n\n" +
+                        "2. 安全护栏：系统关键组件已在底层硬编码保护，不修改任何系统分区；如遇异常可一键全部解冻或卸载重启恢复。\n\n" +
+                        "3. 风险提示：Root 操作具有系统级权限，请仅通过官方渠道下载并使用，您需自行承担因不当配置带来的潜在风险。",
+                    style = MaterialTheme.typography.bodySmall,
                     lineHeight = 21.sp,
                     color = palette.secondaryContent,
                 )
