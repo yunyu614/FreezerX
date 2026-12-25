@@ -421,21 +421,6 @@ fun AppRoot(
                             onToggleMaster = { enabled ->
                                 channel.updateConfig { it.copy(global = it.global.copy(masterEnabled = enabled)) }
                             },
-                            onSelectPreset = { preset ->
-                                if (!licenseState.hasProAccess && preset == dev.freezerx.common.config.GlobalPreset.EXTREME) {
-                                    selectPage(Page.Settings)
-                                } else {
-                                    channel.updateConfig { it.copy(global = preset.applyTo(it.global)) }
-                                }
-                            },
-                            socialPushPackages = socialPushPackages,
-                            onToggleSocialPush = { pkg, on ->
-                                if (on && !licenseState.hasProAccess) {
-                                    selectPage(Page.Settings)
-                                } else {
-                                    rootController.setSocialPushMode(pkg, on)
-                                }
-                            },
                             onRequestRoot = { rootController.requestRootAndStart() },
                             onThawAll = ::triggerThawAll,
                             onOpenPower = { selectPage(Page.Power) },
@@ -488,7 +473,14 @@ fun AppRoot(
                             licenseManager = licenseManager,
                             chargingRelax = chargingRelax,
                             dryRun = dryRun,
+                            socialPushPackages = socialPushPackages,
                             bottomPadding = bottomContentPadding,
+                            onSelectPreset = { preset ->
+                                channel.updateConfig { it.copy(global = preset.applyTo(it.global)) }
+                            },
+                            onToggleSocialPush = { pkg, on ->
+                                rootController.setSocialPushMode(pkg, on)
+                            },
                             onToggleChargingRelax = { rootController.setChargingRelax(it) },
                             onToggleDryRun = { rootController.setDryRun(it) },
                             onThawAll = ::triggerThawAll,

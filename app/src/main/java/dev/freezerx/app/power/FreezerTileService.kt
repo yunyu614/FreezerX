@@ -9,11 +9,13 @@ class FreezerTileService : TileService() {
 
     override fun onStartListening() {
         super.onStartListening()
+        dev.freezerx.app.root.RootFreezerController.get(this).startAsync()
         syncTile()
     }
 
     override fun onClick() {
         super.onClick()
+        dev.freezerx.app.root.RootFreezerController.get(this).startAsync()
         val channel = ClientChannel.get()
         channel.updateConfig { it.copy(global = it.global.copy(masterEnabled = !it.global.masterEnabled)) }
         syncTile()
@@ -23,10 +25,14 @@ class FreezerTileService : TileService() {
         val tile = qsTile ?: return
         val channel = ClientChannel.get()
         val enabled = channel.config.value.global.masterEnabled
-        val frozen = channel.snapshot.value?.stats?.frozen ?: 0
+        val snap = channel.snapshot.value
         tile.state = if (enabled) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.label = "FreezerX"
-        tile.subtitle = if (enabled) "已冻 $frozen 个" else "已暂停"
+        tile.subtitle = when {
+            !enabled -> "已暂停"
+            snap == null -> "守护中"
+            else -> "已冻 ${snap.stats.frozen} 个"
+        }
         tile.updateTile()
     }
 }

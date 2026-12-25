@@ -80,8 +80,46 @@ import dev.freezerx.common.ipc.ControlCommand
 import dev.freezerx.common.runtime.AppRuntime
 import dev.freezerx.common.runtime.EngineState
 import dev.freezerx.common.runtime.RuntimeSnapshot
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 import kotlin.math.abs
+
+private data class MemorySnapshot(
+    val ramTotalKb: Long = 0L,
+    val ramAvailableKb: Long = 0L,
+    val swapTotalKb: Long = 0L,
+    val swapFreeKb: Long = 0L,
+) {
+    val ramUsedKb: Long get() = (ramTotalKb - ramAvailableKb).coerceAtLeast(0L)
+    val ramRatio: Float get() = if (ramTotalKb > 0L) (ramUsedKb.toFloat() / ramTotalKb.toFloat()).coerceIn(0f, 1f) else 0f
+    val swapUsedKb: Long get() = (swapTotalKb - swapFreeKb).coerceAtLeast(0L)
+    val swapRatio: Float get() = if (swapTotalKb > 0L) (swapUsedKb.toFloat() / swapTotalKb.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
+private fun readProcMemInfo(): MemorySnapshot = runCatching {
+    var memTotal = 0L
+    var memAvail = 0L
+    var swapTotal = 0L
+    var swapFree = 0L
+    File("/proc/meminfo").forEachLine { line ->
+        when {
+            line.startsWith("MemTotal:") -> memTotal = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
+            line.startsWith("MemAvailable:") -> memAvail = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
+            line.startsWith("SwapTotal:") -> swapTotal = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
+            line.startsWith("SwapFree:") -> swapFree = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
+        }
+    }
+    MemorySnapshot(memTotal, memAvail, swapTotal, swapFree)
+}.getOrDefault(MemorySnapshot())
+
+private fun formatGb(kib: Long): String = when {
+    kib <= 0L -> "0 MB"
+    kib < 1024L * 1024L -> String.format(Locale.US, "%.0f MB", kib / 1024.0)
+    else -> String.format(Locale.US, "%.1f GB", kib / (1024.0 * 1024.0))
+}
 
 internal fun formatMemory(kib: Long): String = when {
     kib < 0 -> "—"
@@ -164,9 +202,6 @@ fun OverviewScreen(
     chargingRelax: Boolean = false,
     bottomPadding: Dp = 112.dp,
     onToggleMaster: (Boolean) -> Unit,
-    onSelectPreset: (GlobalPreset) -> Unit,
-    socialPushPackages: Set<String> = emptySet(),
-    onToggleSocialPush: (String, Boolean) -> Unit = { _, _ -> },
     onRequestRoot: () -> Unit,
     onThawAll: () -> Unit,
     onOpenPower: () -> Unit,
@@ -182,11 +217,11 @@ fun OverviewScreen(
         String.format(Locale.US, "%.0f MB", kb / 1024.0)
     }
 
-    val activePreset = remember(config.global) {
-        GlobalPreset.entries.firstOrNull { preset ->
-            val applied = preset.applyTo(config.global)
-            applied.backgroundDelayMs == config.global.backgroundDelayMs &&
-                applied.screenOffDelayMs == config.global.screenOffDelayMs
+    var memInfo by remember { mutableStateOf(MemorySnapshot()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            memInfo = withContext(Dispatchers.IO) { readProcMemInfo() }
+            delay(2_500L)
         }
     }
 
@@ -278,7 +313,12 @@ fun OverviewScreen(
             }
         }
 
-        // 2. Live Power Card
+        // 2. Real-time RAM & Virtual Memory (Swap / ZRAM) Card
+        item(key = "overview-memory") {
+            MemoryOverviewCard(mem = memInfo)
+        }
+
+        // 3. Live Power Card
         item(key = "overview-power") {
             val cycle = power.activeCycle
             LiquidGlassCard(radius = 28.dp, contentPadding = 18.dp, onClick = onOpenPower) {
@@ -331,50 +371,7 @@ fun OverviewScreen(
             }
         }
 
-        // 3. One-Tap Power Presets
-        item(key = "overview-presets") {
-            LiquidGlassCard(radius = 28.dp, contentPadding = 18.dp) {
-                Text("一键省电方案", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    (activePreset ?: GlobalPreset.BALANCED).subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.secondaryContent,
-                )
-                Spacer(Modifier.height(12.dp))
-                LiquidSegmentedControl(
-                    items = GlobalPreset.entries,
-                    selected = activePreset ?: GlobalPreset.BALANCED,
-                    labelOf = { it.label },
-                    onSelect = onSelectPreset,
-                )
-            }
-        }
-
-        // 4. WeChat / QQ Push-Preserving Optimization
-        item(key = "overview-social") {
-            val wxOn = dev.freezerx.app.root.RootFreezerController.PKG_WECHAT in socialPushPackages
-            val qqOn = dev.freezerx.app.root.RootFreezerController.PKG_QQ in socialPushPackages
-            LiquidGlassCard(radius = 28.dp, contentPadding = 18.dp) {
-                Text("微信 / QQ 保通知专项", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
-                Spacer(Modifier.height(12.dp))
-                GlassSwitchLine(
-                    title = "微信专项压制",
-                    subtitle = "保留 :push 推送，退后台冻结小程序与冗余进程",
-                    checked = wxOn,
-                    onCheckedChange = { onToggleSocialPush(dev.freezerx.app.root.RootFreezerController.PKG_WECHAT, it) },
-                )
-                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
-                GlassSwitchLine(
-                    title = "QQ 专项压制",
-                    subtitle = "保留 :MSF 通道，退后台自动冻结多余子进程",
-                    checked = qqOn,
-                    onCheckedChange = { onToggleSocialPush(dev.freezerx.app.root.RootFreezerController.PKG_QQ, it) },
-                )
-            }
-        }
-
-        // 5. Offline Quick Guide
+        // 4. Offline Quick Guide
         if (!isConnected) {
             item(key = "overview-guide") {
                 LiquidGlassCard(radius = 28.dp, contentPadding = 18.dp) {
@@ -386,6 +383,77 @@ fun OverviewScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MemoryOverviewCard(mem: MemorySnapshot) {
+    val palette = LocalFreezerPalette.current
+    val ramPct = (mem.ramRatio * 100f).toInt()
+    val swapPct = (mem.swapRatio * 100f).toInt()
+    LiquidGlassCard(radius = 28.dp, contentPadding = 18.dp) {
+        Text("内存与虚拟内存", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
+        Spacer(Modifier.height(12.dp))
+        MemoryUsageBarRow(
+            label = "物理内存 (RAM)",
+            detail = if (mem.ramTotalKb > 0L) {
+                "${formatGb(mem.ramUsedKb)} / ${formatGb(mem.ramTotalKb)} · $ramPct%"
+            } else {
+                "读取中…"
+            },
+            ratio = mem.ramRatio,
+            barColor = when {
+                ramPct >= 85 -> Color(0xFFFF453A)
+                ramPct >= 70 -> palette.warning
+                else -> palette.accent
+            },
+        )
+        Spacer(Modifier.height(12.dp))
+        MemoryUsageBarRow(
+            label = "虚拟内存 (Swap / ZRAM)",
+            detail = if (mem.swapTotalKb > 0L) {
+                "${formatGb(mem.swapUsedKb)} / ${formatGb(mem.swapTotalKb)} · $swapPct%"
+            } else {
+                "未启用"
+            },
+            ratio = mem.swapRatio,
+            barColor = when {
+                swapPct >= 85 -> palette.warning
+                else -> palette.success
+            },
+        )
+    }
+}
+
+@Composable
+private fun MemoryUsageBarRow(
+    label: String,
+    detail: String,
+    ratio: Float,
+    barColor: Color,
+) {
+    val palette = LocalFreezerPalette.current
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = palette.content, modifier = Modifier.weight(1f))
+            Text(detail, style = MaterialTheme.typography.labelMedium, color = palette.secondaryContent)
+        }
+        Spacer(Modifier.height(6.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(7.dp)
+                .clip(CircleShape)
+                .background(palette.secondaryContent.copy(alpha = 0.16f)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(ratio.coerceIn(0f, 1f))
+                    .height(7.dp)
+                    .clip(CircleShape)
+                    .background(barColor),
+            )
         }
     }
 }

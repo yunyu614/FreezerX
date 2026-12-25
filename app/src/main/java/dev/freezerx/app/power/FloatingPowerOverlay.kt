@@ -44,10 +44,16 @@ object FloatingPowerOverlay {
             val tv = view ?: return
             val ctx = appContext ?: return
             val st = PowerMonitor.get(ctx).state.value
-            val frozen = ClientChannel.get().snapshot.value?.stats?.frozen ?: 0
+            val snap = ClientChannel.get().snapshot.value
             val w = String.format(Locale.US, "%s%.1fW", if (st.charging) "+" else "", abs(st.powerW))
+            val chargingRelax = dev.freezerx.app.root.RootFreezerController.get(ctx).chargingRelax.value
+            val frozenPart = when {
+                snap == null -> "❄-"
+                st.charging && chargingRelax && snap.stats.frozen == 0 -> "❄缓"
+                else -> "❄${snap.stats.frozen}"
+            }
             // Ultra-compact format (no extra spaces) so it fits cleanly between status-bar icons
-            tv.text = String.format(Locale.US, "%s·%.0f°·❄%d", w, st.tempC, frozen)
+            tv.text = String.format(Locale.US, "%s·%.0f°·%s", w, st.tempC, frozenPart)
             handler.postDelayed(this, 2_000L)
         }
     }
@@ -87,7 +93,7 @@ object FloatingPowerOverlay {
         }
 
         val tv = TextView(ctx).apply {
-            text = "--W·--°·❄0"
+            text = "--W·--°·❄-"
             setTextColor(Color.argb(242, 248, 250, 252))
             // Fixed adaptive DP font size & tight padding (~30% narrower to avoid speed-meter overlap)
             setTextSize(TypedValue.COMPLEX_UNIT_DIP, 7.0f)

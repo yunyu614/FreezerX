@@ -19,9 +19,13 @@ import dev.freezerx.common.runtime.KernelChannelStatus
 import dev.freezerx.common.runtime.ProcessInfo
 import dev.freezerx.common.runtime.RuntimeSnapshot
 import dev.freezerx.common.runtime.SnapshotStats
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.BufferedWriter
@@ -85,6 +89,9 @@ class RootFreezerController private constructor(private val context: Context) {
     private val shellLock = Any()
     private val logsBuffer = ArrayList<LogRecord>()
     private var lastConfigSyncAt = 0L
+    private var lastPowerIngestAt = 0L
+    private var lastFgPollAt = 0L
+    private var lastFgPkg: String? = null
     private var lastAppStates = HashMap<String, EngineState>()
     private val localWakeCounts = HashMap<String, Int>()
     private val localWakeSources = HashMap<String, String>()
@@ -295,6 +302,13 @@ class RootFreezerController private constructor(private val context: Context) {
         execRootUnlocked(cmd)
     }
 
+    private fun closeRootShellUnlocked() {
+        runCatching { rootIn?.close() }
+        runCatching { rootOut?.close() }
+        rootIn = null
+        rootOut = null
+    }
+
     private fun execRootUnlocked(cmd: String): String {
         val writer = rootIn ?: return ""
         val reader = rootOut ?: return ""
@@ -303,18 +317,24 @@ class RootFreezerController private constructor(private val context: Context) {
             writer.write("${cmd.trimEnd()}\necho $marker\n")
             writer.flush()
             val sb = StringBuilder()
+            var sawMarker = false
             while (true) {
                 val line = reader.readLine() ?: break
                 if (line.contains(marker)) {
                     val before = line.substringBefore(marker)
                     if (before.isNotEmpty()) sb.append(before)
+                    sawMarker = true
                     break
                 }
                 if (sb.isNotEmpty()) sb.append('\n')
                 sb.append(line)
             }
+            if (!sawMarker) {
+                closeRootShellUnlocked()
+            }
             sb.toString().trim()
         } catch (_: Throwable) {
+            closeRootShellUnlocked()
             ""
         }
     }
@@ -360,6 +380,36 @@ class RootFreezerController private constructor(private val context: Context) {
             )
             anchorOut.trim().toLongOrNull()?.let { rootTs ->
                 if (rootTs > 1_600_000_000_000L) lm.syncRootTrialAnchor(rootTs)
+            }
+            // Read persistent hardware serial (survives ROM flash / factory reset) and /data/adb ticket backup.
+            val licenseScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            lm.setRootTokenWriter { token ->
+                licenseScope.launch {
+                    runCatching {
+                        if (token.isNullOrBlank()) {
+                            execRoot("rm -f /data/adb/freezerx/.fx_license")
+                        } else {
+                            val safe = token.replace("'", "")
+                            execRoot("mkdir -p /data/adb/freezerx && printf '%s' '$safe' > /data/adb/freezerx/.fx_license && chmod 0600 /data/adb/freezerx/.fx_license")
+                        }
+                    }
+                }
+            }
+            val hwAndTok = execRoot(
+                """
+                SERIAL=$(getprop ro.boot.serialno 2>/dev/null)
+                [ -z "${'$'}SERIAL" ] && SERIAL=$(getprop ro.serialno 2>/dev/null)
+                [ -z "${'$'}SERIAL" ] && [ -r /sys/devices/soc0/serial_number ] && SERIAL=$(cat /sys/devices/soc0/serial_number 2>/dev/null)
+                [ -z "${'$'}SERIAL" ] && [ -r /sys/class/android_usb/android0/iSerial ] && SERIAL=$(cat /sys/class/android_usb/android0/iSerial 2>/dev/null)
+                TOK=""
+                [ -f /data/adb/freezerx/.fx_license ] && TOK=$(cat /data/adb/freezerx/.fx_license 2>/dev/null)
+                printf 'SERIAL=%s\nTOKEN=%s\n' "${'$'}SERIAL" "${'$'}TOK"
+                """.trimIndent(),
+            )
+            val hwSerial = hwAndTok.lineSequence().firstOrNull { it.startsWith("SERIAL=") }?.removePrefix("SERIAL=")?.trim()
+            val rootToken = hwAndTok.lineSequence().firstOrNull { it.startsWith("TOKEN=") }?.removePrefix("TOKEN=")?.trim()
+            licenseScope.launch {
+                runCatching { lm.syncRootHardwareAndRestore(hwSerial, rootToken) }
             }
             addLog(LogLevel.INFO, "daemon", "独立守护进程已启动: ${out.ifBlank { "running" }}")
         } catch (t: Throwable) {
@@ -484,7 +534,19 @@ class RootFreezerController private constructor(private val context: Context) {
         ebpfAttached = ebpf
 
         PowerMonitor.get(context).updateBatteryHealth(cycleCount, chargeFull, chargeDesign)
-        PowerMonitor.get(context).ingestDaemonPowerLog()
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastPowerIngestAt >= 30_000L) {
+            lastPowerIngestAt = nowMs
+            val csvFile = File("/data/adb/freezerx/power_samples.csv")
+            if (csvFile.canRead()) {
+                PowerMonitor.get(context).ingestDaemonPowerLog()
+            } else {
+                val csvTail = execRoot("tail -n 200 /data/adb/freezerx/power_samples.csv 2>/dev/null")
+                if (csvTail.isNotBlank()) {
+                    PowerMonitor.get(context).ingestDaemonPowerLines(csvTail.lineSequence())
+                }
+            }
+        }
 
         if (!daemonLogSeeded) {
             daemonLogSeeded = true
@@ -509,7 +571,24 @@ class RootFreezerController private constructor(private val context: Context) {
         var pendingTotal = 0
         var tempThawTotal = 0
         val currentStates = HashMap<String, EngineState>()
-        val fgPkgNow = if (screenOn) detectForegroundPackage() else null
+        var fgPkgCached: String? = if (screenOn) lastFgPkg else null
+        var fgPkgQueried = false
+        if (screenOn && nowMs - lastFgPollAt >= 10_000L) {
+            lastFgPollAt = nowMs
+            fgPkgQueried = true
+            fgPkgCached = detectForegroundPackage()
+            lastFgPkg = fgPkgCached
+        }
+        fun lazyForegroundPackage(): String? {
+            if (!screenOn) return null
+            if (!fgPkgQueried) {
+                fgPkgQueried = true
+                lastFgPollAt = nowMs
+                fgPkgCached = detectForegroundPackage()
+                lastFgPkg = fgPkgCached
+            }
+            return fgPkgCached
+        }
 
         if (appsArr != null) {
             for (i in 0 until appsArr.length()) {
@@ -552,7 +631,7 @@ class RootFreezerController private constructor(private val context: Context) {
                         }
                         prevState == EngineState.FROZEN && System.currentTimeMillis() >= optimisticThawUntilMs -> {
                             val reason = when {
-                                pkg == fgPkgNow -> "前台切回"
+                                pkg == lazyForegroundPackage() -> "前台切回"
                                 state == EngineState.TEMP_THAWED -> "同步 Binder / 系统唤醒"
                                 state == EngineState.EXEMPTED -> "高优先级服务保活"
                                 else -> "后台活动唤醒"
@@ -605,7 +684,7 @@ class RootFreezerController private constructor(private val context: Context) {
         lastAppStates = currentStates
         _wakeLeaderboard.value = wakes.sortedByDescending { it.wakeCount }
 
-        val fgPkg = fgPkgNow
+        val fgPkg = fgPkgCached
         val modeLabel = buildString {
             append(if (ebpf) "Root + eBPF" else "Root Cgroup")
             if (dryRun) append(" (演练)")
