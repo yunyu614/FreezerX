@@ -403,7 +403,7 @@ private fun MemoryOverviewCard(mem: MemorySnapshot) {
             detail = if (mem.ramTotalKb > 0L) "${formatGb(mem.ramUsedKb)} / ${formatGb(mem.ramTotalKb)} · $ramPct%" else "读取中…",
             ratio = mem.ramRatio,
             barColor = when {
-                ramPct >= 85 -> palette.danger
+                ramPct >= 85 -> Color(0xFFFF453A)
                 ramPct >= 70 -> palette.warning
                 else -> palette.accent
             },

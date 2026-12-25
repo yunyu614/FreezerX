@@ -90,6 +90,8 @@ class RootFreezerController private constructor(private val context: Context) {
     private val logsBuffer = ArrayList<LogRecord>()
     private var lastConfigSyncAt = 0L
     private var lastPowerIngestAt = 0L
+    private var lastFgPollAt = 0L
+    private var lastFgPkg: String? = null
     private var lastAppStates = HashMap<String, EngineState>()
     private val localWakeCounts = HashMap<String, Int>()
     private val localWakeSources = HashMap<String, String>()
@@ -569,13 +571,21 @@ class RootFreezerController private constructor(private val context: Context) {
         var pendingTotal = 0
         var tempThawTotal = 0
         val currentStates = HashMap<String, EngineState>()
-        var fgPkgCached: String? = null
+        var fgPkgCached: String? = if (screenOn) lastFgPkg else null
         var fgPkgQueried = false
+        if (screenOn && nowMs - lastFgPollAt >= 10_000L) {
+            lastFgPollAt = nowMs
+            fgPkgQueried = true
+            fgPkgCached = detectForegroundPackage()
+            lastFgPkg = fgPkgCached
+        }
         fun lazyForegroundPackage(): String? {
             if (!screenOn) return null
             if (!fgPkgQueried) {
                 fgPkgQueried = true
+                lastFgPollAt = nowMs
                 fgPkgCached = detectForegroundPackage()
+                lastFgPkg = fgPkgCached
             }
             return fgPkgCached
         }
@@ -674,7 +684,7 @@ class RootFreezerController private constructor(private val context: Context) {
         lastAppStates = currentStates
         _wakeLeaderboard.value = wakes.sortedByDescending { it.wakeCount }
 
-        val fgPkg = fgPkgNow
+        val fgPkg = fgPkgCached
         val modeLabel = buildString {
             append(if (ebpf) "Root + eBPF" else "Root Cgroup")
             if (dryRun) append(" (演练)")
