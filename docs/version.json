@@ -1,6 +1,6 @@
 {
-  "versionName": "1.1.1",
-  "versionCode": 111,
-  "changelog": "• 重构首次启动与权限管理中心排版，收拢为「核心权限 / 保活与增强」两张极简分组卡，整齐清晰\n• 读取应用列表支持调用国产系统原生动态授权弹窗（GET_INSTALLED_APPS），不支持时自动跳转系统权限页兜底\n• 移除官网顶部悬浮栏，优化手机端阅读体验",
-  "downloadUrl": "https://github.com/yunyu614/FreezerX/releases/download/v1.1.1/FreezerX-v1.1.1-release.apk"
+  "versionName": "1.2.1",
+  "versionCode": 121,
+  "changelog": "• 授权系统全面升级：支持硬件级设备码绑定，卸载重装与刷机/双清后均自动校验恢复 Pro 授权，无需手动输码；激活页新增详细使用说明\n• 在线更新全面切换至国内直连服务器（freezerx.liancan.top），检测更快、下载更稳\n• 主页新增「内存与虚拟内存」实时占用卡片，精简为纯状态总览；一键省电方案、微信/QQ 专项与外观主题统一收纳至偏好设置\n• 修复微胶囊偶发显示 ❄0、su 管道断线不重连、开机仅开悬浮窗未自启与息屏功耗日志导入问题，并优化亮屏轮询耗电",
+  "downloadUrl": "https://freezerx.liancan.top/downloads/FreezerX-v1.2.1-release.apk"
 }

@@ -103,7 +103,7 @@ const val AUTHOR_QQ = "13928487"
 const val GITHUB_URL = "https://github.com/yunyu614/FreezerX"
 const val AFDIAN_URL = "https://afdian.com/a/liancan"
 const val BACKDROP_URL = "https://github.com/Kyant0/AndroidLiquidGlass"
-const val APP_VERSION = "1.1.2"
+const val APP_VERSION = "1.2.1"
 private const val PERM_GET_INSTALLED_APPS = "com.android.permission.GET_INSTALLED_APPS"
 
 const val COPYRIGHT_TEXT =
@@ -839,8 +839,8 @@ fun TutorialBottomSheet(visible: Boolean, onDismiss: () -> Unit) {
         item {
             TutorialSection(
                 "4. 微信 / QQ 保通知专项",
-                "• 开启后仅放行微信 :push 与 QQ :MSF 消息通道。\n" +
-                    "• 退后台自动冻结小程序、内置浏览器与多余子进程。\n" +
+                "• 在「偏好 → 冻结策略 → 微信 / QQ 保通知专项」中开启。\n" +
+                    "• 仅放行微信 :push 与 QQ :MSF 消息通道，退后台自动冻结小程序、内置浏览器与多余子进程。\n" +
                     "• 既不漏消息，又杜绝后台偷跑发热。",
             )
         }
@@ -855,10 +855,10 @@ fun TutorialBottomSheet(visible: Boolean, onDismiss: () -> Unit) {
         }
         item {
             TutorialSection(
-                "6. 功耗、微胶囊与双电芯",
-                "• 双电芯快充机型若亮屏功率偏小一半，请打开「双电芯校准 ×2」。\n" +
-                    "• 充电时耗电榜会自动隐藏 0W 充电态，展示今日放电排行。\n" +
-                    "• 顶部微胶囊可在「偏好 → 监控与微胶囊」随时开关。",
+                "6. 内存、功耗与微胶囊",
+                "• 内存显示说明：主页直接读取 Linux 内核真实数据（/proc/meminfo）。物理内存总量略低于标称（如 16G 显示约 14.7G）是因 GPU/基带/安全区开机预留；虚拟内存统计的是「内核 ZRAM + 系统内存扩展」总和，因此会大于系统设置里单独标注的扩展容量，属全机型正常现象。\n" +
+                    "• 双电芯快充机型若亮屏功率偏小一半，请打开「双电芯校准 ×2」。\n" +
+                    "• 顶部微胶囊可在「偏好 → 通知栏与微胶囊监控」随时开关。",
             )
         }
         item {
