@@ -36,8 +36,19 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.kyant.capsule.ContinuousRoundedRectangle
 import dev.freezerx.app.channel.LinkState
 import dev.freezerx.app.power.PowerLiveState
@@ -68,19 +80,6 @@ import dev.freezerx.common.ipc.ControlCommand
 import dev.freezerx.common.runtime.AppRuntime
 import dev.freezerx.common.runtime.EngineState
 import dev.freezerx.common.runtime.RuntimeSnapshot
-import io.github.neoruaa.glasmio.core.GlasmioTheme
-import io.github.neoruaa.glasmio.core.IosCardGroupSpacing
-import io.github.neoruaa.glasmio.core.IosPageHorizontalPadding
-import io.github.neoruaa.glasmio.core.IosTypography
-import io.github.neoruaa.glasmio.glass.GlassEmphasis
-import io.github.neoruaa.glasmio.glass.NavigationGlassMaterial
-import io.github.neoruaa.glasmio.icons.SfIcon
-import io.github.neoruaa.glasmio.scaffold.GlasmioVerticalScrollBar
-import io.github.neoruaa.glasmio.scaffold.rememberGlasmioFlingBehavior
-import io.github.neoruaa.glasmio.ui.GlasmioButton
-import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
-import io.github.neoruaa.glasmio.ui.GlasmioSwitch
-import io.github.neoruaa.glasmio.ui.GlasmioTextField
 import java.util.Locale
 import kotlin.math.abs
 
@@ -114,30 +113,47 @@ private fun profileColor(profile: HostingProfile): Color = when (profile) {
 
 @Composable
 internal fun PageLargeTitle(title: String, subtitle: String? = null) {
-    val colors = GlasmioTheme.colors
+    val palette = LocalFreezerPalette.current
     Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)) {
         Text(
             text = title,
-            style = IosTypography.largeTitle,
+            fontSize = 32.sp,
             fontWeight = FontWeight.Bold,
-            color = colors.content,
+            color = palette.content,
+            letterSpacing = (-0.5).sp,
         )
         if (subtitle != null) {
             Spacer(Modifier.height(2.dp))
             Text(
                 text = subtitle,
-                style = IosTypography.subheadline,
-                color = colors.secondaryContent,
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.secondaryContent,
             )
         }
     }
 }
 
+@Composable
+internal fun FreezerSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val palette = LocalFreezerPalette.current
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = Color.White,
+            checkedTrackColor = palette.success,
+            uncheckedThumbColor = Color.White,
+            uncheckedTrackColor = palette.secondaryContent.copy(alpha = 0.28f),
+            uncheckedBorderColor = Color.Transparent,
+        ),
+    )
+}
+
 /**
- * Tab 1 — Redesigned FreezerX Overview Dashboard:
- *  - Bold iOS 27 large title
- *  - Pure refracting Liquid Glass cards (RegularLarge / RegularMedium) over the chosen wallpaper
- *  - No water wave clutter; crisp visual hierarchy & working One-Tap Thaw All
+ * Tab 1 — FreezerX Overview Dashboard (Kyant0 Liquid Glass + 120fps translucent cards).
  */
 @Composable
 fun OverviewScreen(
@@ -156,10 +172,10 @@ fun OverviewScreen(
     onOpenPower: () -> Unit,
     onOpenApps: () -> Unit,
 ) {
-    val colors = GlasmioTheme.colors
+    val palette = LocalFreezerPalette.current
     val isConnected = link == LinkState.CONNECTED
     val isRunning = isConnected && config.global.masterEnabled
-    val frozenAnim by animateIntAsState(snapshot?.stats?.frozen ?: 0, tween(350), label = "frozenAnim")
+    val frozenAnim by animateIntAsState(snapshot?.stats?.frozen ?: 0, tween(320), label = "frozenAnim")
     val savedMemMb = remember(snapshot) {
         val kb = snapshot?.apps?.filter { it.state == EngineState.FROZEN }
             ?.sumOf { a -> a.processes.sumOf { it.rssKb.coerceAtLeast(0L) } } ?: 0L
@@ -177,237 +193,200 @@ fun OverviewScreen(
     val listState = rememberLazyListState()
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 62.dp
 
-    Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
-            flingBehavior = rememberGlasmioFlingBehavior(),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = IosPageHorizontalPadding,
-                end = IosPageHorizontalPadding,
-                top = topInset,
-                bottom = bottomPadding,
-            ),
-            verticalArrangement = Arrangement.spacedBy(IosCardGroupSpacing),
-        ) {
-            item(key = "overview-title") {
-                PageLargeTitle(
-                    title = "FreezerX",
-                    subtitle = if (isConnected) {
-                        "${if (snapshot?.kernel?.connected == true) "原生 eBPF 唤醒" else "Root 直控"} · ${power.level}% · ${String.format(Locale.US, "%.1f°C", power.tempC)}"
-                    } else {
-                        "授权 Root 后 1 秒激活，无需重启"
-                    },
-                )
-            }
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topInset, bottom = bottomPadding),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item(key = "overview-title") {
+            PageLargeTitle(
+                title = "FreezerX",
+                subtitle = if (isConnected) {
+                    "${if (snapshot?.kernel?.connected == true) "原生 eBPF 唤醒" else "Root 直控"} · ${power.level}% · ${String.format(Locale.US, "%.1f°C", power.tempC)}"
+                } else {
+                    "授权 Root 后 1 秒激活，无需重启"
+                },
+            )
+        }
 
-            // 1. Pure Liquid Glass Status Hero Card (RegularLarge, zero water wave!)
-            item(key = "overview-hero") {
-                LiquidGlassCard(
-                    radius = 32.dp,
-                    contentPadding = 22.dp,
-                    material = NavigationGlassMaterial.RegularLarge,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = when {
-                                    isRunning && power.charging && chargingRelax -> "充电暂缓冻结中"
-                                    isRunning -> "智冻守护中"
-                                    isConnected -> "后台冻结已暂停"
-                                    else -> "等待 Root 授权"
-                                },
-                                style = IosTypography.title2,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.content,
-                            )
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                text = when {
-                                    isRunning -> "内核 cgroup v2 实时守护后台进程"
-                                    isConnected -> "打开右侧总开关即可恢复后台压制"
-                                    else -> "点击下方按钮请求 Root 权限"
-                                },
-                                style = IosTypography.footnote,
-                                color = colors.secondaryContent,
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        GlasmioSwitch(
-                            checked = config.global.masterEnabled,
-                            onCheckedChange = onToggleMaster,
+        // 1. Hero Status Card
+        item(key = "overview-hero") {
+            LiquidGlassCard(radius = 30.dp, contentPadding = 20.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = when {
+                                isRunning && power.charging && chargingRelax -> "充电暂缓冻结中"
+                                isRunning -> "智冻守护中"
+                                isConnected -> "后台冻结已暂停"
+                                else -> "等待 Root 授权"
+                            },
+                            fontSize = 21.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.content,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = when {
+                                isRunning -> "内核 cgroup v2 实时守护后台进程"
+                                isConnected -> "打开右侧总开关即可恢复后台压制"
+                                else -> "点击下方按钮请求 Root 权限"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryContent,
                         )
                     }
+                    Spacer(Modifier.width(12.dp))
+                    FreezerSwitch(
+                        checked = config.global.masterEnabled,
+                        onCheckedChange = onToggleMaster,
+                    )
+                }
 
-                    Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(16.dp))
 
-                    if (!isConnected) {
-                        GlasmioButton(
-                            onClick = onRequestRoot,
-                            emphasis = GlassEmphasis.Prominent,
-                            size = GlasmioButtonSize.Large,
+                if (!isConnected) {
+                    LiquidActionButton(
+                        onClick = onRequestRoot,
+                        prominent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("立即授权 Root 并启动", fontWeight = FontWeight.SemiBold)
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        GlassMetricPill("已冻结", "$frozenAnim", Modifier.weight(1f), onOpenApps)
+                        GlassMetricPill("省内存", savedMemMb, Modifier.weight(1f), onOpenApps)
+                        GlassMetricPill(
+                            if (power.charging) "充电功率" else "实时功耗",
+                            String.format(Locale.US, "%s%.1fW", if (power.charging) "+" else "", abs(power.powerW)),
+                            Modifier.weight(1f),
+                            onOpenPower,
+                        )
+                    }
+                    if (frozenAnim > 0) {
+                        Spacer(Modifier.height(14.dp))
+                        LiquidActionButton(
+                            onClick = onThawAll,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("立即授权 Root 并启动")
-                        }
-                    } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            GlassMetricPill("已冻结", "$frozenAnim", Modifier.weight(1f), onOpenApps)
-                            GlassMetricPill("省内存", savedMemMb, Modifier.weight(1f), onOpenApps)
-                            GlassMetricPill(
-                                if (power.charging) "充电功率" else "实时功耗",
-                                String.format(Locale.US, "%s%.1fW", if (power.charging) "+" else "", abs(power.powerW)),
-                                Modifier.weight(1f),
-                                onOpenPower,
-                            )
-                        }
-                        if (frozenAnim > 0) {
-                            Spacer(Modifier.height(14.dp))
-                            GlasmioButton(
-                                onClick = onThawAll,
-                                size = GlasmioButtonSize.Large,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("一键全部解冻")
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 2. Live Power Card (RegularMedium)
-            item(key = "overview-power") {
-                val cycle = power.activeCycle
-                LiquidGlassCard(
-                    radius = 28.dp,
-                    contentPadding = 20.dp,
-                    material = NavigationGlassMaterial.RegularMedium,
-                    onClick = onOpenPower,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.weight(1f)) {
-                            Text("实时功耗与续航", style = IosTypography.title3, fontWeight = FontWeight.SemiBold, color = colors.content)
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = String.format(
-                                    Locale.US,
-                                    "亮屏 %s (%.2fW) · 息屏 %s (%.2fW)",
-                                    formatShortDuration(cycle?.screenOnMs ?: 0L),
-                                    cycle?.avgScreenOnW ?: 0.0,
-                                    formatShortDuration(cycle?.screenOffMs ?: 0L),
-                                    cycle?.avgScreenOffW ?: 0.0,
-                                ),
-                                style = IosTypography.footnote,
-                                color = colors.secondaryContent,
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                text = String.format(Locale.US, "%s%.2f W", if (power.charging) "+" else "", abs(power.powerW)),
-                                style = IosTypography.title2,
-                                fontWeight = FontWeight.Bold,
-                                color = if (power.charging) Color(0xFF10B981) else colors.accent,
-                            )
-                            Text(
-                                "${power.level}% · ${String.format(Locale.US, "%.1f°C", power.tempC)}",
-                                style = IosTypography.caption1,
-                                color = colors.secondaryContent,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    MiniPowerSparkline(
-                        samples = power.recentSamples,
-                        modifier = Modifier.fillMaxWidth().height(50.dp),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "查看完整功耗曲线与历史周期",
-                            style = IosTypography.footnote,
-                            color = colors.accent,
-                            modifier = Modifier.weight(1f),
-                        )
-                        SfIcon("chevron.right", null, size = 13.dp, tint = colors.accent)
-                    }
-                }
-            }
-
-            // 3. One-Tap Power Presets (RegularMedium)
-            item(key = "overview-presets") {
-                LiquidGlassCard(
-                    radius = 28.dp,
-                    contentPadding = 20.dp,
-                    material = NavigationGlassMaterial.RegularMedium,
-                ) {
-                    Text("一键省电方案", style = IosTypography.title3, fontWeight = FontWeight.SemiBold, color = colors.content)
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        (activePreset ?: GlobalPreset.BALANCED).subtitle,
-                        style = IosTypography.footnote,
-                        color = colors.secondaryContent,
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    LiquidSegmentedControl(
-                        items = GlobalPreset.entries,
-                        selected = activePreset ?: GlobalPreset.BALANCED,
-                        labelOf = { it.label },
-                        onSelect = onSelectPreset,
-                    )
-                }
-            }
-
-            // 4. WeChat / QQ Push-Preserving Optimization (RegularMedium Glass Card)
-            item(key = "overview-social") {
-                val wxOn = dev.freezerx.app.root.RootFreezerController.PKG_WECHAT in socialPushPackages
-                val qqOn = dev.freezerx.app.root.RootFreezerController.PKG_QQ in socialPushPackages
-                LiquidGlassCard(
-                    radius = 28.dp,
-                    contentPadding = 20.dp,
-                    material = NavigationGlassMaterial.RegularMedium,
-                ) {
-                    Text("微信 / QQ 保通知专项", style = IosTypography.title3, fontWeight = FontWeight.SemiBold, color = colors.content)
-                    Spacer(Modifier.height(12.dp))
-                    GlassSwitchLine(
-                        title = "微信专项压制",
-                        subtitle = "保留 :push 推送，退后台冻结小程序与冗余进程",
-                        checked = wxOn,
-                        onCheckedChange = { onToggleSocialPush(dev.freezerx.app.root.RootFreezerController.PKG_WECHAT, it) },
-                    )
-                    HorizontalDivider(color = colors.separator, modifier = Modifier.padding(vertical = 10.dp))
-                    GlassSwitchLine(
-                        title = "QQ 专项压制",
-                        subtitle = "保留 :MSF 通道，退后台自动冻结多余子进程",
-                        checked = qqOn,
-                        onCheckedChange = { onToggleSocialPush(dev.freezerx.app.root.RootFreezerController.PKG_QQ, it) },
-                    )
-                }
-            }
-
-            // 5. Offline Quick Guide
-            if (!isConnected) {
-                item(key = "overview-guide") {
-                    LiquidGlassCard(
-                        radius = 28.dp,
-                        contentPadding = 20.dp,
-                        material = NavigationGlassMaterial.RegularMedium,
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("快速上手", style = IosTypography.title3, fontWeight = FontWeight.SemiBold, color = colors.content)
-                            CheckStepRow("1", "在 KernelSU / Magisk 中授予 Root", "授权后点击上方按钮，1 秒在线生效，无需重启")
-                            CheckStepRow("2", "自动启用原生 eBPF 唤醒", "内置 eBPF 守护进程，实现同步 Binder 秒解冻")
-                            CheckStepRow("3", "辅助模块（可选）", "如需开机自启守护与息屏记录，可在偏好设置一键刷入")
+                            Text("一键全部解冻", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
             }
         }
 
-        GlasmioVerticalScrollBar(
-            state = listState,
-            modifier = Modifier.align(Alignment.CenterEnd),
-            trackPadding = PaddingValues(top = topInset, bottom = bottomPadding),
-        )
+        // 2. Live Power Card
+        item(key = "overview-power") {
+            val cycle = power.activeCycle
+            LiquidGlassCard(radius = 28.dp, contentPadding = 18.dp, onClick = onOpenPower) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text("实时功耗与续航", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "亮屏 %s (%.2fW) · 息屏 %s (%.2fW)",
+                                formatShortDuration(cycle?.screenOnMs ?: 0L),
+                                cycle?.avgScreenOnW ?: 0.0,
+                                formatShortDuration(cycle?.screenOffMs ?: 0L),
+                                cycle?.avgScreenOffW ?: 0.0,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryContent,
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = String.format(Locale.US, "%s%.2f W", if (power.charging) "+" else "", abs(power.powerW)),
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (power.charging) palette.success else palette.accent,
+                        )
+                        Text(
+                            "${power.level}% · ${String.format(Locale.US, "%.1f°C", power.tempC)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.secondaryContent,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                MiniPowerSparkline(
+                    samples = power.recentSamples,
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "查看完整功耗曲线与历史周期",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.accent,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(Icons.Rounded.ChevronRight, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+
+        // 3. One-Tap Power Presets
+        item(key = "overview-presets") {
+            LiquidGlassCard(radius = 28.dp, contentPadding = 18.dp) {
+                Text("一键省电方案", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    (activePreset ?: GlobalPreset.BALANCED).subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondaryContent,
+                )
+                Spacer(Modifier.height(12.dp))
+                LiquidSegmentedControl(
+                    items = GlobalPreset.entries,
+                    selected = activePreset ?: GlobalPreset.BALANCED,
+                    labelOf = { it.label },
+                    onSelect = onSelectPreset,
+                )
+            }
+        }
+
+        // 4. WeChat / QQ Push-Preserving Optimization
+        item(key = "overview-social") {
+            val wxOn = dev.freezerx.app.root.RootFreezerController.PKG_WECHAT in socialPushPackages
+            val qqOn = dev.freezerx.app.root.RootFreezerController.PKG_QQ in socialPushPackages
+            LiquidGlassCard(radius = 28.dp, contentPadding = 18.dp) {
+                Text("微信 / QQ 保通知专项", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
+                Spacer(Modifier.height(12.dp))
+                GlassSwitchLine(
+                    title = "微信专项压制",
+                    subtitle = "保留 :push 推送，退后台冻结小程序与冗余进程",
+                    checked = wxOn,
+                    onCheckedChange = { onToggleSocialPush(dev.freezerx.app.root.RootFreezerController.PKG_WECHAT, it) },
+                )
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
+                GlassSwitchLine(
+                    title = "QQ 专项压制",
+                    subtitle = "保留 :MSF 通道，退后台自动冻结多余子进程",
+                    checked = qqOn,
+                    onCheckedChange = { onToggleSocialPush(dev.freezerx.app.root.RootFreezerController.PKG_QQ, it) },
+                )
+            }
+        }
+
+        // 5. Offline Quick Guide
+        if (!isConnected) {
+            item(key = "overview-guide") {
+                LiquidGlassCard(radius = 28.dp, contentPadding = 18.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("快速上手", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
+                        CheckStepRow("1", "在 KernelSU / Magisk 中授予 Root", "授权后点击上方按钮，1 秒在线生效，无需重启")
+                        CheckStepRow("2", "自动启用原生 eBPF 唤醒", "内置 eBPF 守护进程，实现同步 Binder 秒解冻")
+                        CheckStepRow("3", "辅助模块（可选）", "如需开机自启守护与息屏记录，可在偏好设置一键刷入")
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -418,20 +397,20 @@ internal fun GlassSwitchLine(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    val colors = GlasmioTheme.colors
+    val palette = LocalFreezerPalette.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = IosTypography.headline, fontWeight = FontWeight.Medium, color = colors.content)
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = palette.content)
             if (subtitle != null) {
                 Spacer(Modifier.height(2.dp))
-                Text(subtitle, style = IosTypography.footnote, color = colors.secondaryContent)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.secondaryContent)
             }
         }
         Spacer(Modifier.width(12.dp))
-        GlasmioSwitch(checked = checked, onCheckedChange = onCheckedChange)
+        FreezerSwitch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
@@ -442,48 +421,48 @@ private fun GlassMetricPill(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val colors = GlasmioTheme.colors
+    val palette = LocalFreezerPalette.current
     val dark = LocalFreezerDark.current
     val shape = ContinuousRoundedRectangle(18.dp)
     Surface(
         modifier = modifier.clip(shape).clickable(onClick = onClick),
         shape = shape,
-        color = if (dark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.42f),
-        contentColor = colors.content,
-        border = BorderStroke(0.75.dp, Color.White.copy(alpha = if (dark) 0.14f else 0.55f)),
+        color = if (dark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.50f),
+        contentColor = palette.content,
+        border = BorderStroke(0.75.dp, Color.White.copy(alpha = if (dark) 0.14f else 0.65f)),
     ) {
         Column(Modifier.padding(horizontal = 11.dp, vertical = 10.dp)) {
             Text(
                 value,
-                style = IosTypography.headline,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
-                color = colors.content,
+                color = palette.content,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(1.dp))
-            Text(label, style = IosTypography.caption1, color = colors.secondaryContent)
+            Text(label, style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent)
         }
     }
 }
 
 @Composable
 private fun CheckStepRow(step: String, title: String, desc: String) {
-    val colors = GlasmioTheme.colors
+    val palette = LocalFreezerPalette.current
     Row(verticalAlignment = Alignment.Top) {
         Box(
             modifier = Modifier
                 .size(22.dp)
                 .clip(CircleShape)
-                .background(colors.accent.copy(alpha = 0.16f)),
+                .background(palette.accent.copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center,
         ) {
-            Text(step, style = IosTypography.caption1, fontWeight = FontWeight.Bold, color = colors.accent)
+            Text(step, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = palette.accent)
         }
         Spacer(Modifier.width(10.dp))
         Column {
-            Text(title, style = IosTypography.subheadline, fontWeight = FontWeight.Medium, color = colors.content)
-            Text(desc, style = IosTypography.footnote, color = colors.secondaryContent)
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = palette.content)
+            Text(desc, style = MaterialTheme.typography.bodySmall, color = palette.secondaryContent)
         }
     }
 }
@@ -503,7 +482,7 @@ private enum class AppCategoryFilter(val label: String) {
 }
 
 /**
- * Tab 3 — Apps & 4-Tier Hosting Profiles (uses preloaded IO app list for 0-lag tab switching!).
+ * Tab 3 — Apps & 4-Tier Hosting Profiles (preloaded IO app list, 0-lag switching).
  */
 @Composable
 fun AppsScreen(
@@ -515,7 +494,8 @@ fun AppsScreen(
     update: ((ModuleConfig) -> ModuleConfig) -> Boolean,
     send: (ControlCommand) -> Unit,
 ) {
-    val colors = GlasmioTheme.colors
+    val palette = LocalFreezerPalette.current
+    val dark = LocalFreezerDark.current
     var mode by rememberSaveable { mutableStateOf(AppTabMode.ALL_APPS) }
     var filter by rememberSaveable { mutableStateOf(AppCategoryFilter.ALL) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -569,7 +549,7 @@ fun AppsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = topInset, start = IosPageHorizontalPadding, end = IosPageHorizontalPadding),
+            .padding(top = topInset, start = 16.dp, end = 16.dp),
     ) {
         PageLargeTitle("应用托管")
         Spacer(Modifier.height(10.dp))
@@ -597,13 +577,28 @@ fun AppsScreen(
             }
         }
 
-        LiquidGlassCard(radius = 20.dp, contentPadding = 4.dp, material = NavigationGlassMaterial.RegularSmall) {
-            GlasmioTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = "搜索应用名称或包名…",
-            )
-        }
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            shape = ContinuousRoundedRectangle(18.dp),
+            placeholder = { Text("搜索应用名称或包名…", color = palette.secondaryContent) },
+            leadingIcon = { Icon(Icons.Rounded.Search, null, tint = palette.secondaryContent, modifier = Modifier.size(20.dp)) },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { query = "" }) {
+                        Icon(Icons.Rounded.Close, "清除", tint = palette.secondaryContent, modifier = Modifier.size(18.dp))
+                    }
+                }
+            },
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = if (dark) Color(0xFF1C1E24).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.78f),
+                unfocusedContainerColor = if (dark) Color(0xFF1C1E24).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.68f),
+                focusedBorderColor = palette.accent,
+                unfocusedBorderColor = Color.White.copy(alpha = if (dark) 0.16f else 0.75f),
+            ),
+        )
 
         Row(
             modifier = Modifier
@@ -625,8 +620,8 @@ fun AppsScreen(
             targetState = mode,
             transitionSpec = {
                 val dir = if (targetState == AppTabMode.ALL_APPS) 1 else -1
-                (slideInHorizontally(tween(220)) { it / 4 * dir } + fadeIn(tween(180)))
-                    .togetherWith(slideOutHorizontally(tween(180)) { -it / 4 * dir } + fadeOut(tween(150)))
+                (slideInHorizontally(tween(200)) { it / 4 * dir } + fadeIn(tween(160)))
+                    .togetherWith(slideOutHorizontally(tween(160)) { -it / 4 * dir } + fadeOut(tween(130)))
             },
             label = "appsTabAnim",
             modifier = Modifier.fillMaxSize(),
@@ -635,51 +630,41 @@ fun AppsScreen(
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         if (safeInstalled.isEmpty()) "正在加载应用列表…" else "当前筛选下暂无应用",
-                        style = IosTypography.subheadline,
-                        color = colors.secondaryContent,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.secondaryContent,
                     )
                 }
             } else {
-                val listState = rememberLazyListState()
-                Box(Modifier.fillMaxSize()) {
-                    LazyColumn(
-                        state = listState,
-                        flingBehavior = rememberGlasmioFlingBehavior(),
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = bottomPadding),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        items(displayed, key = { "${it.userId}:${it.packageName}" }) { app ->
-                            val isSysOrOem = dev.freezerx.app.root.RootFreezerController.isOemOrSystemPackage(app.packageName, app.isSystem)
-                            val effectiveRule = if (isSysOrOem && app.packageName !in config.rules) {
-                                HostingProfile.FREE.toAppRule(app.packageName)
-                            } else {
-                                config.ruleFor(app.packageName)
-                            }
-                            UnifiedAppCard(
-                                app = app,
-                                runtime = runtimeByPkg[app.packageName],
-                                rule = effectiveRule,
-                                onUpdateRule = { newRule ->
-                                    update { current ->
-                                        val defaultRule = if (isSysOrOem) HostingProfile.FREE.toAppRule(app.packageName) else AppRule(app.packageName)
-                                        val rules = if (newRule == defaultRule) {
-                                            current.rules - app.packageName
-                                        } else {
-                                            current.rules + (app.packageName to newRule)
-                                        }
-                                        current.copy(rules = rules)
-                                    }
-                                },
-                                onCommand = send,
-                            )
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = bottomPadding),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(displayed, key = { "${it.userId}:${it.packageName}" }) { app ->
+                        val isSysOrOem = dev.freezerx.app.root.RootFreezerController.isOemOrSystemPackage(app.packageName, app.isSystem)
+                        val effectiveRule = if (isSysOrOem && app.packageName !in config.rules) {
+                            HostingProfile.FREE.toAppRule(app.packageName)
+                        } else {
+                            config.ruleFor(app.packageName)
                         }
+                        UnifiedAppCard(
+                            app = app,
+                            runtime = runtimeByPkg[app.packageName],
+                            rule = effectiveRule,
+                            onUpdateRule = { newRule ->
+                                update { current ->
+                                    val defaultRule = if (isSysOrOem) HostingProfile.FREE.toAppRule(app.packageName) else AppRule(app.packageName)
+                                    val rules = if (newRule == defaultRule) {
+                                        current.rules - app.packageName
+                                    } else {
+                                        current.rules + (app.packageName to newRule)
+                                    }
+                                    current.copy(rules = rules)
+                                }
+                            },
+                            onCommand = send,
+                        )
                     }
-                    GlasmioVerticalScrollBar(
-                        state = listState,
-                        modifier = Modifier.align(Alignment.CenterEnd),
-                        trackPadding = PaddingValues(bottom = bottomPadding),
-                    )
                 }
             }
         }
@@ -691,26 +676,26 @@ internal fun IosPillChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
-    accent: Color = GlasmioTheme.colors.accent,
+    accent: Color = LocalFreezerPalette.current.accent,
 ) {
-    val colors = GlasmioTheme.colors
+    val palette = LocalFreezerPalette.current
     val dark = LocalFreezerDark.current
     val shape = CircleShape
     Surface(
         shape = shape,
-        color = if (selected) accent.copy(alpha = 0.20f) else if (dark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.56f),
-        contentColor = if (selected) accent else colors.content,
+        color = if (selected) accent.copy(alpha = 0.20f) else if (dark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.62f),
+        contentColor = if (selected) accent else palette.content,
         border = BorderStroke(
             width = if (selected) 1.dp else 0.6.dp,
-            color = if (selected) accent.copy(alpha = 0.65f) else Color.White.copy(alpha = if (dark) 0.16f else 0.72f),
+            color = if (selected) accent.copy(alpha = 0.65f) else Color.White.copy(alpha = if (dark) 0.16f else 0.78f),
         ),
         modifier = Modifier.clip(shape).clickable(onClick = onClick),
     ) {
         Text(
             text = label,
-            style = IosTypography.footnote,
+            style = MaterialTheme.typography.labelMedium,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) accent else colors.content,
+            color = if (selected) accent else palette.content,
             modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
         )
     }
@@ -725,26 +710,21 @@ private fun UnifiedAppCard(
     onUpdateRule: (AppRule) -> Unit,
     onCommand: (ControlCommand) -> Unit,
 ) {
-    val colors = GlasmioTheme.colors
+    val palette = LocalFreezerPalette.current
     val activeProfile = rule.toHostingProfile()
     val accent = profileColor(activeProfile)
     var expanded by rememberSaveable(app.packageName) { mutableStateOf(false) }
 
-    LiquidGlassCard(
-        radius = 24.dp,
-        contentPadding = 15.dp,
-        material = NavigationGlassMaterial.RegularSmall,
-        onClick = { expanded = !expanded },
-    ) {
+    LiquidGlassCard(radius = 22.dp, contentPadding = 14.dp, onClick = { expanded = !expanded }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AppIconBadge(app.packageName, app.label, size = 42.dp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     app.label,
-                    style = IosTypography.headline,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = colors.content,
+                    color = palette.content,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -756,8 +736,8 @@ private fun UnifiedAppCard(
                 }
                 Text(
                     subtitle,
-                    style = IosTypography.footnote,
-                    color = colors.secondaryContent,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondaryContent,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -766,7 +746,7 @@ private fun UnifiedAppCard(
             Surface(shape = CircleShape, color = accent.copy(alpha = 0.16f)) {
                 Text(
                     activeProfile.label,
-                    style = IosTypography.caption1,
+                    style = MaterialTheme.typography.labelSmall,
                     color = accent,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -777,9 +757,9 @@ private fun UnifiedAppCard(
         AnimatedVisibility(visible = expanded) {
             Column {
                 Spacer(Modifier.height(10.dp))
-                HorizontalDivider(color = colors.separator)
+                HorizontalDivider(color = palette.separator)
                 Spacer(Modifier.height(10.dp))
-                Text("托管策略（点选即刻生效）", style = IosTypography.footnote, color = colors.secondaryContent)
+                Text("托管策略（点选即刻生效）", style = MaterialTheme.typography.labelMedium, color = palette.secondaryContent)
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -797,26 +777,26 @@ private fun UnifiedAppCard(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     activeProfile.summary,
-                    style = IosTypography.footnote,
-                    color = colors.secondaryContent,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondaryContent,
                 )
 
                 if (runtime != null) {
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        GlasmioButton(
+                        LiquidActionButton(
                             onClick = { onCommand(ControlCommand(CommandType.THAW, app.packageName, app.userId)) },
                             enabled = runtime.state == EngineState.FROZEN || runtime.state == EngineState.TEMP_THAWED,
-                            emphasis = GlassEmphasis.Prominent,
-                            size = GlasmioButtonSize.Medium,
+                            prominent = true,
+                            compact = true,
                             modifier = Modifier.weight(1f),
-                        ) { Text("临时解冻") }
-                        GlasmioButton(
+                        ) { Text("临时解冻", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                        LiquidActionButton(
                             onClick = { onCommand(ControlCommand(CommandType.FREEZE_NOW, app.packageName, app.userId)) },
                             enabled = runtime.state != EngineState.FROZEN,
-                            size = GlasmioButtonSize.Medium,
+                            compact = true,
                             modifier = Modifier.weight(1f),
-                        ) { Text("立即冻结") }
+                        ) { Text("立即冻结", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
                     }
                 }
             }

@@ -29,7 +29,24 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,11 +62,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.kyant.capsule.ContinuousRoundedRectangle
 import dev.freezerx.app.channel.ClientChannel
 import dev.freezerx.app.license.LicenseManager
@@ -64,18 +83,6 @@ import dev.freezerx.common.ipc.CommandType
 import dev.freezerx.common.ipc.ControlCommand
 import dev.freezerx.common.log.LogLevel
 import dev.freezerx.common.log.LogRecord
-import io.github.neoruaa.glasmio.core.GlasmioTheme
-import io.github.neoruaa.glasmio.core.IosCardGroupSpacing
-import io.github.neoruaa.glasmio.core.IosPageHorizontalPadding
-import io.github.neoruaa.glasmio.core.IosTypography
-import io.github.neoruaa.glasmio.glass.GlassEmphasis
-import io.github.neoruaa.glasmio.glass.NavigationGlassMaterial
-import io.github.neoruaa.glasmio.icons.SfIcon
-import io.github.neoruaa.glasmio.scaffold.GlasmioVerticalScrollBar
-import io.github.neoruaa.glasmio.scaffold.rememberGlasmioFlingBehavior
-import io.github.neoruaa.glasmio.ui.GlasmioButton
-import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
-import io.github.neoruaa.glasmio.ui.GlasmioSlider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -99,10 +106,7 @@ private enum class SettingsSheetTarget {
 }
 
 /**
- * Completely reorganized Preferences Screen:
- *  - Zero mixed accordion/sheet patterns — every section consistently opens its own dedicated GlasmioBottomSheet!
- *  - Appearance & Wallpaper preset gallery right at top with live glass refraction preview
- *  - Clean 4-group architecture: 外观与壁纸 / 守护与监控 / 高级与维护（拆分微调、备份、日志）/ 授权与关于
+ * Reorganized Preferences Screen (100% consistent dedicated modal sheets, zero mixed accordions).
  */
 @Composable
 fun SettingsScreen(
@@ -124,7 +128,7 @@ fun SettingsScreen(
     onThawAll: () -> Unit,
     channel: ClientChannel,
 ) {
-    val colors = GlasmioTheme.colors
+    val palette = LocalFreezerPalette.current
     val dark = LocalFreezerDark.current
     val context = LocalContext.current
     val global = config.global
@@ -163,7 +167,7 @@ fun SettingsScreen(
         message = if (text == null) "无法读取文件" else channel.importConfig(text).fold({ "配置已导入并生效" }, { "导入失败：${it.message}" })
     }
 
-    // ---- Dedicated Sheets (100% consistent navigation across every preference item) ----
+    // ---- Dedicated Sheets ----
     PermissionsSheet(visible = activeSheet == SettingsSheetTarget.PERMISSIONS, rootController = rootController) { activeSheet = SettingsSheetTarget.NONE }
     TutorialBottomSheet(visible = activeSheet == SettingsSheetTarget.TUTORIAL) { activeSheet = SettingsSheetTarget.NONE }
     ActivationSheet(visible = activeSheet == SettingsSheetTarget.ACTIVATION, licenseState = licenseState, licenseManager = licenseManager) { activeSheet = SettingsSheetTarget.NONE }
@@ -171,42 +175,41 @@ fun SettingsScreen(
     LegalSheet(visible = activeSheet == SettingsSheetTarget.LEGAL) { activeSheet = SettingsSheetTarget.NONE }
 
     // Sheet: Built-in Helper Module
-    FreezerGlasmioSheet(
+    FreezerModalSheet(
         visible = activeSheet == SettingsSheetTarget.HELPER_MODULE,
         title = "开机自启与防掉模块",
         onDismiss = { activeSheet = SettingsSheetTarget.NONE },
     ) {
         item {
-            LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp, material = NavigationGlassMaterial.RegularMedium) {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.weight(1f)) {
-                        Text("内置辅助模块", style = IosTypography.title3, fontWeight = FontWeight.SemiBold, color = colors.content)
+                        Text("内置辅助模块", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
                         Spacer(Modifier.height(4.dp))
                         Text(
                             if (helperInstalled) "已安装 · 开机自动拉起守护进程，划掉后台自动恢复监控与微胶囊"
                             else "APK 已内置，无需外部下载 zip，一键刷入 KernelSU / Magisk / APatch",
-                            style = IosTypography.footnote,
-                            color = colors.secondaryContent,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryContent,
                         )
                     }
                     Surface(
                         shape = CircleShape,
-                        color = (if (helperInstalled) Color(0xFF10B981) else colors.accent).copy(alpha = 0.16f),
+                        color = (if (helperInstalled) palette.success else palette.accent).copy(alpha = 0.16f),
                     ) {
                         Text(
                             if (helperInstalled) "已安装" else "未安装",
-                            style = IosTypography.caption1,
+                            style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (helperInstalled) Color(0xFF10B981) else colors.accent,
+                            color = if (helperInstalled) palette.success else palette.accent,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
                 }
-                Spacer(Modifier.height(16.dp))
-                GlasmioButton(
+                Spacer(Modifier.height(14.dp))
+                LiquidActionButton(
                     enabled = !helperInstalling,
-                    emphasis = GlassEmphasis.Prominent,
-                    size = GlasmioButtonSize.Large,
+                    prominent = true,
                     onClick = {
                         helperInstalling = true
                         helperScope.launch {
@@ -228,24 +231,25 @@ fun SettingsScreen(
                             helperInstalled -> "重新安装 / 更新内置模块"
                             else -> "一键直接安装内置辅助模块"
                         },
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
                 message?.let {
                     Spacer(Modifier.height(10.dp))
-                    Text(it, style = IosTypography.footnote, color = colors.accent)
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = palette.accent)
                 }
             }
         }
     }
 
     // Sheet: Monitoring & Micro-Capsule Overlay
-    FreezerGlasmioSheet(
+    FreezerModalSheet(
         visible = activeSheet == SettingsSheetTarget.MONITORING,
         title = "监控、通知栏与微胶囊",
         onDismiss = { activeSheet = SettingsSheetTarget.NONE },
     ) {
         item {
-            LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp, material = NavigationGlassMaterial.RegularMedium) {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
                 GlassSwitchLine(
                     title = "通知栏实时功耗与冻结监控",
                     subtitle = "下拉随时查看实时功率、亮/息屏均耗与快捷开关",
@@ -264,7 +268,7 @@ fun SettingsScreen(
                         }
                     },
                 )
-                HorizontalDivider(color = colors.separator, modifier = Modifier.padding(vertical = 12.dp))
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
                 GlassSwitchLine(
                     title = "顶部极简磨砂微胶囊",
                     subtitle = if (licenseState.hasProAccess) "固定置顶显示功耗、温度与已冻数，穿透触控不挡下拉" else "Pro 功能（点击前往激活）",
@@ -295,14 +299,14 @@ fun SettingsScreen(
                         }
                     },
                 )
-                HorizontalDivider(color = colors.separator, modifier = Modifier.padding(vertical = 12.dp))
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
                 GlassSwitchLine(
                     title = "息屏异常耗电提醒",
                     subtitle = "息屏连续 3 分钟高于 0.85W 时提示未冻结后台",
                     checked = power.standbyAlertEnabled,
                     onCheckedChange = { monitor.setStandbyAlertEnabled(it) },
                 )
-                HorizontalDivider(color = colors.separator, modifier = Modifier.padding(vertical = 12.dp))
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
                 GlassSwitchLine(
                     title = "双电芯串联电池校准 (×2)",
                     subtitle = "快充双电芯机型若亮屏功率偏小一半请开启",
@@ -314,47 +318,46 @@ fun SettingsScreen(
     }
 
     // Sheet: Scene & Safety
-    FreezerGlasmioSheet(
+    FreezerModalSheet(
         visible = activeSheet == SettingsSheetTarget.SCENE_SAFETY,
         title = "场景联动与安全保护",
         onDismiss = { activeSheet = SettingsSheetTarget.NONE },
     ) {
         item {
-            LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp, material = NavigationGlassMaterial.RegularMedium) {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
                 GlassSwitchLine(
                     title = "充电时自动放宽冻结",
                     subtitle = "插电期间暂停冻结，避免备份、同步或更新中断",
                     checked = chargingRelax,
                     onCheckedChange = onToggleChargingRelax,
                 )
-                HorizontalDivider(color = colors.separator, modifier = Modifier.padding(vertical = 12.dp))
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
                 GlassSwitchLine(
                     title = "安全演练模式（试运行）",
                     subtitle = "仅扫描展示目标应用，不执行实际冻结",
                     checked = dryRun,
                     onCheckedChange = onToggleDryRun,
                 )
-                Spacer(Modifier.height(16.dp))
-                GlasmioButton(
+                Spacer(Modifier.height(14.dp))
+                LiquidActionButton(
                     onClick = onThawAll,
-                    emphasis = GlassEmphasis.Prominent,
-                    size = GlasmioButtonSize.Large,
+                    prominent = true,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("紧急一键全部解冻")
+                    Text("紧急一键全部解冻", fontWeight = FontWeight.SemiBold)
                 }
             }
         }
     }
 
-    // Sheet: Advanced Timing Tuning (split cleanly from backup & logs!)
-    FreezerGlasmioSheet(
+    // Sheet: Advanced Timing Tuning
+    FreezerModalSheet(
         visible = activeSheet == SettingsSheetTarget.ADVANCED_TUNING,
         title = "高级微调",
         onDismiss = { activeSheet = SettingsSheetTarget.NONE },
     ) {
         item {
-            LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp, material = NavigationGlassMaterial.RegularMedium) {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
                 DelaySlider("切后台冻结延迟", global.backgroundDelayMs) { v ->
                     channel.updateConfig { it.copy(global = it.global.copy(backgroundDelayMs = v)) }
                 }
@@ -370,48 +373,46 @@ fun SettingsScreen(
         }
     }
 
-    // Sheet: Backup & Restore (split cleanly!)
-    FreezerGlasmioSheet(
+    // Sheet: Backup & Restore
+    FreezerModalSheet(
         visible = activeSheet == SettingsSheetTarget.BACKUP_RESTORE,
         title = "配置备份与恢复",
         onDismiss = { activeSheet = SettingsSheetTarget.NONE },
     ) {
         item {
-            LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp, material = NavigationGlassMaterial.RegularMedium) {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
                 Text(
                     "导出全部应用托管规则与全局延迟参数为 JSON 文件，换机或刷机后可一键恢复。",
-                    style = IosTypography.subheadline,
-                    color = colors.secondaryContent,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.secondaryContent,
                 )
-                Spacer(Modifier.height(16.dp))
-                GlasmioButton(
+                Spacer(Modifier.height(14.dp))
+                LiquidActionButton(
                     onClick = {
                         if (licenseState.hasProAccess) export.launch("freezerx-config.json")
                         else activeSheet = SettingsSheetTarget.ACTIVATION
                     },
-                    emphasis = GlassEmphasis.Prominent,
-                    size = GlasmioButtonSize.Large,
+                    prominent = true,
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("导出配置到 JSON") }
+                ) { Text("导出配置到 JSON", fontWeight = FontWeight.SemiBold) }
                 Spacer(Modifier.height(10.dp))
-                GlasmioButton(
+                LiquidActionButton(
                     onClick = {
                         if (licenseState.hasProAccess) import.launch(arrayOf("application/json", "text/plain", "*/*"))
                         else activeSheet = SettingsSheetTarget.ACTIVATION
                     },
-                    size = GlasmioButtonSize.Large,
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("从 JSON 导入配置") }
+                ) { Text("从 JSON 导入配置", fontWeight = FontWeight.SemiBold) }
                 message?.let {
                     Spacer(Modifier.height(10.dp))
-                    Text(it, style = IosTypography.footnote, color = colors.accent)
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = palette.accent)
                 }
             }
         }
     }
 
-    // Sheet: Real-time Runtime Logs (split cleanly!)
-    FreezerGlasmioSheet(
+    // Sheet: Real-time Runtime Logs
+    FreezerModalSheet(
         visible = activeSheet == SettingsSheetTarget.RUNTIME_LOGS,
         title = "实时运行日志",
         onDismiss = { activeSheet = SettingsSheetTarget.NONE },
@@ -426,28 +427,28 @@ fun SettingsScreen(
                 IosPillChip("信息", selected = minLevel == LogLevel.INFO, onClick = { minLevel = LogLevel.INFO })
                 IosPillChip("警告", selected = minLevel == LogLevel.WARN, onClick = { minLevel = LogLevel.WARN })
                 Spacer(Modifier.weight(1f))
-                GlasmioButton(
+                LiquidActionButton(
                     onClick = { channel.send(ControlCommand(CommandType.SYNC)) },
-                    size = GlasmioButtonSize.Small,
-                ) { Text("刷新") }
+                    compact = true,
+                ) { Text("刷新", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
             }
         }
         item {
             val visibleLogs = logs.filter { it.level.ordinal >= minLevel.ordinal }.takeLast(100).reversed()
-            Surface(shape = ContinuousRoundedRectangle(20.dp), color = Color(0xFF0B1018), modifier = Modifier.fillMaxWidth()) {
+            Surface(shape = ContinuousRoundedRectangle(18.dp), color = Color(0xFF0B1018), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     if (visibleLogs.isEmpty()) {
-                        Text("暂无日志。", style = IosTypography.footnote, color = Color(0xFF94A3B8))
+                        Text("暂无日志。", style = MaterialTheme.typography.bodySmall, color = Color(0xFF94A3B8))
                     } else {
                         for (record in visibleLogs) {
                             Column {
                                 Text(
                                     "${TIME_FORMAT.format(Date(record.time))} [${record.level}] ${record.tag}",
-                                    style = IosTypography.caption1,
+                                    style = MaterialTheme.typography.labelSmall,
                                     fontFamily = FontFamily.Monospace,
                                     color = terminalColor(record.level),
                                 )
-                                Text(record.message, style = IosTypography.footnote, fontFamily = FontFamily.Monospace, color = Color(0xFFE2E8F0))
+                                Text(record.message, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = Color(0xFFE2E8F0))
                             }
                         }
                     }
@@ -460,174 +461,160 @@ fun SettingsScreen(
     val listState = rememberLazyListState()
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 62.dp
 
-    Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
-            flingBehavior = rememberGlasmioFlingBehavior(),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = IosPageHorizontalPadding,
-                end = IosPageHorizontalPadding,
-                top = topInset,
-                bottom = bottomPadding,
-            ),
-            verticalArrangement = Arrangement.spacedBy(IosCardGroupSpacing),
-        ) {
-            item(key = "settings-title") {
-                PageLargeTitle("偏好设置")
-            }
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topInset, bottom = bottomPadding),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item(key = "settings-title") {
+            PageLargeTitle("偏好设置")
+        }
 
-            // Group 1: Appearance & Liquid Glass Wallpapers
-            item(key = "settings-appearance") {
-                LiquidGlassCard(radius = 28.dp, contentPadding = 18.dp, material = NavigationGlassMaterial.RegularMedium) {
-                    Text("外观与液态玻璃背景", style = IosTypography.title3, fontWeight = FontWeight.SemiBold, color = colors.content)
-                    Spacer(Modifier.height(12.dp))
-                    LiquidSegmentedControl(
-                        items = AppearanceMode.entries,
-                        selected = appearanceMode,
-                        labelOf = { it.label },
-                        onSelect = { appearanceStore.setMode(it) },
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Text("背景壁纸（实时折射）", style = IosTypography.footnote, color = colors.secondaryContent)
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        for (preset in WallpaperPreset.entries) {
-                            val selected = preset == wallpaperPreset
-                            val shape = ContinuousRoundedRectangle(16.dp)
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.clickable { appearanceStore.setWallpaper(preset) },
+        // Group 1: Appearance & Liquid Glass Wallpapers
+        item(key = "settings-appearance") {
+            LiquidGlassCard(radius = 28.dp, contentPadding = 18.dp) {
+                Text("外观与液态玻璃背景", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
+                Spacer(Modifier.height(12.dp))
+                LiquidSegmentedControl(
+                    items = AppearanceMode.entries,
+                    selected = appearanceMode,
+                    labelOf = { it.label },
+                    onSelect = { appearanceStore.setMode(it) },
+                )
+                Spacer(Modifier.height(14.dp))
+                Text("背景壁纸（实时折射）", style = MaterialTheme.typography.labelMedium, color = palette.secondaryContent)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    for (preset in WallpaperPreset.entries) {
+                        val selected = preset == wallpaperPreset
+                        val shape = ContinuousRoundedRectangle(16.dp)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.clickable { appearanceStore.setWallpaper(preset) },
+                        ) {
+                            Surface(
+                                shape = shape,
+                                border = BorderStroke(
+                                    width = if (selected) 2.5.dp else 1.dp,
+                                    color = if (selected) palette.accent else Color.White.copy(alpha = if (dark) 0.22f else 0.7f),
+                                ),
+                                modifier = Modifier.size(width = 66.dp, height = 84.dp),
                             ) {
-                                Surface(
-                                    shape = shape,
-                                    border = BorderStroke(
-                                        width = if (selected) 2.5.dp else 1.dp,
-                                        color = if (selected) colors.accent else Color.White.copy(alpha = if (dark) 0.22f else 0.7f),
-                                    ),
-                                    modifier = Modifier.size(width = 66.dp, height = 84.dp),
-                                ) {
-                                    FreezerWallpaperCanvas(preset = preset, dark = dark)
-                                }
-                                Spacer(Modifier.height(5.dp))
-                                Text(
-                                    preset.label,
-                                    style = IosTypography.caption1,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (selected) colors.accent else colors.secondaryContent,
-                                )
+                                FreezerWallpaperCanvas(preset = preset, dark = dark)
                             }
+                            Spacer(Modifier.height(5.dp))
+                            Text(
+                                preset.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) palette.accent else palette.secondaryContent,
+                            )
                         }
                     }
                 }
             }
+        }
 
-            // Group 2: Daemon & Monitoring (all open dedicated sheets)
-            item(key = "settings-guard") {
-                SettingsGlassSection(title = "守护与监控") {
-                    SettingsNavLine(
-                        icon = "bolt.shield",
-                        title = "开机自启与防掉模块",
-                        subtitle = if (helperInstalled) "已安装 · 自动守护" else "APK 已内置 · 一键刷入",
-                        badge = if (helperInstalled) "已就绪" else "推荐",
-                        badgeColor = if (helperInstalled) Color(0xFF10B981) else colors.accent,
-                        showDivider = true,
-                        onClick = { activeSheet = SettingsSheetTarget.HELPER_MODULE },
-                    )
-                    SettingsNavLine(
-                        icon = "bell.badge",
-                        title = "通知栏与微胶囊监控",
-                        subtitle = "常驻功耗通知、镜头微胶囊、息屏告警、双电芯校准",
-                        showDivider = true,
-                        onClick = { activeSheet = SettingsSheetTarget.MONITORING },
-                    )
-                    SettingsNavLine(
-                        icon = "shield.lefthalf.filled",
-                        title = "场景联动与安全保护",
-                        subtitle = "充电放宽、安全演练与紧急全解冻",
-                        showDivider = true,
-                        onClick = { activeSheet = SettingsSheetTarget.SCENE_SAFETY },
-                    )
-                    SettingsNavLine(
-                        icon = "checkmark.shield",
-                        title = "权限管理中心",
-                        subtitle = "Root、应用列表、通知与悬浮窗状态",
-                        showDivider = false,
-                        onClick = { activeSheet = SettingsSheetTarget.PERMISSIONS },
-                    )
-                }
-            }
-
-            // Group 3: Advanced & Maintenance (split cleanly into 3 independent pages!)
-            item(key = "settings-advanced") {
-                SettingsGlassSection(title = "高级与维护") {
-                    SettingsNavLine(
-                        icon = "slider.horizontal.3",
-                        title = "高级微调",
-                        subtitle = "切后台 ${global.backgroundDelayMs / 1000}s · 熄屏 ${global.screenOffDelayMs / 1000}s · 回冻 ${global.tempThawMs / 1000}s",
-                        showDivider = true,
-                        onClick = { activeSheet = SettingsSheetTarget.ADVANCED_TUNING },
-                    )
-                    SettingsNavLine(
-                        icon = "externaldrive",
-                        title = "配置备份与恢复",
-                        subtitle = "导出或导入 JSON 托管规则配置",
-                        showDivider = true,
-                        onClick = { activeSheet = SettingsSheetTarget.BACKUP_RESTORE },
-                    )
-                    SettingsNavLine(
-                        icon = "terminal",
-                        title = "实时运行日志",
-                        subtitle = "查看守护进程、eBPF 唤醒与冻结流水",
-                        showDivider = false,
-                        onClick = { activeSheet = SettingsSheetTarget.RUNTIME_LOGS },
-                    )
-                }
-            }
-
-            // Group 4: Pro, Guide & About (with Open-Source Credits inside About)
-            item(key = "settings-about") {
-                SettingsGlassSection(title = "授权与关于") {
-                    SettingsNavLine(
-                        icon = "key",
-                        title = "激活与 Pro 授权",
-                        subtitle = licenseState.displayStatus,
-                        showDivider = true,
-                        onClick = { activeSheet = SettingsSheetTarget.ACTIVATION },
-                    )
-                    SettingsNavLine(
-                        icon = "book",
-                        title = "新手使用教程",
-                        subtitle = "省电方案、托管策略与微信/QQ 专项说明",
-                        showDivider = true,
-                        onClick = { activeSheet = SettingsSheetTarget.TUTORIAL },
-                    )
-                    SettingsNavLine(
-                        icon = "info.circle",
-                        title = "关于 FreezerX 与致谢",
-                        subtitle = "v$APP_VERSION · 检查更新 · 开源项目致谢",
-                        showDivider = true,
-                        onClick = { activeSheet = SettingsSheetTarget.ABOUT },
-                    )
-                    SettingsNavLine(
-                        icon = "doc.text",
-                        title = "版权与免责声明",
-                        subtitle = "原创著作权保护与 Root 使用安全说明",
-                        showDivider = false,
-                        onClick = { activeSheet = SettingsSheetTarget.LEGAL },
-                    )
-                }
+        // Group 2: Daemon & Monitoring
+        item(key = "settings-guard") {
+            SettingsGlassSection(title = "守护与监控") {
+                SettingsNavLine(
+                    icon = Icons.Rounded.Shield,
+                    title = "开机自启与防掉模块",
+                    subtitle = if (helperInstalled) "已安装 · 自动守护" else "APK 已内置 · 一键刷入",
+                    badge = if (helperInstalled) "已就绪" else "推荐",
+                    badgeColor = if (helperInstalled) palette.success else palette.accent,
+                    showDivider = true,
+                    onClick = { activeSheet = SettingsSheetTarget.HELPER_MODULE },
+                )
+                SettingsNavLine(
+                    icon = Icons.Rounded.NotificationsActive,
+                    title = "通知栏与微胶囊监控",
+                    subtitle = "常驻功耗通知、镜头微胶囊、息屏告警、双电芯校准",
+                    showDivider = true,
+                    onClick = { activeSheet = SettingsSheetTarget.MONITORING },
+                )
+                SettingsNavLine(
+                    icon = Icons.Rounded.Security,
+                    title = "场景联动与安全保护",
+                    subtitle = "充电放宽、安全演练与紧急全解冻",
+                    showDivider = true,
+                    onClick = { activeSheet = SettingsSheetTarget.SCENE_SAFETY },
+                )
+                SettingsNavLine(
+                    icon = Icons.Rounded.VerifiedUser,
+                    title = "权限管理中心",
+                    subtitle = "Root、应用列表、通知与悬浮窗状态",
+                    showDivider = false,
+                    onClick = { activeSheet = SettingsSheetTarget.PERMISSIONS },
+                )
             }
         }
 
-        GlasmioVerticalScrollBar(
-            state = listState,
-            modifier = Modifier.align(Alignment.CenterEnd),
-            trackPadding = PaddingValues(top = topInset, bottom = bottomPadding),
-        )
+        // Group 3: Advanced & Maintenance
+        item(key = "settings-advanced") {
+            SettingsGlassSection(title = "高级与维护") {
+                SettingsNavLine(
+                    icon = Icons.Rounded.Tune,
+                    title = "高级微调",
+                    subtitle = "切后台 ${global.backgroundDelayMs / 1000}s · 熄屏 ${global.screenOffDelayMs / 1000}s · 回冻 ${global.tempThawMs / 1000}s",
+                    showDivider = true,
+                    onClick = { activeSheet = SettingsSheetTarget.ADVANCED_TUNING },
+                )
+                SettingsNavLine(
+                    icon = Icons.Rounded.Backup,
+                    title = "配置备份与恢复",
+                    subtitle = "导出或导入 JSON 托管规则配置",
+                    showDivider = true,
+                    onClick = { activeSheet = SettingsSheetTarget.BACKUP_RESTORE },
+                )
+                SettingsNavLine(
+                    icon = Icons.Rounded.Terminal,
+                    title = "实时运行日志",
+                    subtitle = "查看守护进程、eBPF 唤醒与冻结流水",
+                    showDivider = false,
+                    onClick = { activeSheet = SettingsSheetTarget.RUNTIME_LOGS },
+                )
+            }
+        }
+
+        // Group 4: Pro, Guide & About
+        item(key = "settings-about") {
+            SettingsGlassSection(title = "授权与关于") {
+                SettingsNavLine(
+                    icon = Icons.Rounded.Key,
+                    title = "激活与 Pro 授权",
+                    subtitle = licenseState.displayStatus,
+                    showDivider = true,
+                    onClick = { activeSheet = SettingsSheetTarget.ACTIVATION },
+                )
+                SettingsNavLine(
+                    icon = Icons.Rounded.AutoStories,
+                    title = "新手使用教程",
+                    subtitle = "省电方案、托管策略与微信/QQ 专项说明",
+                    showDivider = true,
+                    onClick = { activeSheet = SettingsSheetTarget.TUTORIAL },
+                )
+                SettingsNavLine(
+                    icon = Icons.Rounded.Info,
+                    title = "关于 FreezerX 与致谢",
+                    subtitle = "v$APP_VERSION · 检查更新 · 开源项目致谢",
+                    showDivider = true,
+                    onClick = { activeSheet = SettingsSheetTarget.ABOUT },
+                )
+                SettingsNavLine(
+                    icon = Icons.Rounded.Description,
+                    title = "版权与免责声明",
+                    subtitle = "原创著作权保护与 Root 使用安全说明",
+                    showDivider = false,
+                    onClick = { activeSheet = SettingsSheetTarget.LEGAL },
+                )
+            }
+        }
     }
 }
 
@@ -636,20 +623,16 @@ private fun SettingsGlassSection(
     title: String,
     content: @Composable () -> Unit,
 ) {
-    val colors = GlasmioTheme.colors
+    val palette = LocalFreezerPalette.current
     Column {
         Text(
             text = title,
-            style = IosTypography.footnote,
+            style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
-            color = colors.secondaryContent,
+            color = palette.secondaryContent,
             modifier = Modifier.padding(start = 12.dp, bottom = 6.dp),
         )
-        LiquidGlassCard(
-            radius = 28.dp,
-            contentPadding = 6.dp,
-            material = NavigationGlassMaterial.RegularMedium,
-        ) {
+        LiquidGlassCard(radius = 28.dp, contentPadding = 6.dp) {
             content()
         }
     }
@@ -657,15 +640,15 @@ private fun SettingsGlassSection(
 
 @Composable
 private fun SettingsNavLine(
-    icon: String,
+    icon: ImageVector,
     title: String,
     subtitle: String,
     badge: String? = null,
-    badgeColor: Color = GlasmioTheme.colors.accent,
+    badgeColor: Color = LocalFreezerPalette.current.accent,
     showDivider: Boolean,
     onClick: () -> Unit,
 ) {
-    val colors = GlasmioTheme.colors
+    val palette = LocalFreezerPalette.current
     Column {
         Row(
             modifier = Modifier
@@ -678,41 +661,40 @@ private fun SettingsNavLine(
             Box(
                 modifier = Modifier
                     .size(34.dp)
-                    .clip(ContinuousRoundedRectangle(10.dp))
-                    .let { m -> m },
+                    .clip(ContinuousRoundedRectangle(10.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 Surface(
                     shape = ContinuousRoundedRectangle(10.dp),
-                    color = colors.accent.copy(alpha = 0.14f),
+                    color = palette.accent.copy(alpha = 0.14f),
                     modifier = Modifier.fillMaxSize(),
                 ) {}
-                SfIcon(icon, null, size = 18.dp, tint = colors.accent)
+                Icon(icon, null, tint = palette.accent, modifier = Modifier.size(19.dp))
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, style = IosTypography.headline, fontWeight = FontWeight.Medium, color = colors.content)
+                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = palette.content)
                 Spacer(Modifier.height(1.dp))
-                Text(subtitle, style = IosTypography.footnote, color = colors.secondaryContent)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.secondaryContent)
             }
             if (badge != null) {
                 Spacer(Modifier.width(8.dp))
                 Surface(shape = CircleShape, color = badgeColor.copy(alpha = 0.16f)) {
                     Text(
                         badge,
-                        style = IosTypography.caption1,
+                        style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = badgeColor,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 }
             }
-            Spacer(Modifier.width(8.dp))
-            SfIcon("chevron.right", null, size = 13.dp, tint = colors.secondaryContent)
+            Spacer(Modifier.width(6.dp))
+            Icon(Icons.Rounded.ChevronRight, null, tint = palette.secondaryContent, modifier = Modifier.size(18.dp))
         }
         if (showDivider) {
             HorizontalDivider(
-                color = colors.separator,
+                color = palette.separator,
                 modifier = Modifier.padding(start = 58.dp, end = 12.dp),
             )
         }
@@ -728,29 +710,31 @@ private fun terminalColor(level: LogLevel): Color = when (level) {
 
 @Composable
 private fun DelaySlider(title: String, value: Long, onChange: (Long) -> Unit) {
-    val colors = GlasmioTheme.colors
+    val palette = LocalFreezerPalette.current
     val seconds = (value / 1000).coerceIn(1, 60).toFloat()
     var draft by remember(value) { mutableFloatStateOf(seconds) }
     Column(Modifier.padding(vertical = 4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = IosTypography.headline, color = colors.content, modifier = Modifier.weight(1f))
-            Surface(shape = CircleShape, color = colors.accent.copy(alpha = 0.16f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = palette.content, modifier = Modifier.weight(1f))
+            Surface(shape = CircleShape, color = palette.accent.copy(alpha = 0.16f)) {
                 Text(
                     "${draft.toInt()} 秒",
-                    style = IosTypography.caption1,
-                    color = colors.accent,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.accent,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                 )
             }
         }
-        Spacer(Modifier.height(6.dp))
-        GlasmioSlider(
+        Slider(
             value = draft,
             onValueChange = { draft = it },
             onValueChangeFinished = { onChange(draft.toInt() * 1000L) },
             valueRange = 1f..60f,
-            modifier = Modifier.fillMaxWidth(),
+            colors = SliderDefaults.colors(
+                thumbColor = palette.accent,
+                activeTrackColor = palette.accent,
+            ),
         )
     }
 }

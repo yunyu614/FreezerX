@@ -27,34 +27,45 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,24 +74,27 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.capsule.ContinuousRoundedRectangle
 import dev.freezerx.app.channel.ClientChannel
 import dev.freezerx.app.channel.LinkState
@@ -91,30 +105,6 @@ import dev.freezerx.app.update.UpdateChecker
 import dev.freezerx.app.update.UpdateInfo
 import dev.freezerx.common.ipc.CommandType
 import dev.freezerx.common.ipc.ControlCommand
-import io.github.neoruaa.glasmio.core.GlasmioTheme
-import io.github.neoruaa.glasmio.core.IosTypography
-import io.github.neoruaa.glasmio.glass.GlassSurface
-import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
-import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
-import io.github.neoruaa.glasmio.glass.NavigationGlassMaterial
-import io.github.neoruaa.glasmio.glass.glassBackdropSource
-import io.github.neoruaa.glasmio.glass.rememberDetachedSharedGlassBackdrop
-import io.github.neoruaa.glasmio.glass.rememberSharedGlassBackdrop
-import io.github.neoruaa.glasmio.glass.render.Backdrop
-import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
-import io.github.neoruaa.glasmio.glass.render.configureGlassDynamicRange
-import io.github.neoruaa.glasmio.glass.trackBackdropPosition
-import io.github.neoruaa.glasmio.icons.SfIcon
-import io.github.neoruaa.glasmio.icons.SfSymbol
-import io.github.neoruaa.glasmio.scaffold.GlasmioAdaptiveNavigationDefaults
-import io.github.neoruaa.glasmio.scaffold.glasmioNavigationBarStyle
-import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonRole
-import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonSpec
-import io.github.neoruaa.glasmio.ui.GlasmioAlertDialog
-import io.github.neoruaa.glasmio.ui.GlasmioIconButton
-import io.github.neoruaa.glasmio.ui.GlasmioNavigationBar
-import io.github.neoruaa.glasmio.ui.GlasmioNavigationBarStyle
-import io.github.neoruaa.glasmio.ui.GlasmioTabItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -164,6 +154,7 @@ object AppVisualCache {
 @Composable
 fun AppIconBadge(packageName: String, label: String, size: Dp = 40.dp) {
     val context = LocalContext.current
+    val palette = LocalFreezerPalette.current
     var bitmap by remember(packageName) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(packageName) {
         bitmap = withContext(Dispatchers.IO) { AppVisualCache.iconOf(context.packageManager, packageName) }
@@ -177,14 +168,14 @@ fun AppIconBadge(packageName: String, label: String, size: Dp = 40.dp) {
             modifier = Modifier
                 .size(size)
                 .clip(shape)
-                .background(GlasmioTheme.colors.accent.copy(alpha = 0.16f)),
+                .background(palette.accent.copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = label.firstOrNull()?.uppercase() ?: "?",
-                style = IosTypography.footnote,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = GlasmioTheme.colors.accent,
+                color = palette.accent,
             )
         }
     }
@@ -237,7 +228,6 @@ internal fun userIdOf(handle: UserHandle): Int =
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        configureGlassDynamicRange(window, false)
         val systemBarStyle = SystemBarStyle.auto(
             android.graphics.Color.TRANSPARENT,
             android.graphics.Color.TRANSPARENT,
@@ -262,11 +252,18 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Page(val title: String, val header: String, val symbol: SfSymbol, val selectedSymbol: SfSymbol) {
-    Overview("中枢", "FreezerX", SfSymbol.House, SfSymbol.HouseFilled),
-    Power("能效", "能效中心", SfSymbol.Waveform, SfSymbol.Sparkles),
-    Apps("托管", "应用托管", SfSymbol.SquareStack, SfSymbol.SquareStackFilled),
-    Settings("偏好", "偏好设置", SfSymbol.Gearshape, SfSymbol.Settings),
+private enum class Page(val title: String) {
+    Overview("中枢"),
+    Power("能效"),
+    Apps("托管"),
+    Settings("偏好"),
+}
+
+private fun pageIcon(page: Page, selected: Boolean): ImageVector = when (page) {
+    Page.Overview -> if (selected) Icons.Rounded.GridView else Icons.Outlined.GridView
+    Page.Power -> if (selected) Icons.Rounded.Bolt else Icons.Outlined.Bolt
+    Page.Apps -> if (selected) Icons.Rounded.Layers else Icons.Outlined.Layers
+    Page.Settings -> if (selected) Icons.Rounded.Settings else Icons.Outlined.Settings
 }
 
 @Composable
@@ -298,7 +295,7 @@ fun AppRoot(
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     var lastBackPressTs by remember { mutableLongStateOf(0L) }
 
-    // Preload installed apps asynchronously on Dispatchers.IO so switching to the Apps tab NEVER stutters!
+    // Preload installed apps asynchronously on Dispatchers.IO so tab switching is 0-lag
     val profiles = remember { apps.profiles() }
     var cachedAppsByProfile by remember { mutableStateOf<Map<Int, List<InstalledApp>>>(emptyMap()) }
     LaunchedEffect(profiles) {
@@ -318,6 +315,7 @@ fun AppRoot(
     }
 
     val dark = LocalFreezerDark.current
+    val palette = LocalFreezerPalette.current
     val view = LocalView.current
     SideEffect {
         val window = (view.context as? Activity)?.window ?: return@SideEffect
@@ -378,275 +376,233 @@ fun AppRoot(
         }
     }
 
-    val navigationBackdrop = rememberLayerBackdrop()
-    val compactProgress = remember { mutableFloatStateOf(0f) }
+    // Single lightweight Kyant0 LayerBackdrop recording the opaque wallpaper + scrolled pages
+    val pageBackdrop = rememberLayerBackdrop()
+    val bottomContentPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 98.dp
 
-    val bottomBarStyle = glasmioNavigationBarStyle()
-    val bottomSafeInsets = WindowInsets.navigationBars.union(WindowInsets.displayCutout.only(WindowInsetsSides.Bottom))
-    val bottomBarInsets = if (bottomBarStyle == GlasmioNavigationBarStyle.Horizontal) {
-        bottomSafeInsets.only(WindowInsetsSides.Bottom)
-    } else {
-        bottomSafeInsets
-    }
-    val bottomBarMargin = 10.dp
-    val bottomContentPadding = bottomBarInsets.asPaddingValues().calculateBottomPadding() +
-        bottomBarStyle.surfaceHeight + bottomBarMargin + 22.dp
-    val horizontalMargin = if (bottomBarStyle == GlasmioNavigationBarStyle.Horizontal) {
-        GlasmioAdaptiveNavigationDefaults.HorizontalLayoutSideMargin
-    } else {
-        GlasmioAdaptiveNavigationDefaults.PortraitLayoutSideMargin
-    }
-
-    val tabItems = remember(page) {
-        Page.entries.map { p ->
-            GlasmioTabItem(
-                key = p,
-                label = p.title,
-                symbol = if (p == page) p.selectedSymbol else p.symbol,
-            )
-        }
-    }
-
-    GlasmioBackdropHost(
-        modifier = Modifier.fillMaxSize(),
-        sampledContentClipped = true,
-        sampledContent = { source ->
-            // Static organic silk/glass wallpaper recorded into `source` so every GlassSurface
-            // card across the entire app refracts the wallpaper at locked 120fps!
-            FreezerWallpaperCanvas(
-                preset = wallpaperPreset,
-                dark = dark,
+    CompositionLocalProvider(LocalPageBackdrop provides pageBackdrop) {
+        Box(Modifier.fillMaxSize()) {
+            // Recorded layer: opaque wallpaper + retained 4 tabs -> NEVER transparent black!
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .drawWithContent {
-                        if (drawContext.graphicsLayer === source.graphicsLayer) drawContent()
-                    }
-                    .graphicsLayer(),
-            )
-        },
-        overlayContent = { wallpaperSource ->
-            val bottomBackdrop = rememberSharedGlassBackdrop(navigationBackdrop, navigationBackdrop)
-            val modalBackdrop = rememberDetachedSharedGlassBackdrop(bottomBackdrop) { true }
+                    .layerBackdrop(pageBackdrop),
+            ) {
+                FreezerWallpaperCanvas(preset = wallpaperPreset, dark = dark)
 
-            CompositionLocalProvider(LocalBlurBackdrop provides modalBackdrop) {
-                Box(Modifier.fillMaxSize()) {
-                    // CRITICAL: glassBackdropSource MUST come BEFORE drawLayer(wallpaperSource)
-                    // so navigationBackdrop records the FULL opaque wallpaper + scrolled cards,
-                    // preventing transparent-black (#00000000) dark patches on the top pill and bottom dock!
+                if (Page.Overview in visitedPages) {
+                    val active = page == Page.Overview
                     Box(
-                        modifier = Modifier
+                        Modifier
                             .fillMaxSize()
-                            .glassBackdropSource(navigationBackdrop)
-                            .trackBackdropPosition(navigationBackdrop)
-                            .drawWithContent {
-                                drawLayer(wallpaperSource.graphicsLayer)
-                                drawContent()
-                            },
+                            .zIndex(if (active) 1f else 0f)
+                            .graphicsLayer { alpha = if (active) 1f else 0f },
                     ) {
-                        // Retained tabs: once visited, keep alive with alpha/zIndex so tab switching is instant & 0-lag
-                        if (Page.Overview in visitedPages) {
-                            val active = page == Page.Overview
-                            Box(
-                                Modifier
-                                    .fillMaxSize()
-                                    .zIndex(if (active) 1f else 0f)
-                                    .graphicsLayer { alpha = if (active) 1f else 0f },
-                            ) {
-                                OverviewScreen(
-                                    snapshot = snapshot,
-                                    link = link,
-                                    config = config,
-                                    power = power,
-                                    chargingRelax = chargingRelax,
-                                    bottomPadding = bottomContentPadding,
-                                    onToggleMaster = { enabled ->
-                                        channel.updateConfig { it.copy(global = it.global.copy(masterEnabled = enabled)) }
-                                    },
-                                    onSelectPreset = { preset ->
-                                        if (!licenseState.hasProAccess && preset == dev.freezerx.common.config.GlobalPreset.EXTREME) {
-                                            selectPage(Page.Settings)
-                                        } else {
-                                            channel.updateConfig { it.copy(global = preset.applyTo(it.global)) }
-                                        }
-                                    },
-                                    socialPushPackages = socialPushPackages,
-                                    onToggleSocialPush = { pkg, on ->
-                                        if (on && !licenseState.hasProAccess) {
-                                            selectPage(Page.Settings)
-                                        } else {
-                                            rootController.setSocialPushMode(pkg, on)
-                                        }
-                                    },
-                                    onRequestRoot = { rootController.requestRootAndStart() },
-                                    onThawAll = ::triggerThawAll,
-                                    onOpenPower = { selectPage(Page.Power) },
-                                    onOpenApps = { selectPage(Page.Apps) },
-                                )
-                            }
-                        }
-
-                        if (Page.Power in visitedPages) {
-                            val active = page == Page.Power
-                            Box(
-                                Modifier
-                                    .fillMaxSize()
-                                    .zIndex(if (active) 1f else 0f)
-                                    .graphicsLayer { alpha = if (active) 1f else 0f },
-                            ) {
-                                PowerScreen(
-                                    power = power,
-                                    monitor = monitor,
-                                    wakeLeaderboard = wakeLeaderboard,
-                                    bottomPadding = bottomContentPadding,
-                                )
-                            }
-                        }
-
-                        if (Page.Apps in visitedPages) {
-                            val active = page == Page.Apps
-                            Box(
-                                Modifier
-                                    .fillMaxSize()
-                                    .zIndex(if (active) 1f else 0f)
-                                    .graphicsLayer { alpha = if (active) 1f else 0f },
-                            ) {
-                                AppsScreen(
-                                    profiles = profiles,
-                                    cachedAppsByProfile = cachedAppsByProfile,
-                                    snapshot = snapshot,
-                                    config = config,
-                                    bottomPadding = bottomContentPadding,
-                                    update = { transform -> channel.updateConfig(transform) },
-                                    send = { cmd -> channel.send(cmd) },
-                                )
-                            }
-                        }
-
-                        if (Page.Settings in visitedPages) {
-                            val active = page == Page.Settings
-                            Box(
-                                Modifier
-                                    .fillMaxSize()
-                                    .zIndex(if (active) 1f else 0f)
-                                    .graphicsLayer { alpha = if (active) 1f else 0f },
-                            ) {
-                                SettingsScreen(
-                                    config = config,
-                                    logs = logs,
-                                    power = power,
-                                    monitor = monitor,
-                                    appearanceMode = appearanceMode,
-                                    wallpaperPreset = wallpaperPreset,
-                                    appearanceStore = appearanceStore,
-                                    rootController = rootController,
-                                    licenseState = licenseState,
-                                    licenseManager = licenseManager,
-                                    chargingRelax = chargingRelax,
-                                    dryRun = dryRun,
-                                    bottomPadding = bottomContentPadding,
-                                    onToggleChargingRelax = { rootController.setChargingRelax(it) },
-                                    onToggleDryRun = { rootController.setDryRun(it) },
-                                    onThawAll = ::triggerThawAll,
-                                    channel = channel,
-                                )
-                            }
-                        }
-                    }
-
-                    // Soft top status-bar gradient scrim so scrolled card text fades cleanly under the clock & icons
-                    val scrimColor = if (dark) Color(0xFF0E1014) else wallpaperPreset.lightPalette.first()
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .height(104.dp)
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        scrimColor.copy(alpha = if (dark) 0.88f else 0.90f),
-                                        scrimColor.copy(alpha = if (dark) 0.45f else 0.48f),
-                                        Color.Transparent,
-                                    ),
-                                ),
-                            ),
-                    )
-
-                    // Minimalist iOS 27 Floating Top Controls (Status pill + quick Day/Night glass button)
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        LiveStatusPill(
+                        OverviewScreen(
+                            snapshot = snapshot,
                             link = link,
-                            active = config.global.masterEnabled,
-                            ebpf = snapshot?.kernel?.connected == true,
-                            backdrop = bottomBackdrop,
-                            onClick = { if (link != LinkState.CONNECTED) rootController.requestRootAndStart() },
-                        )
-                        GlasmioIconButton(
-                            onClick = {
-                                appearanceStore.setMode(if (dark) AppearanceMode.LIGHT else AppearanceMode.DARK)
+                            config = config,
+                            power = power,
+                            chargingRelax = chargingRelax,
+                            bottomPadding = bottomContentPadding,
+                            onToggleMaster = { enabled ->
+                                channel.updateConfig { it.copy(global = it.global.copy(masterEnabled = enabled)) }
                             },
-                        ) {
-                            SfIcon(if (dark) "sun.max" else "moon", if (dark) "浅色模式" else "深色模式")
-                        }
-                    }
-
-                    // Native iOS 27 Liquid Glass Floating Bottom Navigation Bar
-                    GlasmioNavigationBar(
-                        items = tabItems,
-                        selectedKey = page,
-                        onSelected = ::selectPage,
-                        onReselect = {},
-                        onExpand = {},
-                        compactProgress = compactProgress,
-                        compactSize = 48.dp,
-                        backdrop = bottomBackdrop,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .padding(horizontal = horizontalMargin)
-                            .padding(bottom = bottomBarMargin)
-                            .windowInsetsPadding(bottomBarInsets),
-                    )
-
-                    // Native Glasmio Alert Dialog for App Updates
-                    val upd = availableUpdate
-                    GlasmioAlertDialog(
-                        visible = upd != null,
-                        onDismissRequest = { availableUpdate = null },
-                        title = upd?.let { "发现新版本 v${it.versionName}" } ?: "",
-                        message = upd?.let {
-                            "当前版本 v${UpdateChecker.currentVersionName(context)}\n\n${it.changelog}"
-                        },
-                        buttons = listOf(
-                            GlasmioAlertButtonSpec("暂不更新", { availableUpdate = null }, GlasmioAlertButtonRole.Cancel),
-                            GlasmioAlertButtonSpec("忽略此版", {
-                                upd?.let { UpdateChecker.ignoreVersion(context, it.versionName) }
-                                availableUpdate = null
-                            }),
-                            GlasmioAlertButtonSpec("前往下载", {
-                                val url = upd?.downloadUrl
-                                availableUpdate = null
-                                if (url != null) {
-                                    runCatching {
-                                        context.startActivity(
-                                            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                        )
-                                    }
+                            onSelectPreset = { preset ->
+                                if (!licenseState.hasProAccess && preset == dev.freezerx.common.config.GlobalPreset.EXTREME) {
+                                    selectPage(Page.Settings)
+                                } else {
+                                    channel.updateConfig { it.copy(global = preset.applyTo(it.global)) }
                                 }
-                            }),
+                            },
+                            socialPushPackages = socialPushPackages,
+                            onToggleSocialPush = { pkg, on ->
+                                if (on && !licenseState.hasProAccess) {
+                                    selectPage(Page.Settings)
+                                } else {
+                                    rootController.setSocialPushMode(pkg, on)
+                                }
+                            },
+                            onRequestRoot = { rootController.requestRootAndStart() },
+                            onThawAll = ::triggerThawAll,
+                            onOpenPower = { selectPage(Page.Power) },
+                            onOpenApps = { selectPage(Page.Apps) },
+                        )
+                    }
+                }
+
+                if (Page.Power in visitedPages) {
+                    val active = page == Page.Power
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .zIndex(if (active) 1f else 0f)
+                            .graphicsLayer { alpha = if (active) 1f else 0f },
+                    ) {
+                        PowerScreen(
+                            power = power,
+                            monitor = monitor,
+                            wakeLeaderboard = wakeLeaderboard,
+                            bottomPadding = bottomContentPadding,
+                        )
+                    }
+                }
+
+                if (Page.Apps in visitedPages) {
+                    val active = page == Page.Apps
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .zIndex(if (active) 1f else 0f)
+                            .graphicsLayer { alpha = if (active) 1f else 0f },
+                    ) {
+                        AppsScreen(
+                            profiles = profiles,
+                            cachedAppsByProfile = cachedAppsByProfile,
+                            snapshot = snapshot,
+                            config = config,
+                            bottomPadding = bottomContentPadding,
+                            update = { transform -> channel.updateConfig(transform) },
+                            send = { cmd -> channel.send(cmd) },
+                        )
+                    }
+                }
+
+                if (Page.Settings in visitedPages) {
+                    val active = page == Page.Settings
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .zIndex(if (active) 1f else 0f)
+                            .graphicsLayer { alpha = if (active) 1f else 0f },
+                    ) {
+                        SettingsScreen(
+                            config = config,
+                            logs = logs,
+                            power = power,
+                            monitor = monitor,
+                            appearanceMode = appearanceMode,
+                            wallpaperPreset = wallpaperPreset,
+                            appearanceStore = appearanceStore,
+                            rootController = rootController,
+                            licenseState = licenseState,
+                            licenseManager = licenseManager,
+                            chargingRelax = chargingRelax,
+                            dryRun = dryRun,
+                            bottomPadding = bottomContentPadding,
+                            onToggleChargingRelax = { rootController.setChargingRelax(it) },
+                            onToggleDryRun = { rootController.setDryRun(it) },
+                            onThawAll = ::triggerThawAll,
+                            channel = channel,
+                        )
+                    }
+                }
+            }
+
+            // Soft top status-bar gradient scrim so scrolled content fades cleanly under the clock & icons
+            val scrimColor = if (dark) Color(0xFF0E1014) else wallpaperPreset.lightPalette.first()
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(104.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                scrimColor.copy(alpha = if (dark) 0.88f else 0.90f),
+                                scrimColor.copy(alpha = if (dark) 0.45f else 0.48f),
+                                Color.Transparent,
+                            ),
                         ),
+                    ),
+            )
+
+            // Floating Kyant0 Liquid Glass Top Controls
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LiveStatusPill(
+                    link = link,
+                    active = config.global.masterEnabled,
+                    ebpf = snapshot?.kernel?.connected == true,
+                    backdrop = pageBackdrop,
+                    onClick = { if (link != LinkState.CONNECTED) rootController.requestRootAndStart() },
+                )
+                KyantGlassPill(
+                    backdrop = pageBackdrop,
+                    shape = CircleShape,
+                    modifier = Modifier.size(40.dp),
+                    onClick = {
+                        appearanceStore.setMode(if (dark) AppearanceMode.LIGHT else AppearanceMode.DARK)
+                    },
+                ) {
+                    Icon(
+                        imageVector = if (dark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                        contentDescription = if (dark) "浅色模式" else "深色模式",
+                        tint = palette.content,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
-        },
-    )
+
+            // Floating 4-Tab Kyant0 Liquid Glass Bottom Navigation Dock
+            LiquidBottomDock(
+                items = Page.entries,
+                selected = page,
+                titleOf = { it.title },
+                iconOf = ::pageIcon,
+                backdrop = pageBackdrop,
+                onSelect = ::selectPage,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+            )
+
+            // Update AlertDialog
+            availableUpdate?.let { upd ->
+                AlertDialog(
+                    onDismissRequest = { availableUpdate = null },
+                    title = { Text("发现新版本 v${upd.versionName}", fontWeight = FontWeight.Bold) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "当前版本 v${UpdateChecker.currentVersionName(context)}，可选择立即更新或暂不更新。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondaryContent,
+                            )
+                            Text(upd.changelog, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    },
+                    confirmButton = {
+                        Button(onClick = {
+                            availableUpdate = null
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(upd.downloadUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        }) { Text("前往下载") }
+                    },
+                    dismissButton = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = {
+                                UpdateChecker.ignoreVersion(context, upd.versionName)
+                                availableUpdate = null
+                            }) { Text("忽略此版") }
+                            TextButton(onClick = { availableUpdate = null }) { Text("暂不更新") }
+                        }
+                    },
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -657,11 +613,12 @@ private fun LiveStatusPill(
     backdrop: Backdrop,
     onClick: () -> Unit,
 ) {
+    val palette = LocalFreezerPalette.current
     val (color, label) = when {
-        link == LinkState.CONNECTED && active && ebpf -> Color(0xFF10B981) to "eBPF 运行中"
-        link == LinkState.CONNECTED && active -> Color(0xFF10B981) to "Root 运行中"
-        link == LinkState.CONNECTED -> Color(0xFFF59E0B) to "已暂停"
-        else -> GlasmioTheme.colors.accent to "授权 Root"
+        link == LinkState.CONNECTED && active && ebpf -> palette.success to "eBPF 运行中"
+        link == LinkState.CONNECTED && active -> palette.success to "Root 运行中"
+        link == LinkState.CONNECTED -> palette.warning to "已暂停"
+        else -> palette.accent to "授权 Root"
     }
     val pulse = rememberInfiniteTransition(label = "pulse")
     val alpha by pulse.animateFloat(
@@ -670,10 +627,9 @@ private fun LiveStatusPill(
         animationSpec = infiniteRepeatable(tween(950), RepeatMode.Reverse),
         label = "dotAlpha",
     )
-    GlassSurface(
+    KyantGlassPill(
         backdrop = backdrop,
         shape = CircleShape,
-        material = NavigationGlassMaterial.RegularSmall,
         onClick = onClick,
     ) {
         Row(
@@ -690,7 +646,7 @@ private fun LiveStatusPill(
             Spacer(Modifier.width(7.dp))
             Text(
                 text = label,
-                style = IosTypography.footnote,
+                fontSize = 13.sp,
                 color = color,
                 fontWeight = FontWeight.SemiBold,
             )

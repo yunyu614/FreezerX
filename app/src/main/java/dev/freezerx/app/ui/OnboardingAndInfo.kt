@@ -30,15 +30,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -52,10 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -73,23 +82,6 @@ import dev.freezerx.app.license.LicenseManager
 import dev.freezerx.app.license.LicenseState
 import dev.freezerx.app.root.RootFreezerController
 import dev.freezerx.common.config.GlobalPreset
-import io.github.neoruaa.glasmio.core.GlasmioTheme
-import io.github.neoruaa.glasmio.core.IosTypography
-import io.github.neoruaa.glasmio.glass.GlassEmphasis
-import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
-import io.github.neoruaa.glasmio.glass.NavigationGlassMaterial
-import io.github.neoruaa.glasmio.icons.SfIcon
-import io.github.neoruaa.glasmio.scaffold.rememberGlasmioHeaderScrollEdge
-import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
-import io.github.neoruaa.glasmio.ui.GlasmioButton
-import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
-import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
-import io.github.neoruaa.glasmio.ui.GlasmioSheetCardList
-import io.github.neoruaa.glasmio.ui.GlasmioSheetToolbarButton
-import io.github.neoruaa.glasmio.ui.GlasmioSheetTopToolbar
-import io.github.neoruaa.glasmio.ui.GlasmioTextField
-import io.github.neoruaa.glasmio.ui.LocalGlasmioSheetContentPadding
-import io.github.neoruaa.glasmio.ui.rememberGlasmioSheetState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -98,7 +90,7 @@ const val AUTHOR_NAME = "yunyu614 (liancan)"
 const val AUTHOR_QQ = "13928487"
 const val GITHUB_URL = "https://github.com/yunyu614/FreezerX"
 const val AFDIAN_URL = "https://afdian.com/a/liancan"
-const val GLASMIO_URL = "https://github.com/NEORUAA/Glasmio"
+const val BACKDROP_URL = "https://github.com/Kyant0/AndroidLiquidGlass"
 const val APP_VERSION = "1.0.3"
 
 const val COPYRIGHT_TEXT =
@@ -128,7 +120,63 @@ object OnboardingPrefs {
 }
 
 /**
- * First-launch 3-step onboarding wizard with Glasmio wallpaper backdrop & Liquid Glass cards.
+ * Shared clean Material 3 ModalBottomSheet container (crisp surface, zero wallpaper bleed!).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun FreezerModalSheet(
+    visible: Boolean,
+    title: String,
+    onDismiss: () -> Unit,
+    content: LazyListScope.() -> Unit,
+) {
+    if (!visible) return
+    val palette = LocalFreezerPalette.current
+    val dark = LocalFreezerDark.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = if (dark) Color(0xFF16181D) else Color(0xFFF4F5F8),
+        contentColor = palette.content,
+        shape = ContinuousRoundedRectangle(28.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 12.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.content,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, "关闭", tint = palette.secondaryContent)
+                }
+            }
+            CompositionLocalProvider(LocalInsideSheet provides true) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    content = content,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * First-launch 3-step onboarding wizard over organic wallpaper.
  */
 @Composable
 fun OnboardingFlow(
@@ -136,7 +184,7 @@ fun OnboardingFlow(
     onSelectPreset: (GlobalPreset) -> Unit,
     onFinish: () -> Unit,
 ) {
-    val colors = GlasmioTheme.colors
+    val palette = LocalFreezerPalette.current
     val dark = LocalFreezerDark.current
     val wallpaper = LocalFreezerWallpaper.current
     val context = LocalContext.current
@@ -175,233 +223,203 @@ fun OnboardingFlow(
         notifyGranted = granted
     }
 
-    GlasmioBackdropHost(
-        modifier = Modifier.fillMaxSize(),
-        sampledContentClipped = true,
-        sampledContent = { source ->
-            FreezerWallpaperCanvas(
-                preset = wallpaper,
-                dark = dark,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .drawWithContent {
-                        if (drawContext.graphicsLayer === source.graphicsLayer) drawContent()
-                    }
-                    .graphicsLayer(),
+    Box(Modifier.fillMaxSize()) {
+        FreezerWallpaperCanvas(preset = wallpaper, dark = dark)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(20.dp),
+        ) {
+            PageLargeTitle(
+                title = "欢迎使用 FreezerX",
+                subtitle = "第 ${step + 1} / 3 步 · ${when (step) { 0 -> "免责声明与安全须知"; 1 -> "一站式权限授权"; else -> "快速初始化" }}",
             )
-        },
-        overlayContent = { source ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .drawWithContent {
-                        drawLayer(source.graphicsLayer)
-                        drawContent()
-                    },
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                        .padding(20.dp),
-                ) {
-                    Text("欢迎使用 FreezerX", style = IosTypography.largeTitle, fontWeight = FontWeight.Bold, color = colors.content)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "第 ${step + 1} / 3 步 · ${when (step) { 0 -> "免责声明与安全须知"; 1 -> "一站式权限授权"; else -> "快速初始化" }}",
-                        style = IosTypography.subheadline,
-                        color = colors.secondaryContent,
-                    )
-                    Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(16.dp))
 
-                    AnimatedContent(targetState = step, modifier = Modifier.weight(1f), label = "onboardingStep") { current ->
-                        when (current) {
-                            0 -> Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                LiquidGlassCard(radius = 26.dp, contentPadding = 18.dp, material = NavigationGlassMaterial.RegularMedium) {
-                                    Text("免责声明", style = IosTypography.headline, fontWeight = FontWeight.SemiBold, color = colors.content)
-                                    Spacer(Modifier.height(10.dp))
-                                    Text(DISCLAIMER_TEXT, style = IosTypography.subheadline, color = colors.secondaryContent)
-                                }
-                                LiquidGlassCard(radius = 20.dp, contentPadding = 12.dp, material = NavigationGlassMaterial.RegularSmall, onClick = { agreed = !agreed }) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                        Checkbox(checked = agreed, onCheckedChange = { agreed = it })
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("我已阅读并同意上述免责声明", style = IosTypography.subheadline, fontWeight = FontWeight.Medium, color = colors.content)
-                                    }
-                                }
-                            }
-
-                            1 -> Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                PermissionSetupCard(
-                                    title = "Root 权限（必选）",
-                                    subtitle = "用于运行独立 eBPF 守护进程、冻结后台应用与读取底层电池健康",
-                                    status = if (hasRoot) "已就绪" else "待授权",
-                                    done = hasRoot,
-                                    actionLabel = "请求 Root",
-                                    onAction = { rootController.requestRootAndStart() },
-                                )
-                                PermissionSetupCard(
-                                    title = "读取应用列表（必选）",
-                                    subtitle = "用于识别已安装的第三方应用与图标（提前授权，进主页不再弹窗）",
-                                    status = if (appListChecked) "已授权" else "待授权",
-                                    done = appListChecked,
-                                    actionLabel = "授予应用列表权限",
-                                    onAction = {
-                                        val count = runCatching { context.packageManager.getInstalledApplications(0).size }.getOrDefault(0)
-                                        appListChecked = count > 5
-                                    },
-                                )
-                                PermissionSetupCard(
-                                    title = "通知权限（推荐）",
-                                    subtitle = "用于通知栏实时功耗监控与息屏异常耗电告警",
-                                    status = if (notifyGranted) "已授权" else "未授权",
-                                    done = notifyGranted,
-                                    actionLabel = "授予通知权限",
-                                    onAction = {
-                                        if (Build.VERSION.SDK_INT >= 33) reqNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                    },
-                                )
-                                PermissionSetupCard(
-                                    title = "悬浮窗权限（可选）",
-                                    subtitle = "用于在前摄镜头上方显示超小磨砂功耗微胶囊",
-                                    status = if (overlayOk) "已授权" else "可选",
-                                    done = overlayOk,
-                                    actionLabel = "前往开启",
-                                    onAction = {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                            )
-                                        }
-                                    },
-                                )
-                            }
-
-                            else -> Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                LiquidGlassCard(radius = 26.dp, contentPadding = 18.dp, material = NavigationGlassMaterial.RegularMedium) {
-                                    Text("选择默认省电方案", style = IosTypography.headline, fontWeight = FontWeight.SemiBold, color = colors.content)
-                                    Spacer(Modifier.height(10.dp))
-                                    LiquidSegmentedControl(
-                                        items = GlobalPreset.entries,
-                                        selected = selectedPreset,
-                                        labelOf = { it.label },
-                                        onSelect = { selectedPreset = it },
-                                    )
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(selectedPreset.subtitle, style = IosTypography.footnote, color = colors.secondaryContent)
-                                }
-
-                                LiquidGlassCard(radius = 26.dp, contentPadding = 18.dp, material = NavigationGlassMaterial.RegularMedium) {
-                                    GlassSwitchLine(
-                                        title = "微信保通知专项",
-                                        subtitle = "仅放行 :push 推送进程，退后台冻结小程序",
-                                        checked = wechatSpecial,
-                                        onCheckedChange = { wechatSpecial = it },
-                                    )
-                                    HorizontalDivider(color = colors.separator, modifier = Modifier.padding(vertical = 10.dp))
-                                    GlassSwitchLine(
-                                        title = "QQ 保通知专项",
-                                        subtitle = "仅放行 :MSF 通道，退后台冻结冗余子进程",
-                                        checked = qqSpecial,
-                                        onCheckedChange = { qqSpecial = it },
-                                    )
-                                }
-
-                                var helperDone by remember { mutableStateOf(false) }
-                                var helperBusy by remember { mutableStateOf(false) }
-                                var helperMsg by remember { mutableStateOf<String?>(null) }
-                                val obScope = rememberCoroutineScope()
-                                LiquidGlassCard(radius = 26.dp, contentPadding = 18.dp, material = NavigationGlassMaterial.RegularMedium) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                        Text("开机自启与防掉辅助模块（推荐）", style = IosTypography.headline, fontWeight = FontWeight.SemiBold, color = colors.content, modifier = Modifier.weight(1f))
-                                        Text(
-                                            if (helperDone) "已安装" else "已内置",
-                                            style = IosTypography.caption1,
-                                            color = if (helperDone) Color(0xFF10B981) else colors.accent,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                    }
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        "APK 已内置开机自启模块，点此一键刷入 KernelSU / APatch / Magisk，防止划掉后台后功耗记录与微胶囊停止。",
-                                        style = IosTypography.footnote,
-                                        color = colors.secondaryContent,
-                                    )
-                                    Spacer(Modifier.height(10.dp))
-                                    GlasmioButton(
-                                        enabled = !helperBusy && !helperDone,
-                                        emphasis = GlassEmphasis.Prominent,
-                                        size = GlasmioButtonSize.Medium,
-                                        onClick = {
-                                            helperBusy = true
-                                            obScope.launch {
-                                                val res = withContext(Dispatchers.IO) {
-                                                    rootController.installBundledHelperModule()
-                                                }
-                                                res.onSuccess {
-                                                    helperDone = true
-                                                    helperMsg = it
-                                                }.onFailure {
-                                                    helperMsg = it.message ?: "请先授予 Root 权限"
-                                                }
-                                                helperBusy = false
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Text(
-                                            when {
-                                                helperBusy -> "正在刷入内置模块…"
-                                                helperDone -> "已安装（重启生效）"
-                                                else -> "一键安装内置辅助模块"
-                                            },
-                                        )
-                                    }
-                                    helperMsg?.let {
-                                        Spacer(Modifier.height(6.dp))
-                                        Text(it, style = IosTypography.footnote, color = colors.accent)
-                                    }
-                                }
+            AnimatedContent(targetState = step, modifier = Modifier.weight(1f), label = "onboardingStep") { current ->
+                when (current) {
+                    0 -> Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp) {
+                            Text("免责声明", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
+                            Spacer(Modifier.height(10.dp))
+                            Text(DISCLAIMER_TEXT, style = MaterialTheme.typography.bodyMedium, color = palette.secondaryContent)
+                        }
+                        LiquidGlassCard(radius = 20.dp, contentPadding = 12.dp, onClick = { agreed = !agreed }) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                Checkbox(checked = agreed, onCheckedChange = { agreed = it })
+                                Spacer(Modifier.width(6.dp))
+                                Text("我已阅读并同意上述免责声明", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = palette.content)
                             }
                         }
                     }
 
-                    Spacer(Modifier.height(12.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (step > 0) {
-                            GlasmioButton(
-                                onClick = { step-- },
-                                size = GlasmioButtonSize.Large,
-                                modifier = Modifier.weight(1f),
-                            ) { Text("上一步") }
-                        }
-                        GlasmioButton(
-                            enabled = step != 0 || agreed,
-                            emphasis = GlassEmphasis.Prominent,
-                            size = GlasmioButtonSize.Large,
-                            onClick = {
-                                if (step < 2) {
-                                    step++
-                                } else {
-                                    onSelectPreset(selectedPreset)
-                                    rootController.setSocialPushMode(RootFreezerController.PKG_WECHAT, wechatSpecial)
-                                    rootController.setSocialPushMode(RootFreezerController.PKG_QQ, qqSpecial)
-                                    OnboardingPrefs.markCompleted(context)
-                                    rootController.startAsync()
-                                    onFinish()
+                    1 -> Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PermissionSetupCard(
+                            title = "Root 权限（必选）",
+                            subtitle = "用于运行独立 eBPF 守护进程、冻结后台应用与读取底层电池健康",
+                            status = if (hasRoot) "已就绪" else "待授权",
+                            done = hasRoot,
+                            actionLabel = "请求 Root",
+                            onAction = { rootController.requestRootAndStart() },
+                        )
+                        PermissionSetupCard(
+                            title = "读取应用列表（必选）",
+                            subtitle = "用于识别已安装的第三方应用与图标（提前授权，进主页不再弹窗）",
+                            status = if (appListChecked) "已授权" else "待授权",
+                            done = appListChecked,
+                            actionLabel = "授予应用列表权限",
+                            onAction = {
+                                val count = runCatching { context.packageManager.getInstalledApplications(0).size }.getOrDefault(0)
+                                appListChecked = count > 5
+                            },
+                        )
+                        PermissionSetupCard(
+                            title = "通知权限（推荐）",
+                            subtitle = "用于通知栏实时功耗监控与息屏异常耗电告警",
+                            status = if (notifyGranted) "已授权" else "未授权",
+                            done = notifyGranted,
+                            actionLabel = "授予通知权限",
+                            onAction = {
+                                if (Build.VERSION.SDK_INT >= 33) reqNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            },
+                        )
+                        PermissionSetupCard(
+                            title = "悬浮窗权限（可选）",
+                            subtitle = "用于在前摄镜头上方显示超小磨砂功耗微胶囊",
+                            status = if (overlayOk) "已授权" else "可选",
+                            done = overlayOk,
+                            actionLabel = "前往开启",
+                            onAction = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
                                 }
                             },
-                            modifier = Modifier.weight(1.4f),
-                        ) {
-                            Text(if (step < 2) "下一步" else "进入 FreezerX")
+                        )
+                    }
+
+                    else -> Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp) {
+                            Text("选择默认省电方案", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
+                            Spacer(Modifier.height(10.dp))
+                            LiquidSegmentedControl(
+                                items = GlobalPreset.entries,
+                                selected = selectedPreset,
+                                labelOf = { it.label },
+                                onSelect = { selectedPreset = it },
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(selectedPreset.subtitle, style = MaterialTheme.typography.bodySmall, color = palette.secondaryContent)
+                        }
+
+                        LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp) {
+                            GlassSwitchLine(
+                                title = "微信保通知专项",
+                                subtitle = "仅放行 :push 推送进程，退后台冻结小程序",
+                                checked = wechatSpecial,
+                                onCheckedChange = { wechatSpecial = it },
+                            )
+                            HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
+                            GlassSwitchLine(
+                                title = "QQ 保通知专项",
+                                subtitle = "仅放行 :MSF 通道，退后台冻结冗余子进程",
+                                checked = qqSpecial,
+                                onCheckedChange = { qqSpecial = it },
+                            )
+                        }
+
+                        var helperDone by remember { mutableStateOf(false) }
+                        var helperBusy by remember { mutableStateOf(false) }
+                        var helperMsg by remember { mutableStateOf<String?>(null) }
+                        val obScope = rememberCoroutineScope()
+                        LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                Text("开机自启与防掉辅助模块（推荐）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content, modifier = Modifier.weight(1f))
+                                Text(
+                                    if (helperDone) "已安装" else "已内置",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (helperDone) palette.success else palette.accent,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "APK 已内置开机自启模块，点此一键刷入 KernelSU / APatch / Magisk，防止划掉后台后功耗记录与微胶囊停止。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondaryContent,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            LiquidActionButton(
+                                enabled = !helperBusy && !helperDone,
+                                prominent = true,
+                                onClick = {
+                                    helperBusy = true
+                                    obScope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            rootController.installBundledHelperModule()
+                                        }
+                                        res.onSuccess {
+                                            helperDone = true
+                                            helperMsg = it
+                                        }.onFailure {
+                                            helperMsg = it.message ?: "请先授予 Root 权限"
+                                        }
+                                        helperBusy = false
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    when {
+                                        helperBusy -> "正在刷入内置模块…"
+                                        helperDone -> "已安装（重启生效）"
+                                        else -> "一键安装内置辅助模块"
+                                    },
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            helperMsg?.let {
+                                Spacer(Modifier.height(6.dp))
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = palette.accent)
+                            }
                         }
                     }
                 }
             }
-        },
-    )
+
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (step > 0) {
+                    LiquidActionButton(onClick = { step-- }, modifier = Modifier.weight(1f)) {
+                        Text("上一步", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                LiquidActionButton(
+                    enabled = step != 0 || agreed,
+                    prominent = true,
+                    onClick = {
+                        if (step < 2) {
+                            step++
+                        } else {
+                            onSelectPreset(selectedPreset)
+                            rootController.setSocialPushMode(RootFreezerController.PKG_WECHAT, wechatSpecial)
+                            rootController.setSocialPushMode(RootFreezerController.PKG_QQ, qqSpecial)
+                            OnboardingPrefs.markCompleted(context)
+                            rootController.startAsync()
+                            onFinish()
+                        }
+                    },
+                    modifier = Modifier.weight(1.4f),
+                ) {
+                    Text(if (step < 2) "下一步" else "进入 FreezerX", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -413,74 +431,28 @@ private fun PermissionSetupCard(
     actionLabel: String,
     onAction: () -> Unit,
 ) {
-    val colors = GlasmioTheme.colors
-    LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp, material = NavigationGlassMaterial.RegularSmall) {
+    val palette = LocalFreezerPalette.current
+    LiquidGlassCard(radius = 20.dp, contentPadding = 16.dp) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text(title, style = IosTypography.headline, fontWeight = FontWeight.SemiBold, color = colors.content, modifier = Modifier.weight(1f))
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content, modifier = Modifier.weight(1f))
             Text(
                 status,
-                style = IosTypography.caption1,
-                color = if (done) Color(0xFF10B981) else colors.accent,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (done) palette.success else palette.accent,
                 fontWeight = FontWeight.SemiBold,
             )
         }
         Spacer(Modifier.height(4.dp))
-        Text(subtitle, style = IosTypography.footnote, color = colors.secondaryContent)
+        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.secondaryContent)
         if (!done) {
             Spacer(Modifier.height(10.dp))
-            GlasmioButton(onClick = onAction, size = GlasmioButtonSize.Small) {
-                Text(actionLabel)
+            LiquidActionButton(onClick = onAction, compact = true) {
+                Text(actionLabel, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
 }
 
-/** Shared native Glasmio Bottom Sheet scaffold with blur top toolbar & close button. */
-@Composable
-internal fun FreezerGlasmioSheet(
-    visible: Boolean,
-    title: String,
-    onDismiss: () -> Unit,
-    content: LazyListScope.() -> Unit,
-) {
-    val listState = rememberLazyListState()
-    val edge = rememberGlasmioHeaderScrollEdge(listState)
-    GlasmioBottomSheet(
-        visible = visible,
-        skipPartiallyExpanded = true,
-        sheetState = rememberGlasmioSheetState(skipPartiallyExpanded = true),
-        onDismissRequest = onDismiss,
-        title = title,
-        topBarBlurProgress = edge,
-        topBar = {
-            GlasmioSheetTopToolbar(
-                title = title,
-                actions = {
-                    GlasmioSheetToolbarButton(onClick = onDismiss) {
-                        SfIcon("xmark", "关闭")
-                    }
-                },
-            )
-        },
-    ) {
-        val sheetPadding = LocalGlasmioSheetContentPadding.current
-        CompositionLocalProvider(LocalInsideSheet provides true) {
-            GlasmioSheetCardList(
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                state = listState,
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = sheetPadding.calculateTopPadding() + 8.dp,
-                    bottom = sheetPadding.calculateBottomPadding() + 24.dp,
-                ),
-                content = content,
-            )
-        }
-    }
-}
-
-/** Dedicated Permissions Management Sheet powered by GlasmioBottomSheet. */
 @Composable
 fun PermissionsSheet(visible: Boolean, rootController: RootFreezerController, onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -510,7 +482,7 @@ fun PermissionsSheet(visible: Boolean, rootController: RootFreezerController, on
     }
     val reqNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { notifyOk = it }
 
-    FreezerGlasmioSheet(visible = visible, title = "权限管理中心", onDismiss = onDismiss) {
+    FreezerModalSheet(visible = visible, title = "权限管理中心", onDismiss = onDismiss) {
         item {
             PermissionSetupCard(
                 title = "Root 权限",
@@ -568,16 +540,15 @@ fun PermissionsSheet(visible: Boolean, rootController: RootFreezerController, on
     }
 }
 
-/** Comprehensive Tutorial Sheet powered by GlasmioBottomSheet. */
 @Composable
 fun TutorialBottomSheet(visible: Boolean, onDismiss: () -> Unit) {
-    val colors = GlasmioTheme.colors
-    FreezerGlasmioSheet(visible = visible, title = "新手使用教程", onDismiss = onDismiss) {
+    val palette = LocalFreezerPalette.current
+    FreezerModalSheet(visible = visible, title = "新手使用教程", onDismiss = onDismiss) {
         item {
             Text(
                 "3 分钟看懂 FreezerX 的一键方案、4 种应用托管策略与核心特色功能",
-                style = IosTypography.footnote,
-                color = colors.secondaryContent,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.secondaryContent,
             )
         }
         item {
@@ -589,9 +560,9 @@ fun TutorialBottomSheet(visible: Boolean, onDismiss: () -> Unit) {
             )
         }
         item {
-            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp, material = NavigationGlassMaterial.RegularMedium) {
+            LiquidGlassCard(radius = 20.dp, contentPadding = 16.dp) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("二、四个「应用托管策略」区别", style = IosTypography.headline, fontWeight = FontWeight.Bold, color = colors.content)
+                    Text("二、四个「应用托管策略」区别", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
                     StrategyExplainRow("自由运行", Color(0xFF10B981), "完全不管控、永不冻结。适合代理/VPN、输入法、无障碍插件、闹钟与极关键通讯软件。")
                     StrategyExplainRow("智能托管", Color(0xFF0A84FF), "默认推荐。退后台自动冻结，但正在听歌、导航、下载或有前台服务时会自动豁免不打断。")
                     StrategyExplainRow("强力省电", Color(0xFFF59E0B), "退后台无视音频与常驻通知直接快速冻结，仅保留推送与前台点开。适合电商、短视频、资讯、游戏等后台大户。")
@@ -625,16 +596,12 @@ fun TutorialBottomSheet(visible: Boolean, onDismiss: () -> Unit) {
 
 @Composable
 private fun StrategyExplainRow(badge: String, color: Color, desc: String) {
-    val colors = GlasmioTheme.colors
+    val palette = LocalFreezerPalette.current
     Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Surface(
-            shape = ContinuousRoundedRectangle(8.dp),
-            color = color.copy(alpha = 0.16f),
-            contentColor = color,
-        ) {
+        Surface(shape = ContinuousRoundedRectangle(8.dp), color = color.copy(alpha = 0.16f), contentColor = color) {
             Text(
                 badge,
-                style = IosTypography.caption1,
+                style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
                 color = color,
                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
@@ -642,9 +609,9 @@ private fun StrategyExplainRow(badge: String, color: Color, desc: String) {
         }
         Text(
             desc,
-            style = IosTypography.subheadline,
+            style = MaterialTheme.typography.bodyMedium,
             lineHeight = 21.sp,
-            color = colors.secondaryContent,
+            color = palette.secondaryContent,
             modifier = Modifier.weight(1f),
         )
     }
@@ -652,20 +619,14 @@ private fun StrategyExplainRow(badge: String, color: Color, desc: String) {
 
 @Composable
 private fun TutorialSection(title: String, body: String) {
-    val colors = GlasmioTheme.colors
-    LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp, material = NavigationGlassMaterial.RegularMedium) {
-        Text(title, style = IosTypography.headline, fontWeight = FontWeight.Bold, color = colors.content)
+    val palette = LocalFreezerPalette.current
+    LiquidGlassCard(radius = 20.dp, contentPadding = 16.dp) {
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
         Spacer(Modifier.height(6.dp))
-        Text(
-            body,
-            style = IosTypography.subheadline,
-            lineHeight = 21.sp,
-            color = colors.secondaryContent,
-        )
+        Text(body, style = MaterialTheme.typography.bodyMedium, lineHeight = 21.sp, color = palette.secondaryContent)
     }
 }
 
-/** Activation & Pro License Sheet powered by GlasmioBottomSheet. */
 @Composable
 fun ActivationSheet(
     visible: Boolean,
@@ -673,23 +634,22 @@ fun ActivationSheet(
     licenseManager: LicenseManager,
     onDismiss: () -> Unit,
 ) {
-    val colors = GlasmioTheme.colors
+    val palette = LocalFreezerPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var codeInput by rememberSaveable { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
 
-    FreezerGlasmioSheet(visible = visible, title = "激活与 Pro 授权", onDismiss = onDismiss) {
-        // Card 1: Clean Status & Device Code
+    FreezerModalSheet(visible = visible, title = "激活与 Pro 授权", onDismiss = onDismiss) {
         item {
             LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text("当前授权", style = IosTypography.headline, fontWeight = FontWeight.SemiBold, color = colors.content, modifier = Modifier.weight(1f))
+                    Text("当前授权", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content, modifier = Modifier.weight(1f))
                     Text(
                         licenseState.displayStatus,
-                        style = IosTypography.footnote,
-                        color = if (licenseState.hasProAccess) Color(0xFF10B981) else Color(0xFFF59E0B),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (licenseState.hasProAccess) palette.success else palette.warning,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
@@ -700,46 +660,47 @@ fun ActivationSheet(
                     } else {
                         "新设备免费畅享 7 天全功能体验；7 天后微信/QQ专项、微胶囊悬浮窗、配置备份与高级微调需输入激活码解锁。"
                     },
-                    style = IosTypography.footnote,
-                    color = colors.secondaryContent,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondaryContent,
                 )
-                HorizontalDivider(color = colors.separator, modifier = Modifier.padding(vertical = 12.dp))
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("本机设备码", style = IosTypography.caption1, color = colors.secondaryContent)
+                        Text("本机设备码", style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent)
                         Text(
                             licenseState.deviceCode,
-                            style = IosTypography.subheadline,
+                            style = MaterialTheme.typography.bodyMedium,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Medium,
-                            color = colors.content,
+                            color = palette.content,
                         )
                     }
-                    GlasmioButton(
-                        size = GlasmioButtonSize.Small,
+                    LiquidActionButton(
+                        compact = true,
                         onClick = {
                             val cm = context.getSystemService(ClipboardManager::class.java)
                             cm?.setPrimaryClip(ClipData.newPlainText("deviceCode", licenseState.deviceCode))
                             feedback = "设备码已复制"
                         },
-                    ) { Text("复制") }
+                    ) { Text("复制", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
                 }
             }
         }
 
-        // Card 2: Activation Input & Actions
         item {
             LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    GlasmioTextField(
+                    OutlinedTextField(
                         value = codeInput,
                         onValueChange = { codeInput = it },
-                        placeholder = "输入激活码 FX-XXXX-XXXX-XXXX",
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = ContinuousRoundedRectangle(14.dp),
+                        placeholder = { Text("输入激活码 FX-XXXX-XXXX-XXXX") },
                     )
-                    GlasmioButton(
+                    LiquidActionButton(
                         enabled = codeInput.isNotBlank() && !loading,
-                        emphasis = GlassEmphasis.Prominent,
-                        size = GlasmioButtonSize.Large,
+                        prominent = true,
                         onClick = {
                             loading = true
                             scope.launch {
@@ -750,19 +711,17 @@ fun ActivationSheet(
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text(if (loading) "正在验证并绑定本机…" else "验证并激活") }
-                    GlasmioButton(
-                        size = GlasmioButtonSize.Medium,
+                    ) { Text(if (loading) "正在验证并绑定本机…" else "验证并激活", fontWeight = FontWeight.SemiBold) }
+                    LiquidActionButton(
                         onClick = {
                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AFDIAN_URL))) }
                         },
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("前往爱发电获取激活码") }
+                    ) { Text("前往爱发电获取激活码", fontWeight = FontWeight.SemiBold) }
                     if (licenseState.isPro) {
-                        GlasmioButton(
+                        LiquidActionButton(
                             enabled = !loading,
                             destructive = true,
-                            size = GlasmioButtonSize.Medium,
                             onClick = {
                                 loading = true
                                 scope.launch {
@@ -773,10 +732,10 @@ fun ActivationSheet(
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),
-                        ) { Text("自助解绑本机（30 天/次）") }
+                        ) { Text("自助解绑本机（30 天/次）", fontWeight = FontWeight.SemiBold) }
                     }
                     feedback?.let {
-                        Text(it, style = IosTypography.footnote, color = colors.accent)
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = palette.accent)
                     }
                 }
             }
@@ -784,10 +743,9 @@ fun ActivationSheet(
     }
 }
 
-/** About & Open-Source Credits Sheet powered by GlasmioBottomSheet. */
 @Composable
 fun AboutSheet(visible: Boolean, onDismiss: () -> Unit) {
-    val colors = GlasmioTheme.colors
+    val palette = LocalFreezerPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var checking by remember { mutableStateOf(false) }
@@ -796,25 +754,24 @@ fun AboutSheet(visible: Boolean, onDismiss: () -> Unit) {
     var showQr by remember { mutableStateOf(false) }
     var qqCopied by remember { mutableStateOf(false) }
 
-    FreezerGlasmioSheet(visible = visible, title = "关于 FreezerX", onDismiss = onDismiss) {
+    FreezerModalSheet(visible = visible, title = "关于 FreezerX", onDismiss = onDismiss) {
         item {
-            LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp, material = NavigationGlassMaterial.RegularMedium) {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("版本：v$APP_VERSION", style = IosTypography.headline, fontWeight = FontWeight.SemiBold, color = colors.content)
-                    Text("作者：$AUTHOR_NAME", style = IosTypography.subheadline, color = colors.content)
+                    Text("版本：v$APP_VERSION", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
+                    Text("作者：$AUTHOR_NAME", style = MaterialTheme.typography.bodyMedium, color = palette.content)
                     Text(
                         "GitHub：$GITHUB_URL",
-                        style = IosTypography.subheadline,
-                        color = colors.accent,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.accent,
                         modifier = Modifier.clickable {
                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(GITHUB_URL))) }
                         },
                     )
                     Spacer(Modifier.height(4.dp))
-                    GlasmioButton(
+                    LiquidActionButton(
                         enabled = !checking,
-                        emphasis = GlassEmphasis.Prominent,
-                        size = GlasmioButtonSize.Medium,
+                        prominent = true,
                         onClick = {
                             checking = true
                             checkMsg = null
@@ -834,86 +791,85 @@ fun AboutSheet(visible: Boolean, onDismiss: () -> Unit) {
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text(if (checking) "正在检查更新…" else "检查更新") }
+                    ) { Text(if (checking) "正在检查更新…" else "检查更新", fontWeight = FontWeight.SemiBold) }
                     checkMsg?.let { msg ->
-                        Text(msg, style = IosTypography.footnote, color = colors.accent)
+                        Text(msg, style = MaterialTheme.typography.bodySmall, color = palette.accent)
                     }
                     foundUpdate?.let { upd ->
-                        GlasmioButton(
-                            emphasis = GlassEmphasis.Prominent,
-                            size = GlasmioButtonSize.Medium,
+                        LiquidActionButton(
+                            prominent = true,
                             onClick = {
                                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.downloadUrl))) }
                             },
                             modifier = Modifier.fillMaxWidth(),
-                        ) { Text("前往下载 v${upd.versionName}") }
+                        ) { Text("前往下载 v${upd.versionName}", fontWeight = FontWeight.SemiBold) }
                     }
                 }
             }
         }
 
-        // Open-Source Acknowledgements / Credits
+        // Open-Source Acknowledgements
         item {
-            LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp, material = NavigationGlassMaterial.RegularMedium) {
-                Text("开源致谢", style = IosTypography.title3, fontWeight = FontWeight.Bold, color = colors.content)
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Text("开源致谢", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "FreezerX 的液态玻璃视觉与交互体验基于以下优秀开源项目构建，特此致谢：",
-                    style = IosTypography.footnote,
-                    color = colors.secondaryContent,
+                    "FreezerX 的液态玻璃折射与圆角视觉基于以下优秀开源项目构建，特此致谢：",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondaryContent,
                 )
                 Spacer(Modifier.height(12.dp))
                 CreditRow(
-                    name = "Glasmio (NEORUAA)",
+                    name = "AndroidLiquidGlass / Backdrop (Kyant0)",
                     license = "Apache-2.0",
-                    desc = "Jetpack Compose iOS 27 Liquid Glass 材质渲染、控件与动效框架",
-                    url = GLASMIO_URL,
+                    desc = "轻量高帧率 Compose Liquid Glass 实时光学折射特效库",
+                    url = BACKDROP_URL,
                 )
-                HorizontalDivider(color = colors.separator, modifier = Modifier.padding(vertical = 10.dp))
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
                 CreditRow(
-                    name = "Kyant Capsule & Shapes",
+                    name = "Capsule (Kyant0)",
                     license = "Apache-2.0",
-                    desc = "苹果连续曲率超椭圆圆角（ContinuousRoundedRectangle）",
+                    desc = "连续曲率超椭圆圆角（ContinuousRoundedRectangle）",
                     url = "https://github.com/Kyant0/Capsule",
                 )
-                HorizontalDivider(color = colors.separator, modifier = Modifier.padding(vertical = 10.dp))
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
                 CreditRow(
-                    name = "SFCompose & AndroidX Compose",
+                    name = "AndroidX Jetpack Compose & Material 3",
                     license = "Apache-2.0",
-                    desc = "SF Symbols 矢量符号渲染与 Jetpack Compose 现代声明式 UI 引擎",
+                    desc = "现代 Android 声明式 UI 与动效框架",
                     url = "https://developer.android.com/jetpack/compose",
                 )
             }
         }
 
         item {
-            LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp, material = NavigationGlassMaterial.RegularMedium) {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
                 Row(
                     modifier = Modifier.fillMaxWidth().clickable { showQr = !showQr },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("联系作者 · QQ $AUTHOR_QQ", style = IosTypography.headline, fontWeight = FontWeight.SemiBold, color = colors.content)
+                        Text("联系作者 · QQ $AUTHOR_QQ", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content)
                         Text(
                             if (qqCopied) "已复制 QQ 号 $AUTHOR_QQ" else "点击展开二维码，或复制 QQ 反馈问题",
-                            style = IosTypography.footnote,
-                            color = if (qqCopied) Color(0xFF10B981) else colors.secondaryContent,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (qqCopied) palette.success else palette.secondaryContent,
                         )
                     }
-                    GlasmioButton(
-                        size = GlasmioButtonSize.Small,
+                    LiquidActionButton(
+                        compact = true,
                         onClick = {
                             val cm = context.getSystemService(ClipboardManager::class.java)
                             cm?.setPrimaryClip(ClipData.newPlainText("author_qq", AUTHOR_QQ))
                             qqCopied = true
                         },
-                    ) { Text("复制") }
+                    ) { Text("复制", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
                     Spacer(Modifier.width(8.dp))
-                    SfIcon(
-                        systemName = if (showQr) "chevron.up" else "qrcode",
+                    Icon(
+                        imageVector = if (showQr) Icons.Rounded.ExpandLess else Icons.Rounded.QrCode2,
                         contentDescription = "二维码",
-                        size = 18.dp,
-                        tint = colors.accent,
+                        tint = palette.accent,
+                        modifier = Modifier.size(22.dp),
                     )
                 }
                 AnimatedVisibility(visible = showQr) {
@@ -924,7 +880,7 @@ fun AboutSheet(visible: Boolean, onDismiss: () -> Unit) {
                         Surface(
                             shape = ContinuousRoundedRectangle(18.dp),
                             color = Color.White,
-                            border = BorderStroke(1.dp, colors.separator),
+                            border = BorderStroke(1.dp, palette.separator),
                         ) {
                             Image(
                                 painter = painterResource(id = R.drawable.qq_contact_qr),
@@ -936,8 +892,8 @@ fun AboutSheet(visible: Boolean, onDismiss: () -> Unit) {
                         Spacer(Modifier.height(8.dp))
                         Text(
                             "QQ 扫一扫添加作者（$AUTHOR_QQ）",
-                            style = IosTypography.footnote,
-                            color = colors.secondaryContent,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryContent,
                         )
                     }
                 }
@@ -948,7 +904,7 @@ fun AboutSheet(visible: Boolean, onDismiss: () -> Unit) {
 
 @Composable
 private fun CreditRow(name: String, license: String, desc: String, url: String) {
-    val colors = GlasmioTheme.colors
+    val palette = LocalFreezerPalette.current
     val context = LocalContext.current
     Row(
         modifier = Modifier
@@ -958,40 +914,39 @@ private fun CreditRow(name: String, license: String, desc: String, url: String) 
     ) {
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(name, style = IosTypography.headline, fontWeight = FontWeight.SemiBold, color = colors.content)
-                Text(license, style = IosTypography.caption1, color = colors.accent, fontWeight = FontWeight.Medium)
+                Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content)
+                Text(license, style = MaterialTheme.typography.labelSmall, color = palette.accent, fontWeight = FontWeight.Medium)
             }
             Spacer(Modifier.height(2.dp))
-            Text(desc, style = IosTypography.footnote, color = colors.secondaryContent)
+            Text(desc, style = MaterialTheme.typography.bodySmall, color = palette.secondaryContent)
         }
         Spacer(Modifier.width(8.dp))
-        SfIcon("arrow.up.right", null, size = 13.dp, tint = colors.accent)
+        Icon(Icons.Rounded.OpenInNew, null, tint = palette.accent, modifier = Modifier.size(16.dp))
     }
 }
 
-/** Copyright & Disclaimer Sheet powered by GlasmioBottomSheet. */
 @Composable
 fun LegalSheet(visible: Boolean, onDismiss: () -> Unit) {
-    val colors = GlasmioTheme.colors
-    FreezerGlasmioSheet(visible = visible, title = "版权与免责声明", onDismiss = onDismiss) {
+    val palette = LocalFreezerPalette.current
+    FreezerModalSheet(visible = visible, title = "版权与免责声明", onDismiss = onDismiss) {
         item {
-            LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp, material = NavigationGlassMaterial.RegularMedium) {
-                Text("版权声明", style = IosTypography.headline, fontWeight = FontWeight.Bold, color = colors.content)
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Text("版权声明", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
                 Spacer(Modifier.height(6.dp))
-                Text(COPYRIGHT_TEXT, style = IosTypography.subheadline, lineHeight = 21.sp, color = colors.secondaryContent)
+                Text(COPYRIGHT_TEXT, style = MaterialTheme.typography.bodyMedium, lineHeight = 21.sp, color = palette.secondaryContent)
             }
         }
         item {
-            LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp, material = NavigationGlassMaterial.RegularMedium) {
-                Text("免责声明", style = IosTypography.headline, fontWeight = FontWeight.Bold, color = colors.content)
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Text("免责声明", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "1. 本软件需要 Root 权限运行底层守护进程，不会修改系统分区文件，卸载软件并重启设备即可完全恢复系统原状。\n\n" +
                         "2. 核心系统组件与高优先级进程已在底层硬编码保护，但不同 ROM 与内核存在差异，若出现应用消息延迟或异常，请将对应应用调整为「自由运行」或点击「一键全部解冻」。\n\n" +
                         "3. 本软件仅在本地采集功耗与进程状态，不上传任何个人隐私数据。使用本软件即表示您已阅读并同意以上条款并自行承担 Root 操作风险。",
-                    style = IosTypography.subheadline,
+                    style = MaterialTheme.typography.bodyMedium,
                     lineHeight = 21.sp,
-                    color = colors.secondaryContent,
+                    color = palette.secondaryContent,
                 )
             }
         }

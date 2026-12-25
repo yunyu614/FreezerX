@@ -48,8 +48,6 @@ import androidx.compose.ui.unit.dp
 import com.kyant.capsule.ContinuousRoundedRectangle
 import dev.freezerx.app.power.AppUsageSlice
 import dev.freezerx.app.power.PowerSample
-import io.github.neoruaa.glasmio.core.GlasmioTheme
-import io.github.neoruaa.glasmio.core.IosTypography
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -83,7 +81,7 @@ fun PowerTimelineChart(
         label = "curveReveal",
     )
 
-    val colors = GlasmioTheme.colors
+    val colors = LocalFreezerPalette.current
     val dark = LocalFreezerDark.current
     val powerColor = colors.accent
     val batteryColor = Color(0xFF10B981)
@@ -119,7 +117,7 @@ fun PowerTimelineChart(
                                 append(" · ")
                                 append(if (activeSample.screenOn) (fgName ?: "亮屏") else "息屏待机")
                             },
-                            style = IosTypography.footnote,
+                            style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.content,
                             maxLines = 1,
@@ -134,14 +132,14 @@ fun PowerTimelineChart(
                                 activeSample.tempDeciC / 10.0,
                                 activeSample.frozenCount,
                             ),
-                            style = IosTypography.caption1,
+                            style = MaterialTheme.typography.labelSmall,
                             color = colors.secondaryContent,
                         )
                     }
                     if (selectedIdx != null) {
                         Text(
                             "拖动查看中",
-                            style = IosTypography.caption1,
+                            style = MaterialTheme.typography.labelSmall,
                             color = powerColor,
                             fontWeight = FontWeight.Medium,
                         )
@@ -162,7 +160,7 @@ fun PowerTimelineChart(
             ) {
                 Text(
                     "正在采集实时曲线数据（约 5 秒后呈现）…",
-                    style = IosTypography.footnote,
+                    style = MaterialTheme.typography.bodySmall,
                     color = colors.secondaryContent,
                 )
             }
