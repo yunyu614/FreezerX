@@ -93,8 +93,29 @@ private data class MemorySnapshot(
     val swapTotalKb: Long = 0L,
     val swapFreeKb: Long = 0L,
 ) {
-    val ramUsedKb: Long get() = (ramTotalKb - ramAvailableKb).coerceAtLeast(0L)
-    val ramRatio: Float get() = if (ramTotalKb > 0L) (ramUsedKb.toFloat() / ramTotalKb.toFloat()).coerceIn(0f, 1f) else 0f
+    /** Aligns kernel MemTotal (which excludes GPU/TEE/modem reserved RAM) to standard hardware tiers across all OEMs. */
+    val nominalRamTotalKb: Long
+        get() {
+            if (ramTotalKb <= 0L) return 0L
+            val gib = ramTotalKb / (1024.0 * 1024.0)
+            val standardGb = listOf(2, 3, 4, 6, 8, 12, 16, 18, 24, 32, 48, 64)
+            val matched = standardGb.firstOrNull { it >= gib && (it - gib) <= 3.5 }
+                ?: kotlin.math.ceil(gib).toInt().coerceAtLeast(1)
+            return matched.toLong() * 1024L * 1024L
+        }
+
+    val ramUsedKb: Long
+        get() {
+            val total = nominalRamTotalKb
+            return if (total > 0L) (total - ramAvailableKb).coerceIn(0L, total) else 0L
+        }
+
+    val ramRatio: Float
+        get() {
+            val total = nominalRamTotalKb
+            return if (total > 0L) (ramUsedKb.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+        }
+
     val swapUsedKb: Long get() = (swapTotalKb - swapFreeKb).coerceAtLeast(0L)
     val swapRatio: Float get() = if (swapTotalKb > 0L) (swapUsedKb.toFloat() / swapTotalKb.toFloat()).coerceIn(0f, 1f) else 0f
 }
@@ -115,10 +136,17 @@ private fun readProcMemInfo(): MemorySnapshot = runCatching {
     MemorySnapshot(memTotal, memAvail, swapTotal, swapFree)
 }.getOrDefault(MemorySnapshot())
 
-private fun formatGb(kib: Long): String = when {
+private fun formatGb(kib: Long, trimWhole: Boolean = false): String = when {
     kib <= 0L -> "0 MB"
     kib < 1024L * 1024L -> String.format(Locale.US, "%.0f MB", kib / 1024.0)
-    else -> String.format(Locale.US, "%.1f GB", kib / (1024.0 * 1024.0))
+    else -> {
+        val gb = kib / (1024.0 * 1024.0)
+        if (trimWhole && abs(gb - kotlin.math.round(gb)) < 0.08) {
+            String.format(Locale.US, "%.0f GB", kotlin.math.round(gb))
+        } else {
+            String.format(Locale.US, "%.1f GB", gb)
+        }
+    }
 }
 
 internal fun formatMemory(kib: Long): String = when {
@@ -399,8 +427,12 @@ private fun MemoryOverviewCard(mem: MemorySnapshot) {
         Text("内存与虚拟内存", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
         Spacer(Modifier.height(12.dp))
         MemoryUsageBarRow(
-            label = "物理内存 (RAM)",
-            detail = if (mem.ramTotalKb > 0L) "${formatGb(mem.ramUsedKb)} / ${formatGb(mem.ramTotalKb)} · $ramPct%" else "读取中…",
+            label = "运行内存 (RAM)",
+            detail = if (mem.nominalRamTotalKb > 0L) {
+                "${formatGb(mem.ramUsedKb)} / ${formatGb(mem.nominalRamTotalKb, trimWhole = true)} · $ramPct%"
+            } else {
+                "读取中…"
+            },
             ratio = mem.ramRatio,
             barColor = when {
                 ramPct >= 85 -> Color(0xFFFF453A)
@@ -410,8 +442,12 @@ private fun MemoryOverviewCard(mem: MemorySnapshot) {
         )
         Spacer(Modifier.height(12.dp))
         MemoryUsageBarRow(
-            label = "虚拟内存 (Swap / ZRAM)",
-            detail = if (mem.swapTotalKb > 0L) "${formatGb(mem.swapUsedKb)} / ${formatGb(mem.swapTotalKb)} · $swapPct%" else "未启用",
+            label = "虚拟内存 (ZRAM / 扩展)",
+            detail = if (mem.swapTotalKb > 0L) {
+                "${formatGb(mem.swapUsedKb)} / ${formatGb(mem.swapTotalKb, trimWhole = true)} · $swapPct%"
+            } else {
+                "未启用"
+            },
             ratio = mem.swapRatio,
             barColor = when {
                 swapPct >= 85 -> palette.warning
