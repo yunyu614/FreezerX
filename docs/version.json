@@ -1,6 +1,6 @@
 {
-  "versionName": "1.1.0",
-  "versionCode": 110,
-  "changelog": "• 全新切换至轻量低功耗 Kyant0/AndroidLiquidGlass 液态玻璃引擎，安装包瘦身至 ~3.7 MB，滑动与切换丝滑流畅\n• 彻底修复托管页空列表点击穿透设置页问题，并在授权后自动重载应用列表\n• 引导页与权限中心全面适配多厂商（小米/OPPO/vivo/华为/三星/原生），新增自启动与电池无限制策略快捷引导\n• 修复唤醒榜一直为空的问题，并大幅充实实时运行日志（冻结、唤醒、豁免与 eBPF 启动明细）\n• 重写新手使用教程、更新开源致谢与版权免责声明，精简微胶囊文案",
-  "downloadUrl": "https://github.com/yunyu614/FreezerX/releases/download/v1.1.0/FreezerX-v1.1.0-release.apk"
+  "versionName": "1.1.1",
+  "versionCode": 111,
+  "changelog": "• 重构首次启动与权限管理中心排版，收拢为「核心权限 / 保活与增强」两张极简分组卡，整齐清晰\n• 读取应用列表支持调用国产系统原生动态授权弹窗（GET_INSTALLED_APPS），不支持时自动跳转系统权限页兜底\n• 移除官网顶部悬浮栏，优化手机端阅读体验",
+  "downloadUrl": "https://github.com/yunyu614/FreezerX/releases/download/v1.1.1/FreezerX-v1.1.1-release.apk"
 }

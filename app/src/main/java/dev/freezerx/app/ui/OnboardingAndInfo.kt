@@ -40,10 +40,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -69,6 +76,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -95,7 +103,8 @@ const val AUTHOR_QQ = "13928487"
 const val GITHUB_URL = "https://github.com/yunyu614/FreezerX"
 const val AFDIAN_URL = "https://afdian.com/a/liancan"
 const val BACKDROP_URL = "https://github.com/Kyant0/AndroidLiquidGlass"
-const val APP_VERSION = "1.1.0"
+const val APP_VERSION = "1.1.1"
+private const val PERM_GET_INSTALLED_APPS = "com.android.permission.GET_INSTALLED_APPS"
 
 const val COPYRIGHT_TEXT =
     "Copyright © 2026 $AUTHOR_NAME. All Rights Reserved.\n" +
@@ -326,6 +335,7 @@ fun OnboardingFlow(
     }
     var overlayOk by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var batteryOk by remember { mutableStateOf(OemPermissionNavigator.isIgnoringBatteryOptimizations(context)) }
+    var autoStartVisited by rememberSaveable { mutableStateOf(false) }
     var appListChecked by remember {
         mutableStateOf(runCatching { context.packageManager.getInstalledApplications(0).size > 5 }.getOrDefault(false))
     }
@@ -347,6 +357,14 @@ fun OnboardingFlow(
 
     val reqNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         notifyGranted = granted
+    }
+    val reqAppList = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val count = runCatching { context.packageManager.getInstalledApplications(0).size }.getOrDefault(0)
+        if (granted || count > 5) {
+            appListChecked = true
+        } else {
+            OemPermissionNavigator.openAppListPermission(context)
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -381,71 +399,86 @@ fun OnboardingFlow(
                         }
                     }
 
-                    1 -> Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        PermissionSetupCard(
-                            title = "Root 权限（必选）",
-                            subtitle = "驱动原生 eBPF 守护进程、cgroup v2 冻结与底层电池健康读取",
-                            status = if (hasRoot) "已就绪" else "待授权",
-                            done = hasRoot,
-                            actionLabel = "请求 Root",
-                            onAction = { rootController.requestRootAndStart() },
-                        )
-                        PermissionSetupCard(
-                            title = "读取应用列表（必选）",
-                            subtitle = "识别已安装应用与图标；若点击无系统弹窗，将自动跳转权限页供您手动开启",
-                            status = if (appListChecked) "已授权" else "待开启",
-                            done = appListChecked,
-                            actionLabel = "前往权限页开启",
-                            onAction = {
-                                val count = runCatching { context.packageManager.getInstalledApplications(0).size }.getOrDefault(0)
-                                if (count > 5) {
-                                    appListChecked = true
-                                } else {
-                                    OemPermissionNavigator.openAppListPermission(context)
-                                }
-                            },
-                        )
-                        PermissionSetupCard(
-                            title = "系统省电策略 / 电池无限制（推荐）",
-                            subtitle = "避免系统在息屏时杀掉 FreezerX 导致功耗采样中断",
-                            status = if (batteryOk) "已设为无限制" else "建议开启",
-                            done = batteryOk,
-                            actionLabel = "设为无限制",
-                            onAction = { OemPermissionNavigator.openBatteryOptimization(context) },
-                        )
-                        PermissionSetupCard(
-                            title = "允许自启动（各厂商自行开启）",
-                            subtitle = "适配小米/OPPO/vivo/华为/三星等系统，部分系统无法自动检测状态，请按需手动打开",
-                            status = "手动设置",
-                            done = false,
-                            actionLabel = "前往自启动设置",
-                            onAction = { OemPermissionNavigator.openAutoStartSettings(context) },
-                        )
-                        PermissionSetupCard(
-                            title = "通知权限（推荐）",
-                            subtitle = "用于通知栏实时功耗监控与息屏异常耗电告警",
-                            status = if (notifyGranted) "已授权" else "未授权",
-                            done = notifyGranted,
-                            actionLabel = "授予通知权限",
-                            onAction = {
-                                if (Build.VERSION.SDK_INT >= 33) reqNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            },
-                        )
-                        PermissionSetupCard(
-                            title = "悬浮窗权限（可选）",
-                            subtitle = "用于在前摄镜头上方显示极简磨砂功耗微胶囊",
-                            status = if (overlayOk) "已授权" else "可选",
-                            done = overlayOk,
-                            actionLabel = "前往开启",
-                            onAction = {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                    )
-                                }
-                            },
-                        )
+                    1 -> Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        PermissionGroupCard(title = "核心权限（必选）") {
+                            PermissionCompactRow(
+                                icon = Icons.Rounded.Security,
+                                title = "Root 权限",
+                                subtitle = "驱动原生 eBPF 与冻结守护",
+                                granted = hasRoot,
+                                actionLabel = "授权",
+                                showDivider = true,
+                                onAction = { rootController.requestRootAndStart() },
+                            )
+                            PermissionCompactRow(
+                                icon = Icons.Rounded.Apps,
+                                title = "读取应用列表",
+                                subtitle = "识别已安装应用与图标",
+                                granted = appListChecked,
+                                actionLabel = "授权",
+                                showDivider = false,
+                                onAction = {
+                                    val count = runCatching { context.packageManager.getInstalledApplications(0).size }.getOrDefault(0)
+                                    if (count > 5) {
+                                        appListChecked = true
+                                    } else {
+                                        reqAppList.launch(PERM_GET_INSTALLED_APPS)
+                                    }
+                                },
+                            )
+                        }
+
+                        PermissionGroupCard(title = "保活与增强（推荐）") {
+                            PermissionCompactRow(
+                                icon = Icons.Rounded.BatteryChargingFull,
+                                title = "电池无限制",
+                                subtitle = "防止息屏采样被系统清理",
+                                granted = batteryOk,
+                                actionLabel = "去开启",
+                                showDivider = true,
+                                onAction = { OemPermissionNavigator.openBatteryOptimization(context) },
+                            )
+                            PermissionCompactRow(
+                                icon = Icons.Rounded.PowerSettingsNew,
+                                title = "允许自启动",
+                                subtitle = "各厂商请自行前往开启",
+                                granted = false,
+                                actionLabel = if (autoStartVisited) "已前往" else "去设置",
+                                mutedAction = autoStartVisited,
+                                showDivider = true,
+                                onAction = {
+                                    autoStartVisited = true
+                                    OemPermissionNavigator.openAutoStartSettings(context)
+                                },
+                            )
+                            PermissionCompactRow(
+                                icon = Icons.Rounded.Notifications,
+                                title = "通知权限",
+                                subtitle = "实时功耗通知栏与异常告警",
+                                granted = notifyGranted,
+                                actionLabel = "去开启",
+                                showDivider = true,
+                                onAction = {
+                                    if (Build.VERSION.SDK_INT >= 33) reqNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                },
+                            )
+                            PermissionCompactRow(
+                                icon = Icons.Rounded.Layers,
+                                title = "悬浮窗权限",
+                                subtitle = "顶部极简磨砂功耗微胶囊",
+                                granted = overlayOk,
+                                actionLabel = "去开启",
+                                showDivider = false,
+                                onAction = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
+                                    }
+                                },
+                            )
+                        }
                     }
 
                     else -> Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -569,32 +602,88 @@ fun OnboardingFlow(
 }
 
 @Composable
-private fun PermissionSetupCard(
+private fun PermissionGroupCard(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    val palette = LocalFreezerPalette.current
+    Column {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.secondaryContent,
+            modifier = Modifier.padding(start = 10.dp, bottom = 6.dp),
+        )
+        LiquidGlassCard(radius = 24.dp, contentPadding = 6.dp) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun PermissionCompactRow(
+    icon: ImageVector,
     title: String,
     subtitle: String,
-    status: String,
-    done: Boolean,
+    granted: Boolean,
     actionLabel: String,
+    mutedAction: Boolean = false,
+    showDivider: Boolean,
     onAction: () -> Unit,
 ) {
     val palette = LocalFreezerPalette.current
-    LiquidGlassCard(radius = 20.dp, contentPadding = 16.dp) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content, modifier = Modifier.weight(1f))
-            Text(
-                status,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (done) palette.success else palette.accent,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.secondaryContent)
-        if (!done) {
-            Spacer(Modifier.height(10.dp))
-            LiquidActionButton(onClick = onAction, compact = true) {
-                Text(actionLabel, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    Column {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(ContinuousRoundedRectangle(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    shape = ContinuousRoundedRectangle(10.dp),
+                    color = (if (granted) palette.success else palette.accent).copy(alpha = 0.14f),
+                    modifier = Modifier.fillMaxSize(),
+                ) {}
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (granted) palette.success else palette.accent,
+                    modifier = Modifier.size(18.dp),
+                )
             }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = palette.content)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.secondaryContent)
+            }
+            Spacer(Modifier.width(10.dp))
+            if (granted) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(Icons.Rounded.CheckCircle, null, tint = palette.success, modifier = Modifier.size(16.dp))
+                    Text("已开启", style = MaterialTheme.typography.labelMedium, color = palette.success, fontWeight = FontWeight.SemiBold)
+                }
+            } else {
+                LiquidActionButton(
+                    onClick = onAction,
+                    prominent = !mutedAction,
+                    compact = true,
+                ) {
+                    Text(actionLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                color = palette.separator,
+                modifier = Modifier.padding(start = 56.dp, end = 10.dp),
+            )
         }
     }
 }
@@ -611,6 +700,7 @@ fun PermissionsSheet(visible: Boolean, rootController: RootFreezerController, on
     }
     var overlayOk by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var batteryOk by remember { mutableStateOf(OemPermissionNavigator.isIgnoringBatteryOptimizations(context)) }
+    var autoStartVisited by rememberSaveable { mutableStateOf(false) }
     var appListCount by remember {
         mutableIntStateOf(runCatching { context.packageManager.getInstalledApplications(0).size }.getOrDefault(0))
     }
@@ -629,74 +719,87 @@ fun PermissionsSheet(visible: Boolean, rootController: RootFreezerController, on
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val reqNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { notifyOk = it }
+    val reqAppList = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val count = runCatching { context.packageManager.getInstalledApplications(0).size }.getOrDefault(0)
+        appListCount = count
+        if (!granted && count <= 5) {
+            OemPermissionNavigator.openAppListPermission(context)
+        }
+    }
 
     FreezerModalSheet(visible = visible, title = "权限管理中心", onDismiss = onDismiss) {
         item {
-            PermissionSetupCard(
-                title = "Root 权限",
-                subtitle = "驱动独立 eBPF 守护进程与 cgroup v2 冻结",
-                status = if (hasRoot) "已授权" else "未授权",
-                done = hasRoot,
-                actionLabel = "重新请求 Root",
-                onAction = { rootController.requestRootAndStart() },
-            )
+            PermissionGroupCard(title = "核心权限（必选）") {
+                PermissionCompactRow(
+                    icon = Icons.Rounded.Security,
+                    title = "Root 权限",
+                    subtitle = "驱动原生 eBPF 与 cgroup v2 冻结",
+                    granted = hasRoot,
+                    actionLabel = "授权",
+                    showDivider = true,
+                    onAction = { rootController.requestRootAndStart() },
+                )
+                PermissionCompactRow(
+                    icon = Icons.Rounded.Apps,
+                    title = "读取应用列表",
+                    subtitle = "当前可见 $appListCount 个应用",
+                    granted = appListCount > 5,
+                    actionLabel = "授权",
+                    showDivider = false,
+                    onAction = { reqAppList.launch(PERM_GET_INSTALLED_APPS) },
+                )
+            }
         }
         item {
-            PermissionSetupCard(
-                title = "读取应用列表",
-                subtitle = "当前可见应用数：$appListCount（若数量异常偏少请前往系统权限页放行）",
-                status = if (appListCount > 5) "正常" else "受限",
-                done = appListCount > 5,
-                actionLabel = "前往应用权限页",
-                onAction = { OemPermissionNavigator.openAppListPermission(context) },
-            )
-        }
-        item {
-            PermissionSetupCard(
-                title = "系统省电策略 / 电池无限制",
-                subtitle = "防止息屏或长时间待机后功耗记录与微胶囊被系统回收",
-                status = if (batteryOk) "已设无限制" else "建议开启",
-                done = batteryOk,
-                actionLabel = "前往电池策略设置",
-                onAction = { OemPermissionNavigator.openBatteryOptimization(context) },
-            )
-        }
-        item {
-            PermissionSetupCard(
-                title = "允许自启动（多厂商手动设置）",
-                subtitle = "各厂商入口不同且无法统一检测状态，建议前往系统自启动管理手动开启",
-                status = "手动设置",
-                done = false,
-                actionLabel = "前往自启动管理",
-                onAction = { OemPermissionNavigator.openAutoStartSettings(context) },
-            )
-        }
-        item {
-            PermissionSetupCard(
-                title = "通知权限",
-                subtitle = "常驻通知栏监控与息屏异常耗电告警",
-                status = if (notifyOk) "已授权" else "未授权",
-                done = notifyOk,
-                actionLabel = "授予通知权限",
-                onAction = { if (Build.VERSION.SDK_INT >= 33) reqNotify.launch(Manifest.permission.POST_NOTIFICATIONS) },
-            )
-        }
-        item {
-            PermissionSetupCard(
-                title = "悬浮窗权限",
-                subtitle = "顶部极简磨砂功耗微胶囊",
-                status = if (overlayOk) "已授权" else "未授权",
-                done = overlayOk,
-                actionLabel = "前往开启",
-                onAction = {
-                    runCatching {
-                        context.startActivity(
-                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    }
-                },
-            )
+            PermissionGroupCard(title = "保活与增强（推荐）") {
+                PermissionCompactRow(
+                    icon = Icons.Rounded.BatteryChargingFull,
+                    title = "电池无限制",
+                    subtitle = "防止息屏采样被系统清理",
+                    granted = batteryOk,
+                    actionLabel = "去开启",
+                    showDivider = true,
+                    onAction = { OemPermissionNavigator.openBatteryOptimization(context) },
+                )
+                PermissionCompactRow(
+                    icon = Icons.Rounded.PowerSettingsNew,
+                    title = "允许自启动",
+                    subtitle = "各厂商入口不同，请自行开启",
+                    granted = false,
+                    actionLabel = if (autoStartVisited) "已前往" else "去设置",
+                    mutedAction = autoStartVisited,
+                    showDivider = true,
+                    onAction = {
+                        autoStartVisited = true
+                        OemPermissionNavigator.openAutoStartSettings(context)
+                    },
+                )
+                PermissionCompactRow(
+                    icon = Icons.Rounded.Notifications,
+                    title = "通知权限",
+                    subtitle = "实时功耗通知栏与异常告警",
+                    granted = notifyOk,
+                    actionLabel = "去开启",
+                    showDivider = true,
+                    onAction = { if (Build.VERSION.SDK_INT >= 33) reqNotify.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                )
+                PermissionCompactRow(
+                    icon = Icons.Rounded.Layers,
+                    title = "悬浮窗权限",
+                    subtitle = "顶部极简磨砂功耗微胶囊",
+                    granted = overlayOk,
+                    actionLabel = "去开启",
+                    showDivider = false,
+                    onAction = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    },
+                )
+            }
         }
     }
 }

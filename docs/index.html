@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FreezerX v1.1.0 — 原生 eBPF 后台智冻与液态玻璃能效中心</title>
+  <title>FreezerX v1.1.1 — 原生 eBPF 后台智冻与液态玻璃能效中心</title>
   <style>
     :root {
       --bg: #f3ede4;
@@ -52,31 +52,18 @@
         radial-gradient(560px circle at 88% 18%, rgba(0, 122, 255, 0.14), transparent 58%),
         radial-gradient(600px circle at 50% 92%, rgba(16, 185, 129, 0.12), transparent 60%);
     }
-    .wrap { max-width: 1000px; margin: 0 auto; padding: 18px 18px 80px; }
+    .wrap { max-width: 1000px; margin: 0 auto; padding: 28px 18px 80px; }
 
-    /* Floating Liquid Glass Navbar */
-    nav {
-      position: sticky; top: 14px; z-index: 20;
-      display: flex; align-items: center; justify-content: space-between; gap: 12px;
-      padding: 10px 16px; border-radius: 999px;
-      background: var(--glass); border: 1px solid var(--border);
-      backdrop-filter: blur(24px) saturate(160%); -webkit-backdrop-filter: blur(24px) saturate(160%);
-      box-shadow: var(--shadow); margin-bottom: 36px;
+    /* Non-sticky minimal top brand header (scrolls away cleanly, never blocks reading) */
+    .top-brand {
+      display: flex; align-items: center; justify-content: center; gap: 9px;
+      font-weight: 800; font-size: 18px; letter-spacing: -0.3px; margin-bottom: 18px;
     }
-    .brand { display: flex; align-items: center; gap: 9px; font-weight: 800; font-size: 17px; letter-spacing: -0.3px; }
     .brand-dot {
       width: 10px; height: 10px; border-radius: 50%;
       background: linear-gradient(135deg, #007aff, #10b981);
       box-shadow: 0 0 12px rgba(0, 122, 255, 0.55);
     }
-    .nav-links { display: flex; align-items: center; gap: 16px; }
-    .nav-links a { color: var(--muted); text-decoration: none; font-size: 14px; font-weight: 500; white-space: nowrap; }
-    .nav-links a:hover { color: var(--accent); }
-    .nav-cta {
-      padding: 7px 15px; border-radius: 999px;
-      background: var(--accent); color: #fff !important; font-size: 13px !important; font-weight: 600 !important;
-    }
-    @media (max-width: 600px) { .hide-sm { display: none; } }
 
     /* Hero */
     .hero { text-align: center; padding: 8px 0 32px; }
@@ -159,25 +146,16 @@
 <body>
   <div class="silk-bg"></div>
   <div class="wrap">
-    <nav>
-      <div class="brand"><span class="brand-dot"></span>FreezerX</div>
-      <div class="nav-links">
-        <a href="#features" class="hide-sm">核心能力</a>
-        <a href="#oems" class="hide-sm">多厂商适配</a>
-        <a href="#credits" class="hide-sm">开源致谢</a>
-        <a href="https://afdian.com/a/liancan" class="hide-sm">获取 Pro</a>
-        <a class="nav-cta" href="https://github.com/yunyu614/FreezerX/releases/download/v1.1.0/FreezerX-v1.1.0-release.apk">下载 v1.1.0</a>
-      </div>
-    </nav>
+    <div class="top-brand"><span class="brand-dot"></span>FreezerX</div>
 
     <section class="hero">
-      <div class="pill">v1.1.0 正式发布 · 轻量液态玻璃 UI · ~3.7 MB 极速小包</div>
+      <div class="pill">v1.1.1 正式发布 · 轻量液态玻璃 UI · ~3.7 MB 极速小包</div>
       <h1>静默压制后台<br />实时洞察整机能效</h1>
       <p class="hero-sub">
         面向 Android 12–17 的原生 C + eBPF 后台智冻与功耗分析中心。无需 LSPosed、无需刷第三方内核，授予 Root 权限 1 秒激活。
       </p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/yunyu614/FreezerX/releases/download/v1.1.0/FreezerX-v1.1.0-release.apk">直接下载 APK (v1.1.0)</a>
+        <a class="btn btn-primary" href="https://github.com/yunyu614/FreezerX/releases/download/v1.1.1/FreezerX-v1.1.1-release.apk">直接下载 APK (v1.1.1)</a>
         <a class="btn btn-glass" href="https://github.com/yunyu614/FreezerX/releases/latest">GitHub Releases</a>
         <a class="btn btn-glass" href="https://afdian.com/a/liancan">爱发电获取 Pro</a>
       </div>
