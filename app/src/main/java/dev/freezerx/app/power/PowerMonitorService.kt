@@ -56,6 +56,9 @@ class PowerMonitorService : Service() {
             return START_NOT_STICKY
         }
         startForeground(NOTIFY_ID, buildNotification(monitor.state.value))
+        // Ensure RootFreezerController is alive whenever the service is revived in a fresh process,
+        // so the micro-capsule & notification never get stuck showing ❄0 with a null snapshot.
+        dev.freezerx.app.root.RootFreezerController.get(this).startAsync()
         if (monitor.state.value.overlayEnabled && !FloatingPowerOverlay.isShowing) {
             FloatingPowerOverlay.show(this)
         }
@@ -66,6 +69,9 @@ class PowerMonitorService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(ticker)
+        if (!monitor.state.value.overlayEnabled) {
+            FloatingPowerOverlay.hide()
+        }
         super.onDestroy()
     }
 
@@ -187,6 +193,7 @@ class PowerMonitorService : Service() {
 
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        dev.freezerx.app.root.RootFreezerController.get(context).startAsync()
         val channel = ClientChannel.get()
         when (intent.action) {
             ACTION_TOGGLE_MASTER -> {
@@ -209,7 +216,8 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
         dev.freezerx.app.root.RootFreezerController.get(context).startAsync()
-        if (PowerMonitor.get(context).state.value.notificationEnabled) {
+        val st = PowerMonitor.get(context).state.value
+        if (st.notificationEnabled || st.overlayEnabled) {
             runCatching { PowerMonitorService.start(context) }
         }
     }

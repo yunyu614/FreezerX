@@ -145,31 +145,36 @@ class PowerMonitor private constructor(private val context: Context) {
     fun ingestDaemonPowerLog() {
         val file = java.io.File("/data/adb/freezerx/power_samples.csv")
         if (!file.canRead()) return
+        runCatching {
+            file.useLines { lines -> ingestDaemonPowerLines(lines) }
+        }
+    }
+
+    /** Ingests daemon CSV lines read via Root (works even when /data/adb is not app-readable). */
+    fun ingestDaemonPowerLines(lines: Sequence<String>) {
         val lastIngested = prefs.getLong(KEY_LAST_DAEMON_TS, 0L)
         var maxTs = lastIngested
         runCatching {
-            file.useLines { lines ->
-                for (line in lines) {
-                    val p = line.split(',')
-                    if (p.size < 9) continue
-                    val ts = p[0].toLongOrNull() ?: continue
-                    if (ts <= lastIngested) continue
-                    db.insertSample(
-                        PowerSample(
-                            timestamp = ts,
-                            level = p[1].toIntOrNull() ?: 0,
-                            powerMw = p[2].toIntOrNull() ?: 0,
-                            currentMa = p[3].toIntOrNull() ?: 0,
-                            voltageMv = p[4].toIntOrNull() ?: 3850,
-                            tempDeciC = p[5].toIntOrNull() ?: 300,
-                            screenOn = p[6] == "1",
-                            charging = p[7] == "1",
-                            foregroundPackage = null,
-                            frozenCount = p[8].toIntOrNull() ?: 0,
-                        ),
-                    )
-                    if (ts > maxTs) maxTs = ts
-                }
+            for (line in lines) {
+                val p = line.split(',')
+                if (p.size < 9) continue
+                val ts = p[0].toLongOrNull() ?: continue
+                if (ts <= lastIngested) continue
+                db.insertSample(
+                    PowerSample(
+                        timestamp = ts,
+                        level = p[1].toIntOrNull() ?: 0,
+                        powerMw = p[2].toIntOrNull() ?: 0,
+                        currentMa = p[3].toIntOrNull() ?: 0,
+                        voltageMv = p[4].toIntOrNull() ?: 3850,
+                        tempDeciC = p[5].toIntOrNull() ?: 300,
+                        screenOn = p[6] == "1",
+                        charging = p[7] == "1",
+                        foregroundPackage = null,
+                        frozenCount = p[8].toIntOrNull() ?: 0,
+                    ),
+                )
+                if (ts > maxTs) maxTs = ts
             }
         }
         if (maxTs > lastIngested) prefs.edit().putLong(KEY_LAST_DAEMON_TS, maxTs).apply()

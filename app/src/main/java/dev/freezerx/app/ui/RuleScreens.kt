@@ -32,11 +32,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Terminal
@@ -78,6 +81,7 @@ import dev.freezerx.app.power.PowerLiveState
 import dev.freezerx.app.power.PowerMonitor
 import dev.freezerx.app.power.PowerMonitorService
 import dev.freezerx.app.root.RootFreezerController
+import dev.freezerx.common.config.GlobalPreset
 import dev.freezerx.common.config.ModuleConfig
 import dev.freezerx.common.ipc.CommandType
 import dev.freezerx.common.ipc.ControlCommand
@@ -92,6 +96,9 @@ import java.util.Locale
 
 private enum class SettingsSheetTarget {
     NONE,
+    POWER_PRESET,
+    SOCIAL_PUSH,
+    APPEARANCE,
     HELPER_MODULE,
     MONITORING,
     SCENE_SAFETY,
@@ -122,7 +129,10 @@ fun SettingsScreen(
     licenseManager: LicenseManager,
     chargingRelax: Boolean,
     dryRun: Boolean,
+    socialPushPackages: Set<String> = emptySet(),
     bottomPadding: Dp = 112.dp,
+    onSelectPreset: (GlobalPreset) -> Unit = {},
+    onToggleSocialPush: (String, Boolean) -> Unit = { _, _ -> },
     onToggleChargingRelax: (Boolean) -> Unit,
     onToggleDryRun: (Boolean) -> Unit,
     onThawAll: () -> Unit,
@@ -173,6 +183,137 @@ fun SettingsScreen(
     ActivationSheet(visible = activeSheet == SettingsSheetTarget.ACTIVATION, licenseState = licenseState, licenseManager = licenseManager) { activeSheet = SettingsSheetTarget.NONE }
     AboutSheet(visible = activeSheet == SettingsSheetTarget.ABOUT) { activeSheet = SettingsSheetTarget.NONE }
     LegalSheet(visible = activeSheet == SettingsSheetTarget.LEGAL) { activeSheet = SettingsSheetTarget.NONE }
+
+    val activePreset = remember(config.global) {
+        GlobalPreset.entries.firstOrNull { preset ->
+            val applied = preset.applyTo(config.global)
+            applied.backgroundDelayMs == config.global.backgroundDelayMs &&
+                applied.screenOffDelayMs == config.global.screenOffDelayMs
+        }
+    }
+
+    // Sheet: One-Tap Power Preset
+    FreezerModalSheet(
+        visible = activeSheet == SettingsSheetTarget.POWER_PRESET,
+        title = "一键省电方案",
+        onDismiss = { activeSheet = SettingsSheetTarget.NONE },
+    ) {
+        item {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Text(
+                    (activePreset ?: GlobalPreset.BALANCED).subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondaryContent,
+                )
+                Spacer(Modifier.height(14.dp))
+                LiquidSegmentedControl(
+                    items = GlobalPreset.entries,
+                    selected = activePreset ?: GlobalPreset.BALANCED,
+                    labelOf = { it.label },
+                    onSelect = { preset ->
+                        if (!licenseState.hasProAccess && preset == GlobalPreset.EXTREME) {
+                            activeSheet = SettingsSheetTarget.ACTIVATION
+                        } else {
+                            onSelectPreset(preset)
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    // Sheet: WeChat / QQ Push-Preserving Optimization
+    FreezerModalSheet(
+        visible = activeSheet == SettingsSheetTarget.SOCIAL_PUSH,
+        title = "微信 / QQ 保通知专项",
+        onDismiss = { activeSheet = SettingsSheetTarget.NONE },
+    ) {
+        item {
+            val wxOn = RootFreezerController.PKG_WECHAT in socialPushPackages
+            val qqOn = RootFreezerController.PKG_QQ in socialPushPackages
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                GlassSwitchLine(
+                    title = "微信专项压制",
+                    subtitle = if (licenseState.hasProAccess) "保留 :push 推送，退后台冻结小程序与冗余进程" else "Pro 功能（点击前往激活）",
+                    checked = wxOn,
+                    onCheckedChange = { on ->
+                        if (on && !licenseState.hasProAccess) {
+                            activeSheet = SettingsSheetTarget.ACTIVATION
+                        } else {
+                            onToggleSocialPush(RootFreezerController.PKG_WECHAT, on)
+                        }
+                    },
+                )
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
+                GlassSwitchLine(
+                    title = "QQ 专项压制",
+                    subtitle = if (licenseState.hasProAccess) "保留 :MSF 通道，退后台自动冻结多余子进程" else "Pro 功能（点击前往激活）",
+                    checked = qqOn,
+                    onCheckedChange = { on ->
+                        if (on && !licenseState.hasProAccess) {
+                            activeSheet = SettingsSheetTarget.ACTIVATION
+                        } else {
+                            onToggleSocialPush(RootFreezerController.PKG_QQ, on)
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    // Sheet: Appearance & Liquid Glass Wallpapers
+    FreezerModalSheet(
+        visible = activeSheet == SettingsSheetTarget.APPEARANCE,
+        title = "外观与背景主题",
+        onDismiss = { activeSheet = SettingsSheetTarget.NONE },
+    ) {
+        item {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Text("深浅外观模式", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content)
+                Spacer(Modifier.height(10.dp))
+                LiquidSegmentedControl(
+                    items = AppearanceMode.entries,
+                    selected = appearanceMode,
+                    labelOf = { it.label },
+                    onSelect = { appearanceStore.setMode(it) },
+                )
+                Spacer(Modifier.height(16.dp))
+                Text("液态玻璃背景壁纸（实时折射）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content)
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    for (preset in WallpaperPreset.entries) {
+                        val selected = preset == wallpaperPreset
+                        val shape = ContinuousRoundedRectangle(16.dp)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.clickable { appearanceStore.setWallpaper(preset) },
+                        ) {
+                            Surface(
+                                shape = shape,
+                                border = BorderStroke(
+                                    width = if (selected) 2.5.dp else 1.dp,
+                                    color = if (selected) palette.accent else Color.White.copy(alpha = if (dark) 0.22f else 0.7f),
+                                ),
+                                modifier = Modifier.size(width = 66.dp, height = 84.dp),
+                            ) {
+                                FreezerWallpaperCanvas(preset = preset, dark = dark)
+                            }
+                            Spacer(Modifier.height(5.dp))
+                            Text(
+                                preset.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) palette.accent else palette.secondaryContent,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // Sheet: Built-in Helper Module
     FreezerModalSheet(
@@ -471,51 +612,45 @@ fun SettingsScreen(
             PageLargeTitle("偏好设置")
         }
 
-        // Group 1: Appearance & Liquid Glass Wallpapers
-        item(key = "settings-appearance") {
-            LiquidGlassCard(radius = 28.dp, contentPadding = 18.dp) {
-                Text("外观与液态玻璃背景", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
-                Spacer(Modifier.height(12.dp))
-                LiquidSegmentedControl(
-                    items = AppearanceMode.entries,
-                    selected = appearanceMode,
-                    labelOf = { it.label },
-                    onSelect = { appearanceStore.setMode(it) },
+        // Group 1: Freezing Strategy
+        item(key = "settings-strategy") {
+            val wxOn = RootFreezerController.PKG_WECHAT in socialPushPackages
+            val qqOn = RootFreezerController.PKG_QQ in socialPushPackages
+            val socialSub = when {
+                wxOn && qqOn -> "微信已开 · QQ 已开"
+                wxOn -> "微信已开 · QQ 未开"
+                qqOn -> "微信未开 · QQ 已开"
+                else -> "均未开启 · 保留消息推送同时压制后台"
+            }
+            SettingsGlassSection(title = "冻结策略") {
+                SettingsNavLine(
+                    icon = Icons.Rounded.Bolt,
+                    title = "一键省电方案",
+                    subtitle = "${(activePreset ?: GlobalPreset.BALANCED).label} · 切后台 ${global.backgroundDelayMs / 1000}s / 熄屏 ${global.screenOffDelayMs / 1000}s",
+                    showDivider = true,
+                    onClick = { activeSheet = SettingsSheetTarget.POWER_PRESET },
                 )
-                Spacer(Modifier.height(14.dp))
-                Text("背景壁纸（实时折射）", style = MaterialTheme.typography.labelMedium, color = palette.secondaryContent)
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    for (preset in WallpaperPreset.entries) {
-                        val selected = preset == wallpaperPreset
-                        val shape = ContinuousRoundedRectangle(16.dp)
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.clickable { appearanceStore.setWallpaper(preset) },
-                        ) {
-                            Surface(
-                                shape = shape,
-                                border = BorderStroke(
-                                    width = if (selected) 2.5.dp else 1.dp,
-                                    color = if (selected) palette.accent else Color.White.copy(alpha = if (dark) 0.22f else 0.7f),
-                                ),
-                                modifier = Modifier.size(width = 66.dp, height = 84.dp),
-                            ) {
-                                FreezerWallpaperCanvas(preset = preset, dark = dark)
-                            }
-                            Spacer(Modifier.height(5.dp))
-                            Text(
-                                preset.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selected) palette.accent else palette.secondaryContent,
-                            )
-                        }
-                    }
-                }
+                SettingsNavLine(
+                    icon = Icons.Rounded.ChatBubbleOutline,
+                    title = "微信 / QQ 保通知专项",
+                    subtitle = socialSub,
+                    showDivider = true,
+                    onClick = { activeSheet = SettingsSheetTarget.SOCIAL_PUSH },
+                )
+                SettingsNavLine(
+                    icon = Icons.Rounded.Tune,
+                    title = "高级微调",
+                    subtitle = "切后台 ${global.backgroundDelayMs / 1000}s · 熄屏 ${global.screenOffDelayMs / 1000}s · 回冻 ${global.tempThawMs / 1000}s",
+                    showDivider = true,
+                    onClick = { activeSheet = SettingsSheetTarget.ADVANCED_TUNING },
+                )
+                SettingsNavLine(
+                    icon = Icons.Rounded.Security,
+                    title = "场景联动与安全保护",
+                    subtitle = "充电放宽、安全演练与紧急全解冻",
+                    showDivider = false,
+                    onClick = { activeSheet = SettingsSheetTarget.SCENE_SAFETY },
+                )
             }
         }
 
@@ -539,13 +674,6 @@ fun SettingsScreen(
                     onClick = { activeSheet = SettingsSheetTarget.MONITORING },
                 )
                 SettingsNavLine(
-                    icon = Icons.Rounded.Security,
-                    title = "场景联动与安全保护",
-                    subtitle = "充电放宽、安全演练与紧急全解冻",
-                    showDivider = true,
-                    onClick = { activeSheet = SettingsSheetTarget.SCENE_SAFETY },
-                )
-                SettingsNavLine(
                     icon = Icons.Rounded.VerifiedUser,
                     title = "权限管理中心",
                     subtitle = "Root、应用列表、通知与悬浮窗状态",
@@ -555,15 +683,15 @@ fun SettingsScreen(
             }
         }
 
-        // Group 3: Advanced & Maintenance
-        item(key = "settings-advanced") {
-            SettingsGlassSection(title = "高级与维护") {
+        // Group 3: Appearance & Data
+        item(key = "settings-appearance-data") {
+            SettingsGlassSection(title = "外观与数据") {
                 SettingsNavLine(
-                    icon = Icons.Rounded.Tune,
-                    title = "高级微调",
-                    subtitle = "切后台 ${global.backgroundDelayMs / 1000}s · 熄屏 ${global.screenOffDelayMs / 1000}s · 回冻 ${global.tempThawMs / 1000}s",
+                    icon = Icons.Rounded.Palette,
+                    title = "外观与背景主题",
+                    subtitle = "${appearanceMode.label} · ${wallpaperPreset.label}",
                     showDivider = true,
-                    onClick = { activeSheet = SettingsSheetTarget.ADVANCED_TUNING },
+                    onClick = { activeSheet = SettingsSheetTarget.APPEARANCE },
                 )
                 SettingsNavLine(
                     icon = Icons.Rounded.Backup,

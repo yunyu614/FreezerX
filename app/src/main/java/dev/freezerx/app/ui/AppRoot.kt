@@ -488,7 +488,14 @@ fun AppRoot(
                             licenseManager = licenseManager,
                             chargingRelax = chargingRelax,
                             dryRun = dryRun,
+                            socialPushPackages = socialPushPackages,
                             bottomPadding = bottomContentPadding,
+                            onSelectPreset = { preset ->
+                                channel.updateConfig { it.copy(global = preset.applyTo(it.global)) }
+                            },
+                            onToggleSocialPush = { pkg, on ->
+                                rootController.setSocialPushMode(pkg, on)
+                            },
                             onToggleChargingRelax = { rootController.setChargingRelax(it) },
                             onToggleDryRun = { rootController.setDryRun(it) },
                             onThawAll = ::triggerThawAll,

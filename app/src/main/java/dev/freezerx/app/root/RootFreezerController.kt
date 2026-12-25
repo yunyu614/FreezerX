@@ -89,6 +89,7 @@ class RootFreezerController private constructor(private val context: Context) {
     private val shellLock = Any()
     private val logsBuffer = ArrayList<LogRecord>()
     private var lastConfigSyncAt = 0L
+    private var lastPowerIngestAt = 0L
     private var lastAppStates = HashMap<String, EngineState>()
     private val localWakeCounts = HashMap<String, Int>()
     private val localWakeSources = HashMap<String, String>()
@@ -299,6 +300,13 @@ class RootFreezerController private constructor(private val context: Context) {
         execRootUnlocked(cmd)
     }
 
+    private fun closeRootShellUnlocked() {
+        runCatching { rootIn?.close() }
+        runCatching { rootOut?.close() }
+        rootIn = null
+        rootOut = null
+    }
+
     private fun execRootUnlocked(cmd: String): String {
         val writer = rootIn ?: return ""
         val reader = rootOut ?: return ""
@@ -307,18 +315,24 @@ class RootFreezerController private constructor(private val context: Context) {
             writer.write("${cmd.trimEnd()}\necho $marker\n")
             writer.flush()
             val sb = StringBuilder()
+            var sawMarker = false
             while (true) {
                 val line = reader.readLine() ?: break
                 if (line.contains(marker)) {
                     val before = line.substringBefore(marker)
                     if (before.isNotEmpty()) sb.append(before)
+                    sawMarker = true
                     break
                 }
                 if (sb.isNotEmpty()) sb.append('\n')
                 sb.append(line)
             }
+            if (!sawMarker) {
+                closeRootShellUnlocked()
+            }
             sb.toString().trim()
         } catch (_: Throwable) {
+            closeRootShellUnlocked()
             ""
         }
     }
@@ -518,7 +532,19 @@ class RootFreezerController private constructor(private val context: Context) {
         ebpfAttached = ebpf
 
         PowerMonitor.get(context).updateBatteryHealth(cycleCount, chargeFull, chargeDesign)
-        PowerMonitor.get(context).ingestDaemonPowerLog()
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastPowerIngestAt >= 30_000L) {
+            lastPowerIngestAt = nowMs
+            val csvFile = File("/data/adb/freezerx/power_samples.csv")
+            if (csvFile.canRead()) {
+                PowerMonitor.get(context).ingestDaemonPowerLog()
+            } else {
+                val csvTail = execRoot("tail -n 200 /data/adb/freezerx/power_samples.csv 2>/dev/null")
+                if (csvTail.isNotBlank()) {
+                    PowerMonitor.get(context).ingestDaemonPowerLines(csvTail.lineSequence())
+                }
+            }
+        }
 
         if (!daemonLogSeeded) {
             daemonLogSeeded = true
@@ -543,7 +569,16 @@ class RootFreezerController private constructor(private val context: Context) {
         var pendingTotal = 0
         var tempThawTotal = 0
         val currentStates = HashMap<String, EngineState>()
-        val fgPkgNow = if (screenOn) detectForegroundPackage() else null
+        var fgPkgCached: String? = null
+        var fgPkgQueried = false
+        fun lazyForegroundPackage(): String? {
+            if (!screenOn) return null
+            if (!fgPkgQueried) {
+                fgPkgQueried = true
+                fgPkgCached = detectForegroundPackage()
+            }
+            return fgPkgCached
+        }
 
         if (appsArr != null) {
             for (i in 0 until appsArr.length()) {
@@ -586,7 +621,7 @@ class RootFreezerController private constructor(private val context: Context) {
                         }
                         prevState == EngineState.FROZEN && System.currentTimeMillis() >= optimisticThawUntilMs -> {
                             val reason = when {
-                                pkg == fgPkgNow -> "前台切回"
+                                pkg == lazyForegroundPackage() -> "前台切回"
                                 state == EngineState.TEMP_THAWED -> "同步 Binder / 系统唤醒"
                                 state == EngineState.EXEMPTED -> "高优先级服务保活"
                                 else -> "后台活动唤醒"
