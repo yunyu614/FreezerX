@@ -106,14 +106,17 @@ fun PowerScreen(
     }
 
     val activeCycleSheet = inspectedCycle
+    val (sheetSamples, sheetSlices) = remember(activeCycleSheet?.id) {
+        if (activeCycleSheet != null) monitor.queryWindow(activeCycleSheet.startTs, activeCycleSheet.endTs)
+        else emptyList<dev.freezerx.app.power.PowerSample>() to emptyList<dev.freezerx.app.power.AppUsageSlice>()
+    }
+    val sheetApps = remember(sheetSlices) { monitor.summarizeApps(sheetSlices) }
     FreezerModalSheet(
         visible = activeCycleSheet != null,
         title = activeCycleSheet?.let { "${CYCLE_FMT.format(Date(it.startTs))} (${it.startLevel}%→${it.endLevel}%)" } ?: "",
         onDismiss = { inspectedCycle = null },
     ) {
         val cycle = activeCycleSheet ?: return@FreezerModalSheet
-        val (cSamples, cSlices) = remember(cycle.id) { monitor.queryWindow(cycle.startTs, cycle.endTs) }
-        val cApps = remember(cSlices) { monitor.summarizeApps(cSlices) }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 CycleStatTile("亮屏均耗", String.format(Locale.US, "%.2f W", cycle.avgScreenOnW), formatShortDuration(cycle.screenOnMs), palette.accent, Modifier.weight(1f))
@@ -122,15 +125,15 @@ fun PowerScreen(
         }
         item {
             LiquidGlassCard(radius = 24.dp, contentPadding = 16.dp) {
-                PowerTimelineChart(samples = cSamples, slices = cSlices)
+                PowerTimelineChart(samples = sheetSamples, slices = sheetSlices)
             }
         }
-        if (cApps.isNotEmpty()) {
+        if (sheetApps.isNotEmpty()) {
             item {
                 Text("该周期耗电 Top 应用", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content)
             }
-            val topE = cApps.first().energyMwh.coerceAtLeast(0.01)
-            items(cApps.take(5), key = { "sheet:${it.packageName}" }) { a ->
+            val topE = sheetApps.first().energyMwh.coerceAtLeast(0.01)
+            items(sheetApps.take(5), key = { "sheet:${it.packageName}" }) { a ->
                 AppPowerRow(a, (a.energyMwh / topE).toFloat().coerceIn(0.05f, 1f))
             }
         }
