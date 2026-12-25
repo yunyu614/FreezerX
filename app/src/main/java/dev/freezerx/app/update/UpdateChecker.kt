@@ -16,7 +16,8 @@ data class UpdateInfo(
 
 /**
  * Lightweight, non-intrusive update checker:
- *  - Checks GitHub Releases API (`yunyu614/FreezerX`) and falls back to `version.json` on GitHub Pages.
+ *  - Primary: self-hosted Cloudflare Pages (`https://freezerx.liancan.top/version.json`, direct in China).
+ *  - Fallback: GitHub Pages `version.json` and GitHub Releases API (`yunyu614/FreezerX`).
  *  - Throttles automatic checks to once every 6 hours and respects user "暂不更新 / 忽略此版本".
  */
 object UpdateChecker {
@@ -25,9 +26,10 @@ object UpdateChecker {
     private const val KEY_IGNORED_VER = "ignored_version"
     private const val AUTO_CHECK_INTERVAL_MS = 6L * 3_600_000L
 
+    private const val PRIMARY_VERSION_JSON = "https://freezerx.liancan.top/version.json"
     private const val GITHUB_LATEST_API = "https://api.github.com/repos/yunyu614/FreezerX/releases/latest"
     private const val PAGES_VERSION_JSON = "https://yunyu614.github.io/FreezerX/version.json"
-    private const val RELEASES_PAGE = "https://github.com/yunyu614/FreezerX/releases/latest"
+    private const val RELEASES_PAGE = "https://freezerx.liancan.top/"
 
     fun currentVersionName(context: Context): String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0.0"
@@ -57,7 +59,9 @@ object UpdateChecker {
         val curName = currentVersionName(context)
         val curCode = currentVersionCode(context)
 
-        val remote = fetchFromPagesJson() ?: fetchFromGitHubReleases()
+        val remote = fetchFromVersionJson(PRIMARY_VERSION_JSON)
+            ?: fetchFromVersionJson(PAGES_VERSION_JSON)
+            ?: fetchFromGitHubReleases()
             ?: return@withContext if (force) {
                 Result.failure(IllegalStateException("暂时无法连接更新服务器，请稍后再试"))
             } else {
@@ -77,8 +81,8 @@ object UpdateChecker {
         Result.success(remote)
     }
 
-    private fun fetchFromPagesJson(): UpdateInfo? = runCatching {
-        val text = httpGet(PAGES_VERSION_JSON) ?: return null
+    private fun fetchFromVersionJson(url: String): UpdateInfo? = runCatching {
+        val text = httpGet(url) ?: return null
         val json = JSONObject(text)
         val ver = json.optString("versionName", "").trim().removePrefix("v")
         if (ver.isBlank()) return null

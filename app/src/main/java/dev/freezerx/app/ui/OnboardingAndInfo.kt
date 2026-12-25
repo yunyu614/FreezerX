@@ -103,7 +103,7 @@ const val AUTHOR_QQ = "13928487"
 const val GITHUB_URL = "https://github.com/yunyu614/FreezerX"
 const val AFDIAN_URL = "https://afdian.com/a/liancan"
 const val BACKDROP_URL = "https://github.com/Kyant0/AndroidLiquidGlass"
-const val APP_VERSION = "1.1.1"
+const val APP_VERSION = "1.1.2"
 private const val PERM_GET_INSTALLED_APPS = "com.android.permission.GET_INSTALLED_APPS"
 
 const val COPYRIGHT_TEXT =
@@ -952,7 +952,11 @@ fun ActivationSheet(
                 HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("本机设备码", style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent)
+                        Text(
+                            if (licenseState.isHardwareBound) "本机设备码（硬件级 · 刷机不变）" else "本机设备码",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.secondaryContent,
+                        )
                         Text(
                             licenseState.deviceCode,
                             style = MaterialTheme.typography.bodyMedium,
@@ -998,6 +1002,27 @@ fun ActivationSheet(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(if (loading) "正在验证并绑定本机…" else "验证并激活", fontWeight = FontWeight.SemiBold) }
+                    if (!licenseState.isPro) {
+                        LiquidActionButton(
+                            enabled = !loading,
+                            onClick = {
+                                loading = true
+                                scope.launch {
+                                    licenseManager.restoreFromCloud()
+                                        .onSuccess { restored ->
+                                            feedback = if (restored != null) {
+                                                "已自动恢复本机授权：${restored.tier}"
+                                            } else {
+                                                "未检测到本机已有云端授权，请在上方输入激活码激活"
+                                            }
+                                        }
+                                        .onFailure { feedback = it.message ?: "云端检测失败，请检查网络" }
+                                    loading = false
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(if (loading) "正在检测本机授权…" else "自动检测并恢复本机授权", fontWeight = FontWeight.SemiBold) }
+                    }
                     LiquidActionButton(
                         onClick = {
                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AFDIAN_URL))) }
@@ -1023,6 +1048,44 @@ fun ActivationSheet(
                     feedback?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = palette.accent)
                     }
+                }
+            }
+        }
+
+        item {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "激活码使用说明",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.content,
+                    )
+                    Text(
+                        "1. 一机一码永久有效：激活后与本机硬件指纹绑定，本地离线验签生效，日常使用无需联网。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryContent,
+                    )
+                    Text(
+                        "2. 卸载重装免输码：授权票据会自动备份到本机安全目录与云端，卸载重装后启动即自动恢复 Pro，无需重新输入激活码。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryContent,
+                    )
+                    Text(
+                        "3. 刷机 / 双清 / 换 ROM 免输码：同一台手机刷机后授予 Root 权限并保持联网，打开软件会自动按硬件码云端校验恢复授权；若未及时弹出可点击上方「自动检测并恢复本机授权」。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryContent,
+                    )
+                    Text(
+                        "4. 更换新手机：每 30 天可在原设备上点击一次「自助解绑本机」，解绑后使用原激活码在新手机重新激活即可（建议妥善保存原激活码以备换机使用）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryContent,
+                    )
+                    Text(
+                        "5. 使用须知：激活码仅限本人设备使用，请勿外泄、共享或转卖；若因系统模块伪造硬件序列号导致设备码变化，请先恢复原序列号或使用自助解绑。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryContent,
+                    )
                 }
             }
         }

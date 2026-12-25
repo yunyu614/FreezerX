@@ -19,9 +19,13 @@ import dev.freezerx.common.runtime.KernelChannelStatus
 import dev.freezerx.common.runtime.ProcessInfo
 import dev.freezerx.common.runtime.RuntimeSnapshot
 import dev.freezerx.common.runtime.SnapshotStats
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.BufferedWriter
@@ -360,6 +364,36 @@ class RootFreezerController private constructor(private val context: Context) {
             )
             anchorOut.trim().toLongOrNull()?.let { rootTs ->
                 if (rootTs > 1_600_000_000_000L) lm.syncRootTrialAnchor(rootTs)
+            }
+            // Read persistent hardware serial (survives ROM flash / factory reset) and /data/adb ticket backup.
+            val licenseScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            lm.setRootTokenWriter { token ->
+                licenseScope.launch {
+                    runCatching {
+                        if (token.isNullOrBlank()) {
+                            execRoot("rm -f /data/adb/freezerx/.fx_license")
+                        } else {
+                            val safe = token.replace("'", "")
+                            execRoot("mkdir -p /data/adb/freezerx && printf '%s' '$safe' > /data/adb/freezerx/.fx_license && chmod 0600 /data/adb/freezerx/.fx_license")
+                        }
+                    }
+                }
+            }
+            val hwAndTok = execRoot(
+                """
+                SERIAL=$(getprop ro.boot.serialno 2>/dev/null)
+                [ -z "${'$'}SERIAL" ] && SERIAL=$(getprop ro.serialno 2>/dev/null)
+                [ -z "${'$'}SERIAL" ] && [ -r /sys/devices/soc0/serial_number ] && SERIAL=$(cat /sys/devices/soc0/serial_number 2>/dev/null)
+                [ -z "${'$'}SERIAL" ] && [ -r /sys/class/android_usb/android0/iSerial ] && SERIAL=$(cat /sys/class/android_usb/android0/iSerial 2>/dev/null)
+                TOK=""
+                [ -f /data/adb/freezerx/.fx_license ] && TOK=$(cat /data/adb/freezerx/.fx_license 2>/dev/null)
+                printf 'SERIAL=%s\nTOKEN=%s\n' "${'$'}SERIAL" "${'$'}TOK"
+                """.trimIndent(),
+            )
+            val hwSerial = hwAndTok.lineSequence().firstOrNull { it.startsWith("SERIAL=") }?.removePrefix("SERIAL=")?.trim()
+            val rootToken = hwAndTok.lineSequence().firstOrNull { it.startsWith("TOKEN=") }?.removePrefix("TOKEN=")?.trim()
+            licenseScope.launch {
+                runCatching { lm.syncRootHardwareAndRestore(hwSerial, rootToken) }
             }
             addLog(LogLevel.INFO, "daemon", "独立守护进程已启动: ${out.ifBlank { "running" }}")
         } catch (t: Throwable) {
