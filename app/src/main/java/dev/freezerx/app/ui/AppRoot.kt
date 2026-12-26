@@ -111,7 +111,9 @@ import dev.freezerx.common.ipc.CommandType
 import dev.freezerx.common.ipc.ControlCommand
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.runtime.rememberCoroutineScope
 import java.util.concurrent.ConcurrentHashMap
 
 /** One entry of the app list: a package as installed for one Android user. */
@@ -423,6 +425,7 @@ fun AppRoot(
                             },
                             onRequestRoot = { rootController.requestRootAndStart() },
                             onThawAll = ::triggerThawAll,
+                            onFreezePackage = { rootController.freezePackageNow(it) },
                             onOpenPower = { selectPage(Page.Power) },
                             onOpenApps = { selectPage(Page.Apps) },
                         )
@@ -556,41 +559,89 @@ fun AppRoot(
                     .padding(horizontal = 20.dp, vertical = 12.dp),
             )
 
-            // Update AlertDialog
+            // Update AlertDialog with in-app direct APK downloader (system installer, no root install)
             availableUpdate?.let { upd ->
+                var dlActive by remember(upd.versionName) { mutableStateOf(false) }
+                var dlBytes by remember(upd.versionName) { mutableLongStateOf(0L) }
+                var dlTotal by remember(upd.versionName) { mutableLongStateOf(0L) }
+                var dlError by remember(upd.versionName) { mutableStateOf<String?>(null) }
+                val dlScope = rememberCoroutineScope()
+
                 AlertDialog(
-                    onDismissRequest = { availableUpdate = null },
+                    onDismissRequest = { if (!dlActive) availableUpdate = null },
                     title = { Text("发现新版本 v${upd.versionName}", fontWeight = FontWeight.Bold) },
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                "当前版本 v${UpdateChecker.currentVersionName(context)}，可选择立即更新或暂不更新。",
+                                "当前版本 v${UpdateChecker.currentVersionName(context)}，支持国内直链应用内下载并拉起系统安装器更新。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.secondaryContent,
                             )
                             Text(upd.changelog, style = MaterialTheme.typography.bodyMedium)
+                            if (dlActive) {
+                                val pct = if (dlTotal > 0L) ((dlBytes * 100f) / dlTotal).coerceIn(0f, 100f) else 0f
+                                androidx.compose.material3.LinearProgressIndicator(
+                                    progress = { pct / 100f },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Text(
+                                    if (dlTotal > 0L) {
+                                        String.format(java.util.Locale.US, "正在下载 %.1f / %.1f MB (%.0f%%)…", dlBytes / 1_048_576.0, dlTotal / 1_048_576.0, pct)
+                                    } else {
+                                        String.format(java.util.Locale.US, "正在下载 %.1f MB…", dlBytes / 1_048_576.0)
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.accent,
+                                )
+                            }
+                            dlError?.let {
+                                Text(it, style = MaterialTheme.typography.labelSmall, color = Color(0xFFFF453A))
+                            }
                         }
                     },
                     confirmButton = {
-                        Button(onClick = {
-                            availableUpdate = null
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse(upd.downloadUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                )
-                            }
-                        }) { Text("前往下载") }
+                        Button(
+                            enabled = !dlActive,
+                            onClick = {
+                                dlActive = true
+                                dlError = null
+                                dlScope.launch {
+                                    UpdateChecker.downloadApk(context, upd.downloadUrl) { done, total ->
+                                        dlBytes = done
+                                        dlTotal = total
+                                    }.onSuccess { apkFile ->
+                                        dlActive = false
+                                        UpdateChecker.installApk(context, apkFile).onFailure { err ->
+                                            dlError = "拉起安装器失败：${err.message}"
+                                        }
+                                    }.onFailure { err ->
+                                        dlActive = false
+                                        dlError = "${err.message ?: "下载失败"}，可点浏览器下载"
+                                    }
+                                }
+                            },
+                        ) { Text(if (dlActive) "下载中…" else "立即下载更新") }
                     },
                     dismissButton = {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(onClick = {
-                                UpdateChecker.ignoreVersion(context, upd.versionName)
-                                availableUpdate = null
-                            }) { Text("忽略此版") }
-                            TextButton(onClick = {
-                                UpdateChecker.dismissForSession(upd.versionName)
-                                availableUpdate = null
-                            }) { Text("暂不更新") }
+                            if (dlError != null) {
+                                TextButton(onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(upd.downloadUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
+                                    }
+                                }) { Text("浏览器下载") }
+                            } else if (!dlActive) {
+                                TextButton(onClick = {
+                                    UpdateChecker.ignoreVersion(context, upd.versionName)
+                                    availableUpdate = null
+                                }) { Text("忽略此版") }
+                                TextButton(onClick = {
+                                    UpdateChecker.dismissForSession(upd.versionName)
+                                    availableUpdate = null
+                                }) { Text("暂不更新") }
+                            }
                         }
                     },
                 )

@@ -46,6 +46,10 @@ data class PowerLiveState(
     val statusBarWattIcon: Boolean = false,
     val standbyAlertEnabled: Boolean = true,
     val abnormalStandbyMessage: String? = null,
+    val lowBatteryAutoExtreme: Boolean = false,
+    val lowBatteryThreshold: Int = 20,
+    val nightAutoExtreme: Boolean = false,
+    val autoExtremeActive: Boolean = false,
 ) {
     val healthPercent: Int?
         get() = if (chargeFullMah > 0 && chargeDesignMah > 0) {
@@ -70,6 +74,10 @@ class PowerMonitor private constructor(private val context: Context) {
             overlayEnabled = prefs.getBoolean(KEY_OVERLAY, false),
             statusBarWattIcon = false,
             standbyAlertEnabled = prefs.getBoolean(KEY_STANDBY_ALERT, true),
+            lowBatteryAutoExtreme = prefs.getBoolean(KEY_LOW_BATT_AUTO, false),
+            lowBatteryThreshold = prefs.getInt(KEY_LOW_BATT_THRESH, 20).coerceIn(10, 40),
+            nightAutoExtreme = prefs.getBoolean(KEY_NIGHT_AUTO, false),
+            autoExtremeActive = prefs.getBoolean(KEY_AUTO_EXTREME_ACTIVE, false),
         ),
     )
     val state: StateFlow<PowerLiveState> = _state.asStateFlow()
@@ -93,6 +101,7 @@ class PowerMonitor private constructor(private val context: Context) {
 
     private var highStandbySince = 0L
     private var lastPruneTs = 0L
+    private var lastSceneCheckTs = 0L
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
@@ -276,6 +285,52 @@ class PowerMonitor private constructor(private val context: Context) {
         _state.value = _state.value.copy(standbyAlertEnabled = enabled)
     }
 
+    fun setLowBatteryAutoExtreme(enabled: Boolean, threshold: Int = _state.value.lowBatteryThreshold) {
+        val clamped = threshold.coerceIn(10, 40)
+        prefs.edit().putBoolean(KEY_LOW_BATT_AUTO, enabled).putInt(KEY_LOW_BATT_THRESH, clamped).apply()
+        _state.value = _state.value.copy(lowBatteryAutoExtreme = enabled, lowBatteryThreshold = clamped)
+        lastSceneCheckTs = 0L
+        evaluateAutoScene(System.currentTimeMillis(), _state.value.level, _state.value.charging)
+    }
+
+    fun setNightAutoExtreme(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_NIGHT_AUTO, enabled).apply()
+        _state.value = _state.value.copy(nightAutoExtreme = enabled)
+        lastSceneCheckTs = 0L
+        evaluateAutoScene(System.currentTimeMillis(), _state.value.level, _state.value.charging)
+    }
+
+    private fun evaluateAutoScene(now: Long, level: Int, charging: Boolean) {
+        if (now - lastSceneCheckTs < 60_000L) return
+        lastSceneCheckTs = now
+        val st = _state.value
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val nightNow = st.nightAutoExtreme && (hour >= 23 || hour < 7)
+        val lowBattNow = st.lowBatteryAutoExtreme && !charging && level in 1..st.lowBatteryThreshold
+        val shouldActivate = nightNow || lowBattNow
+        val shouldRelease = !nightNow && (!st.lowBatteryAutoExtreme || charging || level >= st.lowBatteryThreshold + 5)
+
+        val channel = ClientChannel.get()
+        if (shouldActivate && !st.autoExtremeActive) {
+            val g = channel.config.value.global
+            prefs.edit()
+                .putLong(KEY_PREV_BG_DELAY, g.backgroundDelayMs)
+                .putLong(KEY_PREV_OFF_DELAY, g.screenOffDelayMs)
+                .putBoolean(KEY_AUTO_EXTREME_ACTIVE, true)
+                .apply()
+            channel.updateConfig { it.copy(global = dev.freezerx.common.config.GlobalPreset.EXTREME.applyTo(it.global)) }
+            _state.value = _state.value.copy(autoExtremeActive = true)
+        } else if (shouldRelease && st.autoExtremeActive) {
+            val prevBg = prefs.getLong(KEY_PREV_BG_DELAY, 20_000L)
+            val prevOff = prefs.getLong(KEY_PREV_OFF_DELAY, 5_000L)
+            prefs.edit().putBoolean(KEY_AUTO_EXTREME_ACTIVE, false).apply()
+            channel.updateConfig {
+                it.copy(global = it.global.copy(backgroundDelayMs = prevBg, screenOffDelayMs = prevOff))
+            }
+            _state.value = _state.value.copy(autoExtremeActive = false)
+        }
+    }
+
     /** Updates hardware battery health metrics read by the root daemon from sysfs. */
     fun updateBatteryHealth(cycleCount: Int, chargeFullUah: Int, chargeDesignUah: Int) {
         val fullMah = if (chargeFullUah > 20_000) chargeFullUah / 1000 else chargeFullUah
@@ -377,6 +432,7 @@ class PowerMonitor private constructor(private val context: Context) {
         } else if (currentCycle == null) {
             startNewCycle(pct, tempDeciC, now)
         }
+        evaluateAutoScene(now, pct, charging)
 
         if (now - lastPruneTs > 3_600_000L) {
             lastPruneTs = now
@@ -563,6 +619,12 @@ class PowerMonitor private constructor(private val context: Context) {
         private const val KEY_OVERLAY = "overlay_enabled"
         private const val KEY_WATT_ICON = "status_bar_watt_icon"
         private const val KEY_STANDBY_ALERT = "standby_alert"
+        private const val KEY_LOW_BATT_AUTO = "low_batt_auto_extreme"
+        private const val KEY_LOW_BATT_THRESH = "low_batt_threshold"
+        private const val KEY_NIGHT_AUTO = "night_auto_extreme"
+        private const val KEY_AUTO_EXTREME_ACTIVE = "auto_extreme_active"
+        private const val KEY_PREV_BG_DELAY = "prev_bg_delay_ms"
+        private const val KEY_PREV_OFF_DELAY = "prev_off_delay_ms"
         private const val KEY_LAST_DAEMON_TS = "last_daemon_power_ts"
         private const val KEY_UNIT_UA = "current_unit_is_ua_v2"
         private const val KEY_UNIT_UA_LOCKED = "current_unit_ua_locked"

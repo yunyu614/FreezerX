@@ -1,9 +1,12 @@
 package dev.freezerx.app.update
 
 import android.content.Context
+import android.content.Intent
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -158,5 +161,69 @@ object UpdateChecker {
             if (va != vb) return va.compareTo(vb)
         }
         return 0
+    }
+
+    /**
+     * Downloads an update APK directly into cache/updates/ with live byte progress,
+     * without invoking Root or an external browser.
+     */
+    suspend fun downloadApk(
+        context: Context,
+        downloadUrl: String,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+            val outFile = File(dir, "FreezerX-update.apk")
+            val tmpFile = File(dir, "FreezerX-update.apk.part")
+            val conn = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                connectTimeout = 10_000
+                readTimeout = 20_000
+                setRequestProperty("User-Agent", "FreezerX-Updater/1.3.0")
+            }
+            try {
+                if (conn.responseCode !in 200..299) {
+                    throw IllegalStateException("下载失败 (HTTP ${conn.responseCode})")
+                }
+                val total = conn.contentLengthLong
+                var downloaded = 0L
+                conn.inputStream.use { input ->
+                    tmpFile.outputStream().use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            downloaded += n
+                            onProgress(downloaded, total)
+                        }
+                    }
+                }
+                if (downloaded < 200_000L) {
+                    tmpFile.delete()
+                    throw IllegalStateException("安装包体积异常，请稍后重试")
+                }
+                if (outFile.exists()) outFile.delete()
+                if (!tmpFile.renameTo(outFile)) {
+                    tmpFile.copyTo(outFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                outFile
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    /** Launches Android's standard package installer for the downloaded APK. */
+    fun installApk(context: Context, apkFile: File): Result<Unit> = runCatching {
+        val uri = FileProvider.getUriForFile(context, "dev.freezerx.app.fileprovider", apkFile)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(intent)
     }
 }

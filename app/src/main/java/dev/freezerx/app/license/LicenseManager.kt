@@ -79,7 +79,7 @@ class LicenseManager private constructor(private val context: Context) {
                 readTimeout = 8_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.2.2")
+                setRequestProperty("User-Agent", "FreezerX-Client/1.3.0")
             }
             val body = JSONObject().apply {
                 put("code", trimmed.uppercase())
@@ -131,7 +131,7 @@ class LicenseManager private constructor(private val context: Context) {
                 readTimeout = 8_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.2.2")
+                setRequestProperty("User-Agent", "FreezerX-Client/1.3.0")
             }
             val body = JSONObject().apply {
                 put("deviceCode", deviceCode)
@@ -197,6 +197,80 @@ class LicenseManager private constructor(private val context: Context) {
     }
 
     /**
+     * Pro Cloud Backup: saves current JSON rules to Cloudflare D1 bound to this Pro license.
+     */
+    suspend fun saveCloudBackup(configJson: String): Result<String> = withContext(Dispatchers.IO) {
+        val cur = _state.value
+        if (!cur.isPro || cur.licenseId.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("云备份仅限已激活的 Pro 授权使用"))
+        }
+        runCatching {
+            val conn = (URL("$ACTIVATION_API_URL/api/backup/save").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("User-Agent", "FreezerX-Client/1.3.0")
+            }
+            val body = JSONObject().apply {
+                put("code", cur.licenseId)
+                put("deviceCode", deviceCode)
+                put("legacyDeviceCode", legacyDeviceCode)
+                put("configJson", configJson)
+            }.toString()
+            conn.outputStream.use { it.write(body.toByteArray()) }
+            val status = conn.responseCode
+            val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.readText().orEmpty()
+            val json = JSONObject(respText.ifBlank { "{}" })
+            if (status !in 200..299) {
+                throw IllegalStateException(json.optString("error", "云备份失败 (HTTP $status)"))
+            }
+            val bytes = json.optInt("bytes", configJson.length)
+            "规则已成功备份至云端（${String.format(java.util.Locale.US, "%.1f", bytes / 1024.0)} KB）"
+        }
+    }
+
+    /**
+     * Pro Cloud Restore: loads latest saved JSON rules from Cloudflare D1 for this Pro license.
+     */
+    suspend fun loadCloudBackup(): Result<String> = withContext(Dispatchers.IO) {
+        val cur = _state.value
+        if (!cur.isPro || cur.licenseId.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("云恢复仅限已激活的 Pro 授权使用"))
+        }
+        runCatching {
+            val conn = (URL("$ACTIVATION_API_URL/api/backup/load").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("User-Agent", "FreezerX-Client/1.3.0")
+            }
+            val body = JSONObject().apply {
+                put("code", cur.licenseId)
+                put("deviceCode", deviceCode)
+                put("legacyDeviceCode", legacyDeviceCode)
+            }.toString()
+            conn.outputStream.use { it.write(body.toByteArray()) }
+            val status = conn.responseCode
+            val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.readText().orEmpty()
+            val json = JSONObject(respText.ifBlank { "{}" })
+            if (status !in 200..299) {
+                throw IllegalStateException(json.optString("error", "云恢复失败 (HTTP $status)"))
+            }
+            if (!json.optBoolean("found", false)) {
+                throw IllegalStateException("云端暂无该授权的备份记录")
+            }
+            json.optString("configJson", "").takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("云端备份内容为空")
+        }
+    }
+
+    /**
      * Self-service device unbind (for switching to a new phone; 1x per 30 days).
      */
     suspend fun unbindCurrentDevice(): Result<String> = withContext(Dispatchers.IO) {
@@ -211,7 +285,7 @@ class LicenseManager private constructor(private val context: Context) {
                 readTimeout = 8_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.2.2")
+                setRequestProperty("User-Agent", "FreezerX-Client/1.3.0")
             }
             val body = JSONObject().apply {
                 put("code", cur.licenseId)
