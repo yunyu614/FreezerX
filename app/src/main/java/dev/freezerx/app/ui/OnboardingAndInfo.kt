@@ -103,7 +103,7 @@ const val AUTHOR_QQ = "13928487"
 const val GITHUB_URL = "https://github.com/yunyu614/FreezerX"
 const val AFDIAN_URL = "https://afdian.com/a/liancan"
 const val BACKDROP_URL = "https://github.com/Kyant0/AndroidLiquidGlass"
-const val APP_VERSION = "1.2.1"
+const val APP_VERSION = "1.2.2"
 private const val PERM_GET_INSTALLED_APPS = "com.android.permission.GET_INSTALLED_APPS"
 
 const val COPYRIGHT_TEXT =

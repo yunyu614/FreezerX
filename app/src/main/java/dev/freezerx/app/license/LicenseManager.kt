@@ -79,7 +79,7 @@ class LicenseManager private constructor(private val context: Context) {
                 readTimeout = 8_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.2.1")
+                setRequestProperty("User-Agent", "FreezerX-Client/1.2.2")
             }
             val body = JSONObject().apply {
                 put("code", trimmed.uppercase())
@@ -131,7 +131,7 @@ class LicenseManager private constructor(private val context: Context) {
                 readTimeout = 8_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.2.1")
+                setRequestProperty("User-Agent", "FreezerX-Client/1.2.2")
             }
             val body = JSONObject().apply {
                 put("deviceCode", deviceCode)
@@ -211,7 +211,7 @@ class LicenseManager private constructor(private val context: Context) {
                 readTimeout = 8_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.2.1")
+                setRequestProperty("User-Agent", "FreezerX-Client/1.2.2")
             }
             val body = JSONObject().apply {
                 put("code", cur.licenseId)

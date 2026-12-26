@@ -366,7 +366,7 @@ fun AppRoot(
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(appReloadEpoch) {
         UpdateChecker.check(context, force = false).onSuccess { info ->
             if (info != null) availableUpdate = info
         }
@@ -587,7 +587,10 @@ fun AppRoot(
                                 UpdateChecker.ignoreVersion(context, upd.versionName)
                                 availableUpdate = null
                             }) { Text("忽略此版") }
-                            TextButton(onClick = { availableUpdate = null }) { Text("暂不更新") }
+                            TextButton(onClick = {
+                                UpdateChecker.dismissForSession(upd.versionName)
+                                availableUpdate = null
+                            }) { Text("暂不更新") }
                         }
                     },
                 )

@@ -24,7 +24,10 @@ object UpdateChecker {
     private const val PREF = "freezerx_update"
     private const val KEY_LAST_CHECK = "last_check_ts"
     private const val KEY_IGNORED_VER = "ignored_version"
-    private const val AUTO_CHECK_INTERVAL_MS = 6L * 3_600_000L
+    private const val AUTO_CHECK_INTERVAL_MS = 30L * 60_000L
+
+    @Volatile
+    private var dismissedThisSession: String? = null
 
     private const val PRIMARY_VERSION_JSON = "https://freezerx.liancan.top/version.json"
     private const val GITHUB_LATEST_API = "https://api.github.com/repos/yunyu614/FreezerX/releases/latest"
@@ -44,9 +47,13 @@ object UpdateChecker {
             .edit().putString(KEY_IGNORED_VER, versionName).apply()
     }
 
+    fun dismissForSession(versionName: String) {
+        dismissedThisSession = versionName
+    }
+
     /**
      * Checks for a newer release.
-     * @param force true for manual "检查更新" (bypasses 6h throttle & ignored version).
+     * @param force true for manual "检查更新" (bypasses 30m throttle & ignored version).
      */
     suspend fun check(context: Context, force: Boolean = false): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
         val prefs = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
@@ -54,7 +61,6 @@ object UpdateChecker {
         if (!force && now - prefs.getLong(KEY_LAST_CHECK, 0L) < AUTO_CHECK_INTERVAL_MS) {
             return@withContext Result.success(null)
         }
-        prefs.edit().putLong(KEY_LAST_CHECK, now).apply()
 
         val curName = currentVersionName(context)
         val curCode = currentVersionCode(context)
@@ -65,8 +71,11 @@ object UpdateChecker {
             ?: return@withContext if (force) {
                 Result.failure(IllegalStateException("暂时无法连接更新服务器，请稍后再试"))
             } else {
+                // Do not record KEY_LAST_CHECK on network failure so the next resume retries immediately.
                 Result.success(null)
             }
+
+        prefs.edit().putLong(KEY_LAST_CHECK, now).apply()
 
         val isNewer = if (remote.versionCode > 0 && curCode > 0) {
             remote.versionCode > curCode || compareSemver(remote.versionName, curName) > 0
@@ -75,7 +84,7 @@ object UpdateChecker {
         }
         if (!isNewer) return@withContext Result.success(null)
 
-        if (!force && prefs.getString(KEY_IGNORED_VER, null) == remote.versionName) {
+        if (!force && (prefs.getString(KEY_IGNORED_VER, null) == remote.versionName || dismissedThisSession == remote.versionName)) {
             return@withContext Result.success(null)
         }
         Result.success(remote)

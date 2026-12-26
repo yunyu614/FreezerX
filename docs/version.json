@@ -1,6 +1,6 @@
 {
-  "versionName": "1.2.1",
-  "versionCode": 121,
-  "changelog": "• 授权系统全面升级：支持硬件级设备码绑定，卸载重装与刷机/双清后均自动校验恢复 Pro 授权，无需手动输码；激活页新增详细使用说明\n• 在线更新全面切换至国内直连服务器（freezerx.liancan.top），检测更快、下载更稳\n• 主页新增「内存与虚拟内存」实时占用卡片，精简为纯状态总览；一键省电方案、微信/QQ 专项与外观主题统一收纳至偏好设置\n• 修复微胶囊偶发显示 ❄0、su 管道断线不重连、开机仅开悬浮窗未自启与息屏功耗日志导入问题，并优化亮屏轮询耗电",
-  "downloadUrl": "https://freezerx.liancan.top/downloads/FreezerX-v1.2.1-release.apk"
+  "versionName": "1.2.2",
+  "versionCode": 122,
+  "changelog": "• 彻底修复夜间微胶囊停运：PowerMonitorService 升级为 specialUse 前台服务类型（解除 Android 15/16+ 6 小时硬超时限制）并增加超时自重启兜底\n• 修复息屏待机时长停滞问题：导入守护进程息屏功耗记录时自动补算深度休眠期间的息屏时长与均耗\n• 修复自动更新不弹窗问题：网络失败不再锁定冷却、自动检测周期缩短至 30 分钟并在回到前台时自动触发",
+  "downloadUrl": "https://freezerx.liancan.top/downloads/FreezerX-v1.2.2-release.apk"
 }

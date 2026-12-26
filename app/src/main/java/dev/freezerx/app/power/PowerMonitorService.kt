@@ -75,6 +75,14 @@ class PowerMonitorService : Service() {
         super.onDestroy()
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Defensive fallback on OEM ROMs: cleanly stop and re-start if a foreground timeout ever fires.
+        stopSelf(startId)
+        if (monitor.state.value.notificationEnabled || monitor.state.value.overlayEnabled) {
+            runCatching { start(applicationContext) }
+        }
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Keep power telemetry & floating overlay alive when the user swipes the UI card away.
         if (monitor.state.value.notificationEnabled || FloatingPowerOverlay.isShowing) {
