@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,6 +44,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bolt
@@ -107,6 +109,7 @@ import dev.freezerx.app.power.PowerMonitorService
 import dev.freezerx.app.root.RootFreezerController
 import dev.freezerx.app.update.UpdateChecker
 import dev.freezerx.app.update.UpdateInfo
+import dev.freezerx.common.config.HostingProfile
 import dev.freezerx.common.ipc.CommandType
 import dev.freezerx.common.ipc.ControlCommand
 import kotlinx.coroutines.Dispatchers
@@ -299,6 +302,10 @@ fun AppRoot(
     val dryRun by rootController.dryRun.collectAsStateWithLifecycle()
     val socialPushPackages by rootController.socialPushPackages.collectAsStateWithLifecycle()
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var confirmThawAll by remember { mutableStateOf(false) }
+    var scrollToTopEpochs by remember { mutableStateOf<Map<Page, Int>>(emptyMap()) }
+    var appsFilterSignal by remember { mutableStateOf<Pair<Int, AppCategoryFilter?>>(0 to null) }
     var lastBackPressTs by remember { mutableLongStateOf(0L) }
 
     // Preload installed apps asynchronously on Dispatchers.IO and auto-reload after onboarding or returning from system permission settings
@@ -349,7 +356,16 @@ fun AppRoot(
         page = target
     }
 
-    fun triggerThawAll() {
+    fun reselectPage(target: Page) {
+        val next = (scrollToTopEpochs[target] ?: 0) + 1
+        scrollToTopEpochs = scrollToTopEpochs + (target to next)
+    }
+
+    fun requestThawAll() {
+        confirmThawAll = true
+    }
+
+    fun executeThawAll() {
         rootController.thawAll()
         Toast.makeText(context, "已一键全部解冻（60 秒内暂缓回冻）", Toast.LENGTH_SHORT).show()
     }
@@ -371,6 +387,13 @@ fun AppRoot(
     LaunchedEffect(appReloadEpoch) {
         UpdateChecker.check(context, force = false).onSuccess { info ->
             if (info != null) availableUpdate = info
+        }
+    }
+
+    LaunchedEffect(licenseState.isPro, onboardingDone) {
+        if (onboardingDone && licenseState.isPro) {
+            delay(4_000L)
+            licenseManager.maybeRunDailyAutoBackup { channel.exportConfig() }
         }
     }
 
@@ -410,85 +433,117 @@ fun AppRoot(
             ) {
                 FreezerWallpaperCanvas(preset = wallpaperPreset, dark = dark)
 
-                if (Page.Overview in visitedPages) {
-                    val active = page == Page.Overview
-                    Box(Modifier.fillMaxSize().activeTabSlot(active)) {
-                        OverviewScreen(
-                            snapshot = snapshot,
-                            link = link,
-                            config = config,
-                            power = power,
-                            chargingRelax = chargingRelax,
-                            bottomPadding = bottomContentPadding,
-                            onToggleMaster = { enabled ->
-                                channel.updateConfig { it.copy(global = it.global.copy(masterEnabled = enabled)) }
-                            },
-                            onRequestRoot = { rootController.requestRootAndStart() },
-                            onThawAll = ::triggerThawAll,
-                            onFreezePackage = { rootController.freezePackageNow(it) },
-                            onOpenPower = { selectPage(Page.Power) },
-                            onOpenApps = { selectPage(Page.Apps) },
-                        )
-                    }
-                }
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth()
+                            .widthIn(max = 640.dp),
+                    ) {
+                        if (Page.Overview in visitedPages) {
+                            val active = page == Page.Overview
+                            Box(Modifier.fillMaxSize().activeTabSlot(active)) {
+                                OverviewScreen(
+                                    snapshot = snapshot,
+                                    link = link,
+                                    config = config,
+                                    power = power,
+                                    chargingRelax = chargingRelax,
+                                    availableUpdate = availableUpdate,
+                                    scrollToTopEpoch = scrollToTopEpochs[Page.Overview] ?: 0,
+                                    bottomPadding = bottomContentPadding,
+                                    onToggleMaster = { enabled ->
+                                        channel.updateConfig { it.copy(global = it.global.copy(masterEnabled = enabled)) }
+                                    },
+                                    onRequestRoot = { rootController.requestRootAndStart() },
+                                    onThawAll = ::requestThawAll,
+                                    onFreezePackage = { rootController.freezePackageNow(it) },
+                                    onSetStrictPackage = { pkg ->
+                                        channel.updateConfig { cur ->
+                                            val next = cur.rules.toMutableMap()
+                                            next[pkg] = HostingProfile.AGGRESSIVE.toAppRule(pkg)
+                                            cur.copy(rules = next)
+                                        }
+                                        rootController.freezePackageNow(pkg)
+                                        Toast.makeText(context, "已设为强力省电并立即冻结", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onOpenUpdate = { showUpdateDialog = true },
+                                    onOpenPower = { selectPage(Page.Power) },
+                                    onOpenApps = { selectPage(Page.Apps) },
+                                    onOpenFrozenApps = {
+                                        appsFilterSignal = (appsFilterSignal.first + 1) to AppCategoryFilter.FROZEN
+                                        selectPage(Page.Apps)
+                                    },
+                                )
+                            }
+                        }
 
-                if (Page.Power in visitedPages) {
-                    val active = page == Page.Power
-                    Box(Modifier.fillMaxSize().activeTabSlot(active)) {
-                        PowerScreen(
-                            power = power,
-                            monitor = monitor,
-                            wakeLeaderboard = wakeLeaderboard,
-                            bottomPadding = bottomContentPadding,
-                        )
-                    }
-                }
+                        if (Page.Power in visitedPages) {
+                            val active = page == Page.Power
+                            Box(Modifier.fillMaxSize().activeTabSlot(active)) {
+                                PowerScreen(
+                                    power = power,
+                                    monitor = monitor,
+                                    wakeLeaderboard = wakeLeaderboard,
+                                    scrollToTopEpoch = scrollToTopEpochs[Page.Power] ?: 0,
+                                    bottomPadding = bottomContentPadding,
+                                )
+                            }
+                        }
 
-                if (Page.Apps in visitedPages) {
-                    val active = page == Page.Apps
-                    Box(Modifier.fillMaxSize().activeTabSlot(active)) {
-                        AppsScreen(
-                            profiles = profiles,
-                            cachedAppsByProfile = cachedAppsByProfile,
-                            snapshot = snapshot,
-                            config = config,
-                            bottomPadding = bottomContentPadding,
-                            onReloadApps = { appReloadEpoch++ },
-                            update = { transform -> channel.updateConfig(transform) },
-                            send = { cmd -> channel.send(cmd) },
-                        )
-                    }
-                }
+                        if (Page.Apps in visitedPages) {
+                            val active = page == Page.Apps
+                            Box(Modifier.fillMaxSize().activeTabSlot(active)) {
+                                AppsScreen(
+                                    profiles = profiles,
+                                    cachedAppsByProfile = cachedAppsByProfile,
+                                    snapshot = snapshot,
+                                    config = config,
+                                    externalFilterSignal = appsFilterSignal,
+                                    scrollToTopEpoch = scrollToTopEpochs[Page.Apps] ?: 0,
+                                    bottomPadding = bottomContentPadding,
+                                    onReloadApps = { appReloadEpoch++ },
+                                    update = { transform -> channel.updateConfig(transform) },
+                                    send = { cmd -> channel.send(cmd) },
+                                )
+                            }
+                        }
 
-                if (Page.Settings in visitedPages) {
-                    val active = page == Page.Settings
-                    Box(Modifier.fillMaxSize().activeTabSlot(active)) {
-                        SettingsScreen(
-                            config = config,
-                            logs = logs,
-                            power = power,
-                            monitor = monitor,
-                            appearanceMode = appearanceMode,
-                            wallpaperPreset = wallpaperPreset,
-                            appearanceStore = appearanceStore,
-                            rootController = rootController,
-                            licenseState = licenseState,
-                            licenseManager = licenseManager,
-                            chargingRelax = chargingRelax,
-                            dryRun = dryRun,
-                            socialPushPackages = socialPushPackages,
-                            bottomPadding = bottomContentPadding,
-                            onSelectPreset = { preset ->
-                                channel.updateConfig { it.copy(global = preset.applyTo(it.global)) }
-                            },
-                            onToggleSocialPush = { pkg, on ->
-                                rootController.setSocialPushMode(pkg, on)
-                            },
-                            onToggleChargingRelax = { rootController.setChargingRelax(it) },
-                            onToggleDryRun = { rootController.setDryRun(it) },
-                            onThawAll = ::triggerThawAll,
-                            channel = channel,
-                        )
+                        if (Page.Settings in visitedPages) {
+                            val active = page == Page.Settings
+                            Box(Modifier.fillMaxSize().activeTabSlot(active)) {
+                                SettingsScreen(
+                                    config = config,
+                                    logs = logs,
+                                    power = power,
+                                    monitor = monitor,
+                                    appearanceMode = appearanceMode,
+                                    wallpaperPreset = wallpaperPreset,
+                                    appearanceStore = appearanceStore,
+                                    rootController = rootController,
+                                    licenseState = licenseState,
+                                    licenseManager = licenseManager,
+                                    chargingRelax = chargingRelax,
+                                    dryRun = dryRun,
+                                    socialPushPackages = socialPushPackages,
+                                    scrollToTopEpoch = scrollToTopEpochs[Page.Settings] ?: 0,
+                                    bottomPadding = bottomContentPadding,
+                                    onSelectPreset = { preset ->
+                                        channel.updateConfig { it.copy(global = preset.applyTo(it.global)) }
+                                    },
+                                    onToggleSocialPush = { pkg, on ->
+                                        rootController.setSocialPushMode(pkg, on)
+                                    },
+                                    onToggleChargingRelax = { rootController.setChargingRelax(it) },
+                                    onToggleDryRun = { rootController.setDryRun(it) },
+                                    onThawAll = ::requestThawAll,
+                                    channel = channel,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -516,6 +571,7 @@ fun AppRoot(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
+                    .widthIn(max = 640.dp)
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -553,14 +609,39 @@ fun AppRoot(
                 iconOf = ::pageIcon,
                 backdrop = pageBackdrop,
                 onSelect = ::selectPage,
+                onReselect = ::reselectPage,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .widthIn(max = 420.dp)
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 12.dp),
             )
 
-            // Update AlertDialog with in-app direct APK downloader (system installer, no root install)
-            availableUpdate?.let { upd ->
+            // Confirmation dialog for "一键全部解冻"
+            if (confirmThawAll) {
+                AlertDialog(
+                    onDismissRequest = { confirmThawAll = false },
+                    title = { Text("确认全部解冻？", fontWeight = FontWeight.Bold) },
+                    text = {
+                        Text(
+                            "将立即解冻当前所有已冻结的后台应用，并在 60 秒内暂缓重新冻结。",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    },
+                    confirmButton = {
+                        Button(onClick = {
+                            confirmThawAll = false
+                            executeThawAll()
+                        }) { Text("确认解冻") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { confirmThawAll = false }) { Text("取消") }
+                    },
+                )
+            }
+
+            // Update AlertDialog (only opened when user taps the non-intrusive update pill on Overview)
+            if (showUpdateDialog) availableUpdate?.let { upd ->
                 var dlActive by remember(upd.versionName) { mutableStateOf(false) }
                 var dlBytes by remember(upd.versionName) { mutableLongStateOf(0L) }
                 var dlTotal by remember(upd.versionName) { mutableLongStateOf(0L) }
@@ -568,7 +649,7 @@ fun AppRoot(
                 val dlScope = rememberCoroutineScope()
 
                 AlertDialog(
-                    onDismissRequest = { if (!dlActive) availableUpdate = null },
+                    onDismissRequest = { if (!dlActive) showUpdateDialog = false },
                     title = { Text("发现新版本 v${upd.versionName}", fontWeight = FontWeight.Bold) },
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -635,10 +716,12 @@ fun AppRoot(
                             } else if (!dlActive) {
                                 TextButton(onClick = {
                                     UpdateChecker.ignoreVersion(context, upd.versionName)
+                                    showUpdateDialog = false
                                     availableUpdate = null
                                 }) { Text("忽略此版") }
                                 TextButton(onClick = {
                                     UpdateChecker.dismissForSession(upd.versionName)
+                                    showUpdateDialog = false
                                     availableUpdate = null
                                 }) { Text("暂不更新") }
                             }

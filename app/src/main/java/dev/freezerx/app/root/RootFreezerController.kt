@@ -95,7 +95,64 @@ class RootFreezerController private constructor(private val context: Context) {
     private var lastAppStates = HashMap<String, EngineState>()
     private val localWakeCounts = HashMap<String, Int>()
     private val localWakeSources = HashMap<String, String>()
+    private var wakeDayKey: String = todayDayKey()
+    private var lastWakePersistAt = 0L
     private var daemonLogSeeded = false
+
+    init {
+        loadPersistedWakes()
+    }
+
+    private fun todayDayKey(): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+
+    private fun loadPersistedWakes() {
+        val today = todayDayKey()
+        wakeDayKey = today
+        if (prefs.getString(KEY_WAKE_DAY, null) != today) return
+        val raw = prefs.getString(KEY_WAKE_JSON, null) ?: return
+        runCatching {
+            val obj = JSONObject(raw)
+            val keys = obj.keys()
+            val list = ArrayList<WakeLeaderboardItem>()
+            while (keys.hasNext()) {
+                val pkg = keys.next()
+                val item = obj.optJSONObject(pkg) ?: continue
+                val cnt = item.optInt("c", 0)
+                val src = item.optString("s", "").takeIf { it.isNotBlank() }
+                if (cnt > 0) {
+                    localWakeCounts[pkg] = cnt
+                    if (src != null) localWakeSources[pkg] = src
+                    list += WakeLeaderboardItem(pkg, cnt, src)
+                }
+            }
+            if (list.isNotEmpty()) {
+                _wakeLeaderboard.value = list.sortedByDescending { it.wakeCount }
+            }
+        }
+    }
+
+    private fun persistWakesIfNeeded(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastWakePersistAt < 10_000L) return
+        lastWakePersistAt = now
+        val obj = JSONObject()
+        for ((pkg, cnt) in localWakeCounts) {
+            if (cnt > 0) {
+                obj.put(
+                    pkg,
+                    JSONObject().apply {
+                        put("c", cnt)
+                        localWakeSources[pkg]?.let { put("s", it) }
+                    },
+                )
+            }
+        }
+        prefs.edit()
+            .putString(KEY_WAKE_DAY, wakeDayKey)
+            .putString(KEY_WAKE_JSON, obj.toString())
+            .apply()
+    }
 
     fun startAsync() {
         if (running.getAndSet(true)) return
@@ -668,6 +725,13 @@ class RootFreezerController private constructor(private val context: Context) {
                     frozenSince = if (state == EngineState.FROZEN) root.optLong("ts", 0L) else 0L,
                 )
 
+                val today = todayDayKey()
+                if (today != wakeDayKey) {
+                    wakeDayKey = today
+                    localWakeCounts.clear()
+                    localWakeSources.clear()
+                    persistWakesIfNeeded(force = true)
+                }
                 val effectiveWakes = maxOf(daemonWakeCount, localWakeCounts[pkg] ?: 0)
                 if (effectiveWakes > 0) {
                     val fromPkg = if (daemonWakeCount > 0 && wakeFromUid >= 10_000) {
@@ -677,8 +741,19 @@ class RootFreezerController private constructor(private val context: Context) {
                     } else {
                         localWakeSources[pkg]
                     }
+                    if (effectiveWakes > (localWakeCounts[pkg] ?: 0)) {
+                        localWakeCounts[pkg] = effectiveWakes
+                        if (!fromPkg.isNullOrBlank()) localWakeSources[pkg] = fromPkg
+                        persistWakesIfNeeded(force = false)
+                    }
                     wakes += WakeLeaderboardItem(pkg, effectiveWakes, fromPkg)
                 }
+            }
+        }
+        val seenWakePkgs = wakes.mapTo(HashSet()) { it.packageName }
+        for ((pkg, cnt) in localWakeCounts) {
+            if (cnt > 0 && pkg !in seenWakePkgs) {
+                wakes += WakeLeaderboardItem(pkg, cnt, localWakeSources[pkg])
             }
         }
         lastAppStates = currentStates
@@ -863,6 +938,9 @@ class RootFreezerController private constructor(private val context: Context) {
                 lower.startsWith("com.oplus.battery") ||
                 lower.startsWith("com.coloros.safecenter")
         }
+
+        private const val KEY_WAKE_DAY = "wake_day_key"
+        private const val KEY_WAKE_JSON = "wake_day_json"
 
         val CORE_SYSTEM_PREFIXES = listOf(
             "com.android.providers.",

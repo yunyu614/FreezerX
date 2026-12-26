@@ -56,11 +56,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -131,6 +133,7 @@ fun SettingsScreen(
     chargingRelax: Boolean,
     dryRun: Boolean,
     socialPushPackages: Set<String> = emptySet(),
+    scrollToTopEpoch: Int = 0,
     bottomPadding: Dp = 112.dp,
     onSelectPreset: (GlobalPreset) -> Unit = {},
     onToggleSocialPush: (String, Boolean) -> Unit = { _, _ -> },
@@ -189,7 +192,8 @@ fun SettingsScreen(
         GlobalPreset.entries.firstOrNull { preset ->
             val applied = preset.applyTo(config.global)
             applied.backgroundDelayMs == config.global.backgroundDelayMs &&
-                applied.screenOffDelayMs == config.global.screenOffDelayMs
+                applied.screenOffDelayMs == config.global.screenOffDelayMs &&
+                applied.tempThawMs == config.global.tempThawMs
         }
     }
 
@@ -202,7 +206,7 @@ fun SettingsScreen(
         item {
             LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
                 Text(
-                    (activePreset ?: GlobalPreset.BALANCED).subtitle,
+                    activePreset?.subtitle ?: "当前已通过高级微调自定义延迟参数，点下方可恢复预设",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryContent,
                 )
@@ -211,13 +215,7 @@ fun SettingsScreen(
                     items = GlobalPreset.entries,
                     selected = activePreset ?: GlobalPreset.BALANCED,
                     labelOf = { it.label },
-                    onSelect = { preset ->
-                        if (!licenseState.hasProAccess && preset == GlobalPreset.EXTREME) {
-                            activeSheet = SettingsSheetTarget.ACTIVATION
-                        } else {
-                            onSelectPreset(preset)
-                        }
-                    },
+                    onSelect = { preset -> onSelectPreset(preset) },
                 )
             }
         }
@@ -413,13 +411,9 @@ fun SettingsScreen(
                 HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
                 GlassSwitchLine(
                     title = "顶部极简磨砂微胶囊",
-                    subtitle = if (licenseState.hasProAccess) "固定置顶显示实时功耗、温度与已冻应用数" else "Pro 功能（点击前往激活）",
+                    subtitle = "固定置顶显示实时功耗、温度与已冻应用数",
                     checked = overlayOn,
                     onCheckedChange = { on ->
-                        if (on && !licenseState.hasProAccess) {
-                            activeSheet = SettingsSheetTarget.ACTIVATION
-                            return@GlassSwitchLine
-                        }
                         if (on) {
                             if (!Settings.canDrawOverlays(context)) {
                                 message = "请先授予「悬浮窗」权限后再次开启"
@@ -583,7 +577,7 @@ fun SettingsScreen(
         }
     }
 
-    // Sheet: Advanced Timing Tuning
+    // Sheet: Advanced Timing Tuning (Pro)
     FreezerModalSheet(
         visible = activeSheet == SettingsSheetTarget.ADVANCED_TUNING,
         title = "高级微调",
@@ -591,36 +585,165 @@ fun SettingsScreen(
     ) {
         item {
             LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
-                DelaySlider("切后台冻结延迟", global.backgroundDelayMs) { v ->
-                    channel.updateConfig { it.copy(global = it.global.copy(backgroundDelayMs = v)) }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                ) {
+                    Text(
+                        "精细调节冻结与回冻窗口（Pro）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryContent,
+                        modifier = Modifier.weight(1f),
+                    )
+                    LiquidActionButton(
+                        compact = true,
+                        onClick = {
+                            if (!licenseState.hasProAccess) {
+                                activeSheet = SettingsSheetTarget.ACTIVATION
+                                return@LiquidActionButton
+                            }
+                            channel.updateConfig {
+                                it.copy(
+                                    global = it.global.copy(
+                                        backgroundDelayMs = 3_000L,
+                                        screenOffDelayMs = 1_000L,
+                                        tempThawMs = 3_000L,
+                                    ),
+                                )
+                            }
+                        },
+                    ) { Text("恢复默认", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                }
+                DelaySlider(
+                    title = "切后台冻结延迟",
+                    valueMs = global.backgroundDelayMs,
+                    minMs = 1_000L,
+                    maxMs = 15_000L,
+                    stepMs = 1_000L,
+                    defaultMs = 3_000L,
+                ) { v ->
+                    if (!licenseState.hasProAccess) activeSheet = SettingsSheetTarget.ACTIVATION
+                    else channel.updateConfig { it.copy(global = it.global.copy(backgroundDelayMs = v)) }
                 }
                 Spacer(Modifier.height(10.dp))
-                DelaySlider("熄屏加速冻结延迟", global.screenOffDelayMs) { v ->
-                    channel.updateConfig { it.copy(global = it.global.copy(screenOffDelayMs = v)) }
+                DelaySlider(
+                    title = "熄屏加速冻结延迟",
+                    valueMs = global.screenOffDelayMs,
+                    minMs = 500L,
+                    maxMs = 10_000L,
+                    stepMs = 500L,
+                    defaultMs = 1_000L,
+                ) { v ->
+                    if (!licenseState.hasProAccess) activeSheet = SettingsSheetTarget.ACTIVATION
+                    else channel.updateConfig { it.copy(global = it.global.copy(screenOffDelayMs = v)) }
                 }
                 Spacer(Modifier.height(10.dp))
-                DelaySlider("唤醒后回冻窗口", global.tempThawMs) { v ->
-                    channel.updateConfig { it.copy(global = it.global.copy(tempThawMs = v)) }
+                DelaySlider(
+                    title = "唤醒后回冻窗口",
+                    valueMs = global.tempThawMs,
+                    minMs = 1_000L,
+                    maxMs = 15_000L,
+                    stepMs = 1_000L,
+                    defaultMs = 3_000L,
+                ) { v ->
+                    if (!licenseState.hasProAccess) activeSheet = SettingsSheetTarget.ACTIVATION
+                    else channel.updateConfig { it.copy(global = it.global.copy(tempThawMs = v)) }
                 }
             }
         }
     }
 
-    // Sheet: Backup & Restore (Local JSON + Pro Cloud Backup)
+    // Sheet: Backup & Restore (Pro 3-Day Cloud Backup Card + Free Local JSON Card)
+    val autoCloudBackup by licenseManager.autoCloudBackupEnabled.collectAsStateWithLifecycle()
+    var confirmClearCloud by remember { mutableStateOf(false) }
+    var cloudBusy by remember { mutableStateOf(false) }
+    var cloudBackups by remember { mutableStateOf<List<dev.freezerx.app.license.CloudBackupEntry>>(emptyList()) }
+    var backupsLoaded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activeSheet, licenseState.isPro) {
+        if (activeSheet == SettingsSheetTarget.BACKUP_RESTORE && licenseState.isPro) {
+            licenseManager.listCloudBackups().onSuccess {
+                cloudBackups = it
+                backupsLoaded = true
+            }
+        }
+    }
+
+    if (confirmClearCloud) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmClearCloud = false },
+            title = { Text("清空全部云端备份？", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "将删除当前激活码在云端保存的全部备份快照（不影响本地配置）。",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.Button(
+                    onClick = {
+                        confirmClearCloud = false
+                        cloudBusy = true
+                        helperScope.launch {
+                            licenseManager.deleteCloudBackup("")
+                                .onSuccess { msg ->
+                                    message = msg
+                                    cloudBackups = emptyList()
+                                }
+                                .onFailure { message = it.message ?: "清空失败" }
+                            cloudBusy = false
+                        }
+                    },
+                ) { Text("确认清空") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { confirmClearCloud = false }) { Text("取消") }
+            },
+        )
+    }
+
     FreezerModalSheet(
         visible = activeSheet == SettingsSheetTarget.BACKUP_RESTORE,
         title = "配置备份与恢复",
-        onDismiss = { activeSheet = SettingsSheetTarget.NONE },
+        onDismiss = {
+            activeSheet = SettingsSheetTarget.NONE
+            message = null
+        },
     ) {
         item {
-            var cloudBusy by remember { mutableStateOf(false) }
             LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
-                Text("Pro 云端备份（推荐）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content)
-                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("Pro 云端备份", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
+                    Spacer(Modifier.width(8.dp))
+                    Surface(shape = CircleShape, color = palette.accent.copy(alpha = 0.14f)) {
+                        Text(
+                            "3日 · ≤128KB",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    "将所有应用托管规则与延迟参数加密同步到个人授权云端，刷机或换机后一键还原。",
+                    "按最近 3 个有备份的日期滚动保留，久未操作或卸载永不自动清空。",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryContent,
+                )
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
+                GlassSwitchLine(
+                    title = "每日自动云备份",
+                    subtitle = if (autoCloudBackup) "已开启 · Pro 每日静默备份 1 次托管规则" else "已关闭 · 仅在你手动点击时上传",
+                    checked = autoCloudBackup,
+                    onCheckedChange = { on ->
+                        if (on && !licenseState.isPro) {
+                            activeSheet = SettingsSheetTarget.ACTIVATION
+                        } else {
+                            licenseManager.setAutoCloudBackupEnabled(on)
+                        }
+                    },
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -635,13 +758,16 @@ fun SettingsScreen(
                             cloudBusy = true
                             helperScope.launch {
                                 licenseManager.saveCloudBackup(channel.exportConfig())
-                                    .onSuccess { message = it }
+                                    .onSuccess { msg ->
+                                        message = msg
+                                        licenseManager.listCloudBackups().onSuccess { cloudBackups = it }
+                                    }
                                     .onFailure { message = it.message ?: "云备份失败" }
                                 cloudBusy = false
                             }
                         },
                         modifier = Modifier.weight(1f),
-                    ) { Text(if (cloudBusy) "处理中…" else "备份到云端", fontWeight = FontWeight.SemiBold) }
+                    ) { Text(if (cloudBusy) "处理中…" else "立即云备份", fontSize = 14.sp, maxLines = 1, fontWeight = FontWeight.SemiBold) }
                     LiquidActionButton(
                         enabled = !cloudBusy,
                         onClick = {
@@ -654,7 +780,7 @@ fun SettingsScreen(
                                 licenseManager.loadCloudBackup()
                                     .onSuccess { jsonText ->
                                         message = channel.importConfig(jsonText).fold(
-                                            { "已从云端恢复全部托管规则并生效" },
+                                            { "已从云端恢复最新托管规则并生效" },
                                             { "云端规则解析失败：${it.message}" },
                                         )
                                     }
@@ -663,29 +789,139 @@ fun SettingsScreen(
                             }
                         },
                         modifier = Modifier.weight(1f),
-                    ) { Text("从云端恢复", fontWeight = FontWeight.SemiBold) }
+                    ) { Text("恢复最新", fontSize = 14.sp, maxLines = 1, fontWeight = FontWeight.SemiBold) }
                 }
-                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 14.dp))
-                Text("本地 JSON 文件", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content)
-                Spacer(Modifier.height(10.dp))
-                LiquidActionButton(
-                    onClick = {
-                        if (licenseState.hasProAccess) export.launch("freezerx-config.json")
-                        else activeSheet = SettingsSheetTarget.ACTIVATION
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("导出配置到本地 JSON", fontWeight = FontWeight.SemiBold) }
-                Spacer(Modifier.height(10.dp))
-                LiquidActionButton(
-                    onClick = {
-                        if (licenseState.hasProAccess) import.launch(arrayOf("application/json", "text/plain", "*/*"))
-                        else activeSheet = SettingsSheetTarget.ACTIVATION
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("从本地 JSON 导入配置", fontWeight = FontWeight.SemiBold) }
+
+                if (licenseState.isPro && cloudBackups.isNotEmpty()) {
+                    Spacer(Modifier.height(14.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "云端快照（最近 ${cloudBackups.size} 日）",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.secondaryContent,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "清空全部",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.destructive,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(enabled = !cloudBusy) { confirmClearCloud = true }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        cloudBackups.forEach { entry ->
+                            Surface(
+                                shape = ContinuousRoundedRectangle(14.dp),
+                                color = if (dark) Color.White.copy(alpha = 0.06f) else Color(0xFF0F172A).copy(alpha = 0.04f),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            entry.backupDate,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.content,
+                                        )
+                                        Text(
+                                            "${TIME_FORMAT.format(Date(entry.updatedAt))} · ${String.format(Locale.US, "%.1f KB", entry.bytes / 1024.0)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.secondaryContent,
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        LiquidActionButton(
+                                            compact = true,
+                                            enabled = !cloudBusy,
+                                            onClick = {
+                                                cloudBusy = true
+                                                helperScope.launch {
+                                                    licenseManager.loadCloudBackup(entry.backupDate)
+                                                        .onSuccess { jsonText ->
+                                                            message = channel.importConfig(jsonText).fold(
+                                                                { "已恢复 ${entry.backupDate} 的云端规则并生效" },
+                                                                { "云端规则解析失败：${it.message}" },
+                                                            )
+                                                        }
+                                                        .onFailure { message = it.message ?: "云恢复失败" }
+                                                    cloudBusy = false
+                                                }
+                                            },
+                                        ) { Text("恢复", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                                        LiquidActionButton(
+                                            compact = true,
+                                            destructive = true,
+                                            enabled = !cloudBusy,
+                                            onClick = {
+                                                cloudBusy = true
+                                                helperScope.launch {
+                                                    licenseManager.deleteCloudBackup(entry.backupDate)
+                                                        .onSuccess { msg ->
+                                                            message = msg
+                                                            cloudBackups = cloudBackups.filterNot { it.backupDate == entry.backupDate }
+                                                        }
+                                                        .onFailure { message = it.message ?: "删除失败" }
+                                                    cloudBusy = false
+                                                }
+                                            },
+                                        ) { Text("删", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (licenseState.isPro && backupsLoaded) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("云端暂无快照，点「立即云备份」保存今日规则。", style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent)
+                }
+
                 message?.let {
                     Spacer(Modifier.height(10.dp))
                     Text(it, style = MaterialTheme.typography.bodySmall, color = palette.accent)
+                }
+            }
+        }
+
+        item {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("本地 JSON 备份", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
+                    Spacer(Modifier.width(8.dp))
+                    Surface(shape = CircleShape, color = palette.success.copy(alpha = 0.14f)) {
+                        Text(
+                            "永久免费",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.success,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "将所有应用托管策略与延迟参数导出为本地文件，离线随时导入。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondaryContent,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    LiquidActionButton(
+                        onClick = { export.launch("freezerx-config.json") },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("导出 JSON", fontSize = 14.sp, maxLines = 1, fontWeight = FontWeight.SemiBold) }
+                    LiquidActionButton(
+                        onClick = { import.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("导入 JSON", fontSize = 14.sp, maxLines = 1, fontWeight = FontWeight.SemiBold) }
                 }
             }
         }
@@ -739,6 +975,9 @@ fun SettingsScreen(
 
     // ---- Main Preferences List ----
     val listState = rememberLazyListState()
+    LaunchedEffect(scrollToTopEpoch) {
+        if (scrollToTopEpoch > 0) listState.animateScrollToItem(0)
+    }
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 62.dp
 
     LazyColumn(
@@ -765,7 +1004,7 @@ fun SettingsScreen(
                 SettingsNavLine(
                     icon = Icons.Rounded.Bolt,
                     title = "一键省电方案",
-                    subtitle = "${(activePreset ?: GlobalPreset.BALANCED).label} · 切后台 ${global.backgroundDelayMs / 1000}s / 熄屏 ${global.screenOffDelayMs / 1000}s",
+                    subtitle = "${activePreset?.label ?: "自定义微调"} · 切后台 ${formatDelaySec(global.backgroundDelayMs)} / 熄屏 ${formatDelaySec(global.screenOffDelayMs)}",
                     showDivider = true,
                     onClick = { activeSheet = SettingsSheetTarget.POWER_PRESET },
                 )
@@ -779,9 +1018,19 @@ fun SettingsScreen(
                 SettingsNavLine(
                     icon = Icons.Rounded.Tune,
                     title = "高级微调",
-                    subtitle = "切后台 ${global.backgroundDelayMs / 1000}s · 熄屏 ${global.screenOffDelayMs / 1000}s · 回冻 ${global.tempThawMs / 1000}s",
+                    subtitle = if (licenseState.hasProAccess) {
+                        "切后台 ${formatDelaySec(global.backgroundDelayMs)} · 熄屏 ${formatDelaySec(global.screenOffDelayMs)} · 回冻 ${formatDelaySec(global.tempThawMs)}"
+                    } else {
+                        "Pro 功能 · 自定义冻结与回冻延迟（点击前往激活）"
+                    },
                     showDivider = true,
-                    onClick = { activeSheet = SettingsSheetTarget.ADVANCED_TUNING },
+                    onClick = {
+                        activeSheet = if (licenseState.hasProAccess) {
+                            SettingsSheetTarget.ADVANCED_TUNING
+                        } else {
+                            SettingsSheetTarget.ACTIVATION
+                        }
+                    },
                 )
                 SettingsNavLine(
                     icon = Icons.Rounded.Security,
@@ -835,7 +1084,7 @@ fun SettingsScreen(
                 SettingsNavLine(
                     icon = Icons.Rounded.Backup,
                     title = "配置备份与恢复",
-                    subtitle = "导出或导入 JSON 托管规则配置",
+                    subtitle = "Pro 每日自动云备份（3 日快照）· 本地 JSON 免费",
                     showDivider = true,
                     onClick = { activeSheet = SettingsSheetTarget.BACKUP_RESTORE },
                 )
@@ -975,32 +1224,63 @@ private fun terminalColor(level: LogLevel): Color = when (level) {
     LogLevel.ERROR -> Color(0xFFF87171)
 }
 
+private fun formatDelaySec(ms: Long): String =
+    if (ms % 1000L == 0L) "${ms / 1000L}s" else String.format(Locale.US, "%.1fs", ms / 1000.0)
+
 @Composable
-private fun DelaySlider(title: String, value: Long, onChange: (Long) -> Unit) {
+private fun DelaySlider(
+    title: String,
+    valueMs: Long,
+    minMs: Long,
+    maxMs: Long,
+    stepMs: Long,
+    defaultMs: Long,
+    onChange: (Long) -> Unit,
+) {
     val palette = LocalFreezerPalette.current
-    val seconds = (value / 1000).coerceIn(1, 60).toFloat()
-    var draft by remember(value) { mutableFloatStateOf(seconds) }
+    val view = androidx.compose.ui.platform.LocalView.current
+    val clamped = valueMs.coerceIn(minMs, maxMs)
+    var draftMs by remember(valueMs) { mutableLongStateOf(clamped) }
+    val stepsCount = (((maxMs - minMs) / stepMs) - 1L).toInt().coerceAtLeast(0)
+    val isDefault = draftMs == defaultMs
+    val labelText = buildString {
+        if (draftMs % 1000L == 0L) append("${draftMs / 1000L} 秒")
+        else append(String.format(Locale.US, "%.1f 秒", draftMs / 1000.0))
+        if (isDefault) append("（默认）")
+    }
     Column(Modifier.padding(vertical = 4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = MaterialTheme.typography.bodyLarge, color = palette.content, modifier = Modifier.weight(1f))
-            Surface(shape = CircleShape, color = palette.accent.copy(alpha = 0.16f)) {
+            Surface(
+                shape = CircleShape,
+                color = if (isDefault) palette.success.copy(alpha = 0.16f) else palette.accent.copy(alpha = 0.16f),
+            ) {
                 Text(
-                    "${draft.toInt()} 秒",
+                    labelText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = palette.accent,
+                    color = if (isDefault) palette.success else palette.accent,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                 )
             }
         }
         Slider(
-            value = draft,
-            onValueChange = { draft = it },
-            onValueChangeFinished = { onChange(draft.toInt() * 1000L) },
-            valueRange = 1f..60f,
+            value = draftMs.toFloat(),
+            onValueChange = { raw ->
+                val snapped = (Math.round((raw - minMs) / stepMs.toDouble()) * stepMs + minMs).coerceIn(minMs, maxMs)
+                if (snapped != draftMs) {
+                    if (snapped == defaultMs) {
+                        view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                    }
+                    draftMs = snapped
+                }
+            },
+            onValueChangeFinished = { onChange(draftMs) },
+            valueRange = minMs.toFloat()..maxMs.toFloat(),
+            steps = stepsCount,
             colors = SliderDefaults.colors(
-                thumbColor = palette.accent,
-                activeTrackColor = palette.accent,
+                thumbColor = if (isDefault) palette.success else palette.accent,
+                activeTrackColor = if (isDefault) palette.success else palette.accent,
             ),
         )
     }

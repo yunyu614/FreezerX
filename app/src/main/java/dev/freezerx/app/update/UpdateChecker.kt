@@ -27,7 +27,7 @@ object UpdateChecker {
     private const val PREF = "freezerx_update"
     private const val KEY_LAST_CHECK = "last_check_ts"
     private const val KEY_IGNORED_VER = "ignored_version"
-    private const val AUTO_CHECK_INTERVAL_MS = 30L * 60_000L
+    private const val AUTO_CHECK_INTERVAL_MS = 24L * 3_600_000L
 
     @Volatile
     private var dismissedThisSession: String? = null
@@ -181,7 +181,7 @@ object UpdateChecker {
                 instanceFollowRedirects = true
                 connectTimeout = 10_000
                 readTimeout = 20_000
-                setRequestProperty("User-Agent", "FreezerX-Updater/1.3.0")
+                setRequestProperty("User-Agent", "FreezerX-Updater/1.4.0")
             }
             try {
                 if (conn.responseCode !in 200..299) {

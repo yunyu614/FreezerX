@@ -200,13 +200,18 @@ fun OverviewScreen(
     config: ModuleConfig,
     power: PowerLiveState,
     chargingRelax: Boolean = false,
+    availableUpdate: dev.freezerx.app.update.UpdateInfo? = null,
+    scrollToTopEpoch: Int = 0,
     bottomPadding: Dp = 112.dp,
     onToggleMaster: (Boolean) -> Unit,
     onRequestRoot: () -> Unit,
     onThawAll: () -> Unit,
     onFreezePackage: (String) -> Unit = {},
+    onSetStrictPackage: (String) -> Unit = {},
+    onOpenUpdate: () -> Unit = {},
     onOpenPower: () -> Unit,
     onOpenApps: () -> Unit,
+    onOpenFrozenApps: () -> Unit = onOpenApps,
 ) {
     val palette = LocalFreezerPalette.current
     val isConnected = link == LinkState.CONNECTED
@@ -273,11 +278,17 @@ fun OverviewScreen(
                             )
                         }
                         if (!isFrozen && isConnected) {
-                            LiquidActionButton(
-                                compact = true,
-                                prominent = true,
-                                onClick = { onFreezePackage(app.packageName) },
-                            ) { Text("冻结", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                LiquidActionButton(
+                                    compact = true,
+                                    onClick = { onSetStrictPackage(app.packageName) },
+                                ) { Text("强力", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                                LiquidActionButton(
+                                    compact = true,
+                                    prominent = true,
+                                    onClick = { onFreezePackage(app.packageName) },
+                                ) { Text("冻结", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                            }
                         } else if (isFrozen) {
                             Text("已冻结", style = MaterialTheme.typography.labelSmall, color = palette.success, fontWeight = FontWeight.SemiBold)
                         }
@@ -288,6 +299,9 @@ fun OverviewScreen(
     }
 
     val listState = rememberLazyListState()
+    LaunchedEffect(scrollToTopEpoch) {
+        if (scrollToTopEpoch > 0) listState.animateScrollToItem(0)
+    }
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 62.dp
 
     LazyColumn(
@@ -305,6 +319,35 @@ fun OverviewScreen(
                     "授权 Root 后 1 秒激活，无需重启"
                 },
             )
+        }
+
+        if (availableUpdate != null) {
+            item(key = "overview-update-pill") {
+                LiquidGlassCard(radius = 20.dp, contentPadding = 12.dp, onClick = onOpenUpdate) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Surface(shape = CircleShape, color = palette.accent.copy(alpha = 0.16f)) {
+                            Text(
+                                "新版",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.accent,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "发现新版本 v${availableUpdate.versionName} · 点击查看并直链更新",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.content,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(Icons.Rounded.ChevronRight, null, tint = palette.secondaryContent, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
         }
 
         // 1. Hero Status Card
@@ -353,7 +396,7 @@ fun OverviewScreen(
                     }
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        GlassMetricPill("已冻结", "$frozenAnim", Modifier.weight(1f), onOpenApps)
+                        GlassMetricPill("已冻结", "$frozenAnim", Modifier.weight(1f), onOpenFrozenApps)
                         GlassMetricPill("省内存", savedMemMb, Modifier.weight(1f), onOpenApps)
                         GlassMetricPill(
                             if (power.charging) "充电功率" else "实时功耗",
@@ -606,13 +649,11 @@ private enum class AppTabMode(val label: String) {
     ALL_APPS("全部应用"),
 }
 
-private enum class AppCategoryFilter(val label: String) {
+enum class AppCategoryFilter(val label: String) {
     ALL("全部"),
-    USER("第三方"),
-    PREINSTALLED("可管预装"),
     FROZEN("已冻结"),
-    FREE("自由运行"),
-    STRICT("强力/隔离"),
+    USER("用户"),
+    PREINSTALLED("预装"),
 }
 
 /**
@@ -624,6 +665,8 @@ fun AppsScreen(
     cachedAppsByProfile: Map<Int, List<InstalledApp>>,
     snapshot: RuntimeSnapshot?,
     config: ModuleConfig,
+    externalFilterSignal: Pair<Int, AppCategoryFilter?> = 0 to null,
+    scrollToTopEpoch: Int = 0,
     bottomPadding: Dp = 112.dp,
     onReloadApps: () -> Unit = {},
     update: ((ModuleConfig) -> ModuleConfig) -> Boolean,
@@ -633,9 +676,24 @@ fun AppsScreen(
     val dark = LocalFreezerDark.current
     var mode by rememberSaveable { mutableStateOf(AppTabMode.ALL_APPS) }
     var filter by rememberSaveable { mutableStateOf(AppCategoryFilter.ALL) }
+    var strategyFilter by remember { mutableStateOf<HostingProfile?>(null) }
+    var strategyMenuOpen by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var batchMode by remember { mutableStateOf(false) }
     var selectedPkgs by remember { mutableStateOf(emptySet<String>()) }
+    val appsListState = rememberLazyListState()
+
+    LaunchedEffect(externalFilterSignal.first) {
+        val target = externalFilterSignal.second
+        if (externalFilterSignal.first > 0 && target != null) {
+            mode = AppTabMode.ALL_APPS
+            filter = target
+            strategyFilter = null
+        }
+    }
+    LaunchedEffect(scrollToTopEpoch) {
+        if (scrollToTopEpoch > 0) appsListState.animateScrollToItem(0)
+    }
 
     var profileIndex by rememberSaveable { mutableStateOf(0) }
     val profile = profiles.getOrNull(profileIndex) ?: return
@@ -648,7 +706,7 @@ fun AppsScreen(
     }
     val needle = query.trim().lowercase()
 
-    val displayed = remember(mode, filter, needle, safeInstalled, runtimeByPkg, config.rules) {
+    val displayed = remember(mode, filter, strategyFilter, needle, safeInstalled, runtimeByPkg, config.rules) {
         val base = if (mode == AppTabMode.RUNNING) {
             safeInstalled.filter { it.packageName in runtimeByPkg }
         } else {
@@ -662,13 +720,17 @@ fun AppsScreen(
             } else {
                 config.ruleFor(app.packageName).toHostingProfile()
             }
-            val matchFilter = when (filter) {
-                AppCategoryFilter.ALL -> true
-                AppCategoryFilter.USER -> !isSysOrOem
-                AppCategoryFilter.PREINSTALLED -> isSysOrOem
-                AppCategoryFilter.FROZEN -> rt?.state == EngineState.FROZEN
-                AppCategoryFilter.FREE -> hp == HostingProfile.FREE
-                AppCategoryFilter.STRICT -> hp == HostingProfile.AGGRESSIVE || hp == HostingProfile.ISOLATED
+            val matchFilter = if (mode == AppTabMode.RUNNING) {
+                true
+            } else {
+                val catOk = when (filter) {
+                    AppCategoryFilter.ALL -> true
+                    AppCategoryFilter.USER -> !isSysOrOem
+                    AppCategoryFilter.PREINSTALLED -> isSysOrOem
+                    AppCategoryFilter.FROZEN -> rt?.state == EngineState.FROZEN
+                }
+                val stratOk = strategyFilter == null || hp == strategyFilter
+                catOk && stratOk
             }
             val matchQuery = needle.isEmpty() ||
                 app.label.lowercase().contains(needle) ||
@@ -688,14 +750,30 @@ fun AppsScreen(
             .fillMaxSize()
             .padding(top = topInset, start = 16.dp, end = 16.dp),
     ) {
-        PageLargeTitle("应用托管")
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Box(Modifier.weight(1f)) {
+                PageLargeTitle("应用托管")
+            }
+            IosPillChip(
+                label = if (batchMode) "完成批量" else "批量设置",
+                selected = batchMode,
+                accent = palette.warning,
+                onClick = {
+                    batchMode = !batchMode
+                    if (!batchMode) selectedPkgs = emptySet()
+                },
+            )
+        }
         Spacer(Modifier.height(10.dp))
 
         LiquidSegmentedControl(
             items = AppTabMode.entries,
             selected = mode,
             labelOf = { item ->
-                val count = if (item == AppTabMode.RUNNING) runtimeByPkg.size else safeInstalled.count { !it.isSystem }
+                val count = if (item == AppTabMode.RUNNING) runtimeByPkg.size else safeInstalled.size
                 "${item.label} ($count)"
             },
             onSelect = { mode = it },
@@ -737,29 +815,61 @@ fun AppsScreen(
             ),
         )
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            IosPillChip(
-                label = if (batchMode) "完成批量" else "批量设置",
-                selected = batchMode,
-                accent = palette.warning,
-                onClick = {
-                    batchMode = !batchMode
-                    if (!batchMode) selectedPkgs = emptySet()
-                },
-            )
-            for (f in AppCategoryFilter.entries) {
-                IosPillChip(
-                    label = f.label,
-                    selected = filter == f,
-                    onClick = { filter = f },
-                )
+        if (mode == AppTabMode.ALL_APPS) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                for (f in AppCategoryFilter.entries) {
+                    IosPillChip(
+                        label = f.label,
+                        selected = filter == f,
+                        onClick = { filter = f },
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                Box {
+                    val curStrat = strategyFilter
+                    IosPillChip(
+                        label = if (curStrat != null) "${curStrat.label} ▾" else "策略 ▾",
+                        selected = curStrat != null,
+                        accent = curStrat?.let { profileColor(it) } ?: palette.accent,
+                        onClick = { strategyMenuOpen = true },
+                    )
+                    androidx.compose.material3.DropdownMenu(
+                        expanded = strategyMenuOpen,
+                        onDismissRequest = { strategyMenuOpen = false },
+                    ) {
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text("全部策略", fontWeight = if (strategyFilter == null) FontWeight.Bold else FontWeight.Normal) },
+                            onClick = {
+                                strategyFilter = null
+                                strategyMenuOpen = false
+                            },
+                        )
+                        for (hp in HostingProfile.entries) {
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        hp.label,
+                                        color = profileColor(hp),
+                                        fontWeight = if (strategyFilter == hp) FontWeight.Bold else FontWeight.Medium,
+                                    )
+                                },
+                                onClick = {
+                                    strategyFilter = hp
+                                    strategyMenuOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
             }
+        } else {
+            Spacer(Modifier.height(10.dp))
         }
 
         AnimatedVisibility(visible = batchMode) {
@@ -860,6 +970,7 @@ fun AppsScreen(
                 }
             } else {
                 LazyColumn(
+                    state = appsListState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = bottomPadding),
                     verticalArrangement = Arrangement.spacedBy(10.dp),

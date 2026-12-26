@@ -43,9 +43,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.zIndex
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import kotlin.math.abs
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -499,8 +505,8 @@ fun LiquidActionButton(
         destructive && prominent -> palette.destructive
         destructive -> palette.destructive.copy(alpha = 0.14f)
         prominent -> palette.accent
-        dark -> Color.White.copy(alpha = 0.11f)
-        else -> Color.White.copy(alpha = 0.76f)
+        dark -> Color.White.copy(alpha = 0.12f)
+        else -> Color(0xFF0F172A).copy(alpha = 0.06f)
     }
     val contentColor = when {
         !enabled -> palette.secondaryContent.copy(alpha = 0.6f)
@@ -513,7 +519,8 @@ fun LiquidActionButton(
         BorderStroke(
             0.75.dp,
             if (destructive) palette.destructive.copy(alpha = 0.35f)
-            else Color.White.copy(alpha = if (dark) 0.16f else 0.75f),
+            else if (dark) Color.White.copy(alpha = 0.16f)
+            else Color(0xFF0F172A).copy(alpha = 0.10f),
         )
     } else null
 
@@ -616,7 +623,8 @@ fun <T> LiquidSegmentedControl(
 /**
  * Floating 4-Tab Kyant0 AndroidLiquidGlass Bottom Dock:
  *  - Real AGSL optical refraction + vibrancy + blur over the live page backdrop
- *  - Smooth spring-sliding active pill + tap & horizontal drag support + haptic feedback
+ *  - Interactive liquid lens droplet that magnifies/refracts underlying icons & text while dragging
+ *  - Single crisp haptic tick per tab boundary crossed + tap-again-to-scroll-top support
  */
 @Composable
 fun <T> LiquidBottomDock(
@@ -626,20 +634,37 @@ fun <T> LiquidBottomDock(
     iconOf: (T, Boolean) -> ImageVector,
     backdrop: Backdrop?,
     onSelect: (T) -> Unit,
+    onReselect: (T) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val dark = LocalFreezerDark.current
     val palette = LocalFreezerPalette.current
     val view = LocalView.current
     val selectedIndex = items.indexOf(selected).coerceAtLeast(0)
+    val currentSelectedIndex by rememberUpdatedState(selectedIndex)
+    val currentOnSelect by rememberUpdatedState(onSelect)
     val dockShape = CircleShape
     val pillShape = CircleShape
 
     var dragging by remember { mutableStateOf(false) }
     var dragIndexFloat by remember { mutableFloatStateOf(selectedIndex.toFloat()) }
+    var dragVelocity by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(selectedIndex) {
         if (!dragging) dragIndexFloat = selectedIndex.toFloat()
     }
+
+    val lensProgress by animateFloatAsState(
+        targetValue = if (dragging) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMediumLow),
+        label = "dockLensProgress",
+    )
+    val smoothVelocity by animateFloatAsState(
+        targetValue = if (dragging) dragVelocity.coerceIn(-1f, 1f) else 0f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        label = "dockDragVel",
+    )
+
+    val dockContentBackdrop = rememberLayerBackdrop()
 
     KyantGlassPill(
         backdrop = backdrop,
@@ -656,27 +681,37 @@ fun <T> LiquidBottomDock(
                 .fillMaxSize()
                 .padding(5.dp)
                 .pointerInput(items) {
+                    var lastHoveredIdx = currentSelectedIndex
                     detectHorizontalDragGestures(
                         onDragStart = {
                             dragging = true
-                            dragIndexFloat = selectedIndex.toFloat()
+                            lastHoveredIdx = currentSelectedIndex
+                            dragIndexFloat = currentSelectedIndex.toFloat()
+                            dragVelocity = 0f
                         },
                         onDragEnd = {
                             dragging = false
+                            dragVelocity = 0f
                             val target = dragIndexFloat.roundToInt().coerceIn(0, items.lastIndex)
-                            if (target != selectedIndex) {
+                            if (target != lastHoveredIdx) {
+                                lastHoveredIdx = target
                                 view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                onSelect(items[target])
+                                currentOnSelect(items[target])
                             }
                         },
-                        onDragCancel = { dragging = false },
+                        onDragCancel = {
+                            dragging = false
+                            dragVelocity = 0f
+                        },
                         onHorizontalDrag = { _, dragAmount ->
                             val slotPx = (size.width.toFloat() / items.size.coerceAtLeast(1)).coerceAtLeast(1f)
                             dragIndexFloat = (dragIndexFloat + dragAmount / slotPx).coerceIn(0f, items.lastIndex.toFloat())
+                            dragVelocity = (dragAmount / (slotPx * 0.28f)).coerceIn(-1f, 1f)
                             val hovered = dragIndexFloat.roundToInt().coerceIn(0, items.lastIndex)
-                            if (items[hovered] != selected) {
+                            if (hovered != lastHoveredIdx) {
+                                lastHoveredIdx = hovered
                                 view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                onSelect(items[hovered])
+                                currentOnSelect(items[hovered])
                             }
                         },
                     )
@@ -687,55 +722,144 @@ fun <T> LiquidBottomDock(
             val targetX = if (dragging) slotW * dragIndexFloat else slotW * selectedIndex
             val animX by animateDpAsState(
                 targetValue = targetX,
-                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                animationSpec = spring(
+                    dampingRatio = if (dragging) 0.86f else 0.72f,
+                    stiffness = if (dragging) Spring.StiffnessHigh else Spring.StiffnessMediumLow,
+                ),
                 label = "dockPillX",
             )
 
-            Surface(
+            // Base layer recorded by dockContentBackdrop so the floating drag droplet can refract it
+            Box(
                 modifier = Modifier
-                    .offset(x = animX)
-                    .width(slotW)
-                    .fillMaxHeight(),
-                shape = pillShape,
-                color = if (dark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.72f),
-                border = BorderStroke(0.6.dp, Color.White.copy(alpha = if (dark) 0.22f else 0.85f)),
-            ) {}
-
-            Row(Modifier.fillMaxSize()) {
-                items.forEachIndexed { idx, item ->
-                    val active = idx == selectedIndex
-                    Column(
+                    .fillMaxSize()
+                    .layerBackdrop(dockContentBackdrop),
+            ) {
+                // Resting active pill (fades out as the elevated liquid droplet rises during drag)
+                if (lensProgress < 0.98f) {
+                    Surface(
                         modifier = Modifier
-                            .weight(1f)
+                            .offset(x = animX)
+                            .width(slotW)
                             .fillMaxHeight()
-                            .clip(pillShape)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) {
-                                if (!active) {
-                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    onSelect(item)
-                                }
-                            },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Icon(
-                            imageVector = iconOf(item, active),
-                            contentDescription = titleOf(item),
-                            tint = if (active) palette.accent else palette.content.copy(alpha = 0.75f),
-                            modifier = Modifier.size(22.dp),
+                            .alpha(1f - lensProgress * 0.85f),
+                        shape = pillShape,
+                        color = if (dark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.76f),
+                        border = BorderStroke(0.6.dp, Color.White.copy(alpha = if (dark) 0.22f else 0.88f)),
+                    ) {}
+                }
+
+                Row(Modifier.fillMaxSize()) {
+                    items.forEachIndexed { idx, item ->
+                        val active = idx == selectedIndex
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (active) 1.06f else 1f,
+                            animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium),
+                            label = "dockIconScale$idx",
                         )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = titleOf(item),
-                            fontSize = 11.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (active) palette.accent else palette.content.copy(alpha = 0.75f),
-                            maxLines = 1,
-                        )
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(pillShape)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) {
+                                    if (!active) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        onSelect(item)
+                                    } else {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        onReselect(item)
+                                    }
+                                },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = iconOf(item, active),
+                                contentDescription = titleOf(item),
+                                tint = if (active) palette.accent else palette.content.copy(alpha = 0.75f),
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                    },
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = titleOf(item),
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (active) palette.accent else palette.content.copy(alpha = 0.75f),
+                                maxLines = 1,
+                            )
+                        }
                     }
+                }
+            }
+
+            // Elevated interactive Liquid Glass lens droplet while dragging across tabs
+            if (lensProgress > 0.02f) {
+                val stretch = abs(smoothVelocity) * 0.08f
+                val dropletScaleX = 1f + 0.12f * lensProgress + stretch
+                val dropletScaleY = 1f + 0.16f * lensProgress - stretch * 0.35f
+                val lensMod = if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    Modifier.drawBackdrop(
+                        backdrop = dockContentBackdrop,
+                        shape = { pillShape },
+                        effects = {
+                            vibrancy()
+                            lens(
+                                refractionHeight = (14f * lensProgress).dp.toPx(),
+                                refractionAmount = (26f * lensProgress).dp.toPx(),
+                                chromaticAberration = true,
+                            )
+                        },
+                        onDrawSurface = {
+                            drawRect(
+                                color = if (dark) Color.White.copy(alpha = 0.10f * lensProgress)
+                                else Color.White.copy(alpha = 0.18f * lensProgress),
+                            )
+                        },
+                    )
+                } else {
+                    Modifier.background(
+                        if (dark) Color.White.copy(alpha = 0.18f * lensProgress)
+                        else Color.White.copy(alpha = 0.36f * lensProgress),
+                        pillShape,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .zIndex(2f)
+                        .offset(x = animX)
+                        .width(slotW)
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            scaleX = dropletScaleX
+                            scaleY = dropletScaleY
+                            alpha = lensProgress
+                        }
+                        .clip(pillShape)
+                        .then(lensMod),
+                ) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        shape = pillShape,
+                        color = Color.Transparent,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            brush = Brush.verticalGradient(
+                                listOf(
+                                    Color.White.copy(alpha = if (dark) 0.55f else 0.95f),
+                                    Color.White.copy(alpha = if (dark) 0.12f else 0.32f),
+                                ),
+                            ),
+                        ),
+                    ) {}
                 }
             }
         }

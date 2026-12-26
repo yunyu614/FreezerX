@@ -24,6 +24,12 @@ data class OrderStatusResult(
     val autoActivated: Boolean = false,
 )
 
+data class CloudBackupEntry(
+    val backupDate: String,
+    val updatedAt: Long,
+    val bytes: Int,
+)
+
 data class LicenseState(
     val isPro: Boolean = false,
     val tier: String = "免费版",
@@ -70,8 +76,42 @@ class LicenseManager private constructor(private val context: Context) {
     private val _state = MutableStateFlow(loadSaved())
     val state: StateFlow<LicenseState> = _state.asStateFlow()
 
+    private val _autoCloudBackupEnabled = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CLOUD_BACKUP, true))
+    val autoCloudBackupEnabled: StateFlow<Boolean> = _autoCloudBackupEnabled.asStateFlow()
+
+    fun setAutoCloudBackupEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_CLOUD_BACKUP, enabled).apply()
+        _autoCloudBackupEnabled.value = enabled
+    }
+
+    /** Silently backs up rules to cloud at most once per calendar day when Pro & auto-backup is on. */
+    suspend fun maybeRunDailyAutoBackup(configJsonProvider: () -> String) {
+        if (!_state.value.isPro || !_autoCloudBackupEnabled.value) return
+        val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        if (prefs.getString(KEY_LAST_AUTO_BACKUP_DATE, null) == today) return
+        val json = runCatching { configJsonProvider() }.getOrNull().orEmpty()
+        if (json.isBlank() || json.length > 131_072) return
+        saveCloudBackup(json).onSuccess {
+            prefs.edit().putString(KEY_LAST_AUTO_BACKUP_DATE, today).apply()
+        }
+    }
+
     fun setRootTokenWriter(writer: (String?) -> Unit) {
         rootTokenWriter = writer
+    }
+
+    private fun parseJsonSafe(respText: String): JSONObject? =
+        runCatching { JSONObject(respText.trim()) }.getOrNull()
+
+    private fun friendlyHttpError(status: Int, respText: String, json: JSONObject?, fallback: String): String {
+        val serverErr = json?.optString("error", "")?.takeIf { it.isNotBlank() }
+        if (serverErr != null) return serverErr
+        val trimmed = respText.trim()
+        return if (trimmed.startsWith("error", ignoreCase = true) || trimmed.startsWith("<")) {
+            "网络节点连接异常 (HTTP $status)，若开启了代理/VPN 请切换节点或关闭后重试"
+        } else {
+            "$fallback (HTTP $status)"
+        }
     }
 
     suspend fun activateAuto(rawCode: String): Result<LicenseState> = withContext(Dispatchers.IO) {
@@ -89,7 +129,8 @@ class LicenseManager private constructor(private val context: Context) {
                 readTimeout = 8_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.3.0")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "FreezerX-Client/1.4.0")
             }
             val body = JSONObject().apply {
                 put("code", trimmed.uppercase())
@@ -100,9 +141,9 @@ class LicenseManager private constructor(private val context: Context) {
             val status = conn.responseCode
             val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader()?.readText().orEmpty()
-            val json = JSONObject(respText.ifBlank { "{}" })
-            if (status !in 200..299) {
-                throw IllegalArgumentException(json.optString("error", "激活失败 (HTTP $status)"))
+            val json = parseJsonSafe(respText)
+            if (status !in 200..299 || json == null) {
+                throw IllegalArgumentException(friendlyHttpError(status, respText, json, "激活失败"))
             }
             val ticket = json.optString("ticket", "")
             activateOfflineToken(ticket).getOrThrow()
@@ -141,7 +182,8 @@ class LicenseManager private constructor(private val context: Context) {
                 readTimeout = 8_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.3.0")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "FreezerX-Client/1.4.0")
             }
             val body = JSONObject().apply {
                 put("deviceCode", deviceCode)
@@ -151,9 +193,9 @@ class LicenseManager private constructor(private val context: Context) {
             val status = conn.responseCode
             val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader()?.readText().orEmpty()
-            val json = JSONObject(respText.ifBlank { "{}" })
-            if (status !in 200..299) {
-                throw IllegalStateException(json.optString("error", "云端校验失败 (HTTP $status)"))
+            val json = parseJsonSafe(respText)
+            if (status !in 200..299 || json == null) {
+                throw IllegalStateException(friendlyHttpError(status, respText, json, "云端校验失败"))
             }
             if (!json.optBoolean("found", false)) {
                 return@runCatching null
@@ -221,7 +263,8 @@ class LicenseManager private constructor(private val context: Context) {
                 readTimeout = 8_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.3.0")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "FreezerX-Client/1.4.0")
             }
             val body = JSONObject().apply {
                 put("deviceCode", deviceCode)
@@ -233,9 +276,9 @@ class LicenseManager private constructor(private val context: Context) {
             val status = conn.responseCode
             val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader()?.readText().orEmpty()
-            val json = JSONObject(respText.ifBlank { "{}" })
-            if (status !in 200..299) {
-                throw IllegalArgumentException(json.optString("error", "提交失败 (HTTP $status)"))
+            val json = parseJsonSafe(respText)
+            if (status !in 200..299 || json == null) {
+                throw IllegalArgumentException(friendlyHttpError(status, respText, json, "提交失败"))
             }
             if (json.optBoolean("alreadyActivated", false)) {
                 restoreFromCloud()
@@ -263,7 +306,8 @@ class LicenseManager private constructor(private val context: Context) {
                 readTimeout = 8_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.3.0")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "FreezerX-Client/1.4.0")
             }
             val body = JSONObject().apply {
                 put("deviceCode", deviceCode)
@@ -273,9 +317,9 @@ class LicenseManager private constructor(private val context: Context) {
             val status = conn.responseCode
             val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader()?.readText().orEmpty()
-            val json = JSONObject(respText.ifBlank { "{}" })
-            if (status !in 200..299) {
-                throw IllegalStateException(json.optString("error", "查询失败 (HTTP $status)"))
+            val json = parseJsonSafe(respText)
+            if (status !in 200..299 || json == null) {
+                throw IllegalStateException(friendlyHttpError(status, respText, json, "查询失败"))
             }
             if (!json.optBoolean("found", false)) {
                 return@runCatching OrderStatusResult(found = false)
@@ -299,8 +343,12 @@ class LicenseManager private constructor(private val context: Context) {
         }
     }
 
+    private fun currentTokenDeviceCode(): String =
+        prefs.getString(KEY_TOKEN, null)?.let { tokenDevice(it) }.orEmpty()
+
     /**
-     * Pro Cloud Backup: saves current JSON rules to Cloudflare D1 bound to this Pro license.
+     * Pro Cloud Backup: saves current JSON rules to Cloudflare D1 bound to this Pro license
+     * (<= 128 KB per entry, rolling 3 latest backup days, never expires when idle).
      */
     suspend fun saveCloudBackup(configJson: String): Result<String> = withContext(Dispatchers.IO) {
         val cur = _state.value
@@ -314,31 +362,82 @@ class LicenseManager private constructor(private val context: Context) {
                 readTimeout = 8_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.3.0")
+                setRequestProperty("User-Agent", "FreezerX-Client/1.4.0")
             }
             val body = JSONObject().apply {
                 put("code", cur.licenseId)
                 put("deviceCode", deviceCode)
                 put("legacyDeviceCode", legacyDeviceCode)
+                put("tokenDeviceCode", currentTokenDeviceCode())
                 put("configJson", configJson)
             }.toString()
             conn.outputStream.use { it.write(body.toByteArray()) }
             val status = conn.responseCode
             val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader()?.readText().orEmpty()
-            val json = JSONObject(respText.ifBlank { "{}" })
-            if (status !in 200..299) {
-                throw IllegalStateException(json.optString("error", "云备份失败 (HTTP $status)"))
+            val json = parseJsonSafe(respText)
+            if (status !in 200..299 || json == null) {
+                throw IllegalStateException(friendlyHttpError(status, respText, json, "云备份失败"))
             }
             val bytes = json.optInt("bytes", configJson.length)
-            "规则已成功备份至云端（${String.format(java.util.Locale.US, "%.1f", bytes / 1024.0)} KB）"
+            val date = json.optString("backupDate", "")
+            val kept = json.optInt("keptDays", 1)
+            "规则已备份至云端（$date · ${String.format(java.util.Locale.US, "%.1f", bytes / 1024.0)} KB，已保存最近 $kept 个备份日）"
+        }
+    }
+
+    /** Lists up to 3 latest backup days stored in Cloudflare D1 for this Pro license. */
+    suspend fun listCloudBackups(): Result<List<CloudBackupEntry>> = withContext(Dispatchers.IO) {
+        val cur = _state.value
+        if (!cur.isPro || cur.licenseId.isBlank()) {
+            return@withContext Result.success(emptyList())
+        }
+        runCatching {
+            val conn = (URL("$ACTIVATION_API_URL/api/backup/list").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("User-Agent", "FreezerX-Client/1.4.0")
+            }
+            val body = JSONObject().apply {
+                put("code", cur.licenseId)
+                put("deviceCode", deviceCode)
+                put("legacyDeviceCode", legacyDeviceCode)
+                put("tokenDeviceCode", currentTokenDeviceCode())
+            }.toString()
+            conn.outputStream.use { it.write(body.toByteArray()) }
+            val status = conn.responseCode
+            val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.readText().orEmpty()
+            val json = parseJsonSafe(respText)
+            if (status !in 200..299 || json == null) {
+                throw IllegalStateException(friendlyHttpError(status, respText, json, "获取云备份列表失败"))
+            }
+            val arr = json.optJSONArray("backups") ?: return@runCatching emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val d = o.optString("backupDate", "")
+                    if (d.isNotBlank()) {
+                        add(
+                            CloudBackupEntry(
+                                backupDate = d,
+                                updatedAt = o.optLong("updatedAt", 0L),
+                                bytes = o.optInt("bytes", 0),
+                            ),
+                        )
+                    }
+                }
+            }
         }
     }
 
     /**
-     * Pro Cloud Restore: loads latest saved JSON rules from Cloudflare D1 for this Pro license.
+     * Pro Cloud Restore: loads JSON rules for a specific backupDate (or latest if blank).
      */
-    suspend fun loadCloudBackup(): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun loadCloudBackup(backupDate: String = ""): Result<String> = withContext(Dispatchers.IO) {
         val cur = _state.value
         if (!cur.isPro || cur.licenseId.isBlank()) {
             return@withContext Result.failure(IllegalStateException("云恢复仅限已激活的 Pro 授权使用"))
@@ -350,26 +449,68 @@ class LicenseManager private constructor(private val context: Context) {
                 readTimeout = 8_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.3.0")
+                setRequestProperty("User-Agent", "FreezerX-Client/1.4.0")
             }
             val body = JSONObject().apply {
                 put("code", cur.licenseId)
                 put("deviceCode", deviceCode)
                 put("legacyDeviceCode", legacyDeviceCode)
+                put("tokenDeviceCode", currentTokenDeviceCode())
+                if (backupDate.isNotBlank()) put("backupDate", backupDate)
             }.toString()
             conn.outputStream.use { it.write(body.toByteArray()) }
             val status = conn.responseCode
             val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader()?.readText().orEmpty()
-            val json = JSONObject(respText.ifBlank { "{}" })
-            if (status !in 200..299) {
-                throw IllegalStateException(json.optString("error", "云恢复失败 (HTTP $status)"))
+            val json = parseJsonSafe(respText)
+            if (status !in 200..299 || json == null) {
+                throw IllegalStateException(friendlyHttpError(status, respText, json, "云恢复失败"))
             }
             if (!json.optBoolean("found", false)) {
                 throw IllegalStateException("云端暂无该授权的备份记录")
             }
             json.optString("configJson", "").takeIf { it.isNotBlank() }
                 ?: throw IllegalStateException("云端备份内容为空")
+        }
+    }
+
+    /** Deletes a specific backupDate snapshot or clears all cloud backups when backupDate is blank. */
+    suspend fun deleteCloudBackup(backupDate: String = ""): Result<String> = withContext(Dispatchers.IO) {
+        val cur = _state.value
+        if (!cur.isPro || cur.licenseId.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("仅限已激活的 Pro 授权管理云备份"))
+        }
+        runCatching {
+            val conn = (URL("$ACTIVATION_API_URL/api/backup/delete").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "FreezerX-Client/1.4.0")
+            }
+            val body = JSONObject().apply {
+                put("code", cur.licenseId)
+                put("deviceCode", deviceCode)
+                put("legacyDeviceCode", legacyDeviceCode)
+                put("tokenDeviceCode", currentTokenDeviceCode())
+                if (backupDate.isNotBlank()) put("backupDate", backupDate)
+            }.toString()
+            conn.outputStream.use { it.write(body.toByteArray()) }
+            val status = conn.responseCode
+            val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.readText().orEmpty()
+            val json = parseJsonSafe(respText)
+            if (status !in 200..299 || json == null) {
+                throw IllegalStateException(friendlyHttpError(status, respText, json, "删除云备份失败"))
+            }
+            if (backupDate.isBlank()) {
+                prefs.edit().remove(KEY_LAST_AUTO_BACKUP_DATE).apply()
+                "已清空全部云端备份记录"
+            } else {
+                "已删除 $backupDate 的云端快照"
+            }
         }
     }
 
@@ -388,20 +529,21 @@ class LicenseManager private constructor(private val context: Context) {
                 readTimeout = 8_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.3.0")
+                setRequestProperty("User-Agent", "FreezerX-Client/1.4.0")
             }
             val body = JSONObject().apply {
                 put("code", cur.licenseId)
                 put("deviceCode", deviceCode)
                 put("legacyDeviceCode", legacyDeviceCode)
+                put("tokenDeviceCode", currentTokenDeviceCode())
             }.toString()
             conn.outputStream.use { it.write(body.toByteArray()) }
             val status = conn.responseCode
             val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader()?.readText().orEmpty()
-            val json = JSONObject(respText.ifBlank { "{}" })
-            if (status !in 200..299) {
-                throw IllegalArgumentException(json.optString("error", "解绑失败 (HTTP $status)"))
+            val json = parseJsonSafe(respText)
+            if (status !in 200..299 || json == null) {
+                throw IllegalArgumentException(friendlyHttpError(status, respText, json, "解绑失败"))
             }
             clearLicense()
             "已成功解绑本机！更换新手机后可直接使用原激活码 ${cur.licenseId} 重新激活。"
@@ -508,6 +650,8 @@ class LicenseManager private constructor(private val context: Context) {
         private const val KEY_HW_DEVICE_CODE = "hw_device_code"
         private const val KEY_FIRST_INSTALL_TS = "first_install_ts"
         private const val KEY_MAX_SEEN_TS = "max_seen_ts"
+        private const val KEY_AUTO_CLOUD_BACKUP = "auto_cloud_backup"
+        private const val KEY_LAST_AUTO_BACKUP_DATE = "last_auto_backup_date"
         private const val TRIAL_DURATION_MS = 7L * 86_400_000L
 
         const val PRO_GATING_ENFORCED = true
