@@ -161,6 +161,56 @@ fun PowerScreen(
             )
         }
 
+        // 0. Daily Guard & Night Standby Summary Card
+        item(key = "power-guard-summary") {
+            val cycle = power.activeCycle
+            val totalWakes = remember(wakeLeaderboard) { wakeLeaderboard.sumOf { it.wakeCount } }
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val topWakeNames = remember(wakeLeaderboard) {
+                wakeLeaderboard.take(3).map { item ->
+                    val lbl = runCatching {
+                        ctx.packageManager.getApplicationLabel(ctx.packageManager.getApplicationInfo(item.packageName, 0)).toString()
+                    }.getOrDefault(item.packageName.substringAfterLast('.'))
+                    "$lbl(${item.wakeCount})"
+                }
+            }
+            LiquidGlassCard(radius = 26.dp, contentPadding = 16.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("守护战报与待机摘要", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content, modifier = Modifier.weight(1f))
+                    if (power.autoExtremeActive) {
+                        Text("自动极致生效中", style = MaterialTheme.typography.labelSmall, color = palette.warning, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    CycleStatTile(
+                        "息屏待机",
+                        formatShortDuration(cycle?.screenOffMs ?: 0L),
+                        String.format(Locale.US, "均耗 %.2f W", cycle?.avgScreenOffW ?: 0.0),
+                        palette.success,
+                        Modifier.weight(1f),
+                    )
+                    CycleStatTile(
+                        "拦截/唤醒记录",
+                        "$totalWakes 次",
+                        if (topWakeNames.isNotEmpty()) "高频已统计" else "后台平稳",
+                        palette.accent,
+                        Modifier.weight(1f),
+                    )
+                }
+                if (topWakeNames.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "高频唤醒 Top 3：${topWakeNames.joinToString(" · ")}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.secondaryContent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
         // 1. Live Power Hero Card
         item(key = "power-hero") {
             val accent = if (power.charging) palette.success else palette.accent

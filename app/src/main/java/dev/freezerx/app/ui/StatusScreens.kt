@@ -204,6 +204,7 @@ fun OverviewScreen(
     onToggleMaster: (Boolean) -> Unit,
     onRequestRoot: () -> Unit,
     onThawAll: () -> Unit,
+    onFreezePackage: (String) -> Unit = {},
     onOpenPower: () -> Unit,
     onOpenApps: () -> Unit,
 ) {
@@ -218,10 +219,71 @@ fun OverviewScreen(
     }
 
     var memInfo by remember { mutableStateOf(MemorySnapshot()) }
+    var showMemTopSheet by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         while (true) {
             memInfo = withContext(Dispatchers.IO) { readProcMemInfo() }
             delay(2_500L)
+        }
+    }
+
+    val topMemApps = remember(snapshot, showMemTopSheet) {
+        if (!showMemTopSheet) emptyList()
+        else snapshot?.apps.orEmpty()
+            .map { app -> app to app.processes.sumOf { it.rssKb.coerceAtLeast(0L) } }
+            .filter { it.second > 0L }
+            .sortedByDescending { it.second }
+            .take(10)
+    }
+
+    val overviewCtx = androidx.compose.ui.platform.LocalContext.current
+    FreezerModalSheet(
+        visible = showMemTopSheet,
+        title = "内存占用 Top 10",
+        onDismiss = { showMemTopSheet = false },
+    ) {
+        if (topMemApps.isEmpty()) {
+            item {
+                LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                    Text(
+                        if (isConnected) "暂无运行中应用内存数据" else "授权 Root 后即可查看各应用实时内存占用",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryContent,
+                    )
+                }
+            }
+        } else {
+            items(topMemApps, key = { "memtop:${it.first.packageName}" }) { (app, rssKb) ->
+                val appLabel = remember(app.packageName) {
+                    runCatching {
+                        overviewCtx.packageManager.getApplicationLabel(overviewCtx.packageManager.getApplicationInfo(app.packageName, 0)).toString()
+                    }.getOrDefault(app.packageName)
+                }
+                val isFrozen = app.state == EngineState.FROZEN
+                LiquidGlassCard(radius = 20.dp, contentPadding = 14.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        AppIconBadge(app.packageName, appLabel, size = 38.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(appLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = palette.content, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${formatMemory(rssKb)} · ${stateLabel(app.state)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isFrozen) palette.success else palette.secondaryContent,
+                            )
+                        }
+                        if (!isFrozen && isConnected) {
+                            LiquidActionButton(
+                                compact = true,
+                                prominent = true,
+                                onClick = { onFreezePackage(app.packageName) },
+                            ) { Text("冻结", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                        } else if (isFrozen) {
+                            Text("已冻结", style = MaterialTheme.typography.labelSmall, color = palette.success, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -315,7 +377,7 @@ fun OverviewScreen(
 
         // 2. Real-time RAM & Virtual Memory (Swap / ZRAM) Card
         item(key = "overview-memory") {
-            MemoryOverviewCard(mem = memInfo)
+            MemoryOverviewCard(mem = memInfo, onClick = { showMemTopSheet = true })
         }
 
         // 3. Live Power Card
@@ -388,12 +450,16 @@ fun OverviewScreen(
 }
 
 @Composable
-private fun MemoryOverviewCard(mem: MemorySnapshot) {
+private fun MemoryOverviewCard(mem: MemorySnapshot, onClick: () -> Unit = {}) {
     val palette = LocalFreezerPalette.current
     val ramPct = (mem.ramRatio * 100f).toInt()
     val swapPct = (mem.swapRatio * 100f).toInt()
-    LiquidGlassCard(radius = 28.dp, contentPadding = 18.dp) {
-        Text("内存与虚拟内存", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
+    LiquidGlassCard(radius = 28.dp, contentPadding = 18.dp, onClick = onClick) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text("内存与虚拟内存", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content, modifier = Modifier.weight(1f))
+            Text("Top 10", style = MaterialTheme.typography.labelMedium, color = palette.accent)
+            Icon(Icons.Rounded.ChevronRight, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+        }
         Spacer(Modifier.height(12.dp))
         MemoryUsageBarRow(
             label = "物理内存 (RAM)",
@@ -568,6 +634,8 @@ fun AppsScreen(
     var mode by rememberSaveable { mutableStateOf(AppTabMode.ALL_APPS) }
     var filter by rememberSaveable { mutableStateOf(AppCategoryFilter.ALL) }
     var query by rememberSaveable { mutableStateOf("") }
+    var batchMode by remember { mutableStateOf(false) }
+    var selectedPkgs by remember { mutableStateOf(emptySet<String>()) }
 
     var profileIndex by rememberSaveable { mutableStateOf(0) }
     val profile = profiles.getOrNull(profileIndex) ?: return
@@ -676,12 +744,72 @@ fun AppsScreen(
                 .padding(vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            IosPillChip(
+                label = if (batchMode) "完成批量" else "批量设置",
+                selected = batchMode,
+                accent = palette.warning,
+                onClick = {
+                    batchMode = !batchMode
+                    if (!batchMode) selectedPkgs = emptySet()
+                },
+            )
             for (f in AppCategoryFilter.entries) {
                 IosPillChip(
                     label = f.label,
                     selected = filter == f,
                     onClick = { filter = f },
                 )
+            }
+        }
+
+        AnimatedVisibility(visible = batchMode) {
+            LiquidGlassCard(radius = 20.dp, contentPadding = 12.dp, modifier = Modifier.padding(bottom = 10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "已选 ${selectedPkgs.size} 项",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.content,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IosPillChip(
+                        label = "全选当前",
+                        selected = false,
+                        onClick = { selectedPkgs = selectedPkgs + displayed.map { it.packageName } },
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    IosPillChip(
+                        label = "清空",
+                        selected = false,
+                        onClick = { selectedPkgs = emptySet() },
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (hp in HostingProfile.entries) {
+                        IosPillChip(
+                            label = "设为${hp.label}",
+                            selected = selectedPkgs.isNotEmpty(),
+                            accent = profileColor(hp),
+                            onClick = {
+                                if (selectedPkgs.isEmpty()) return@IosPillChip
+                                val targets = selectedPkgs.toSet()
+                                update { current ->
+                                    val nextRules = current.rules.toMutableMap()
+                                    for (pkg in targets) {
+                                        nextRules[pkg] = hp.toAppRule(pkg)
+                                    }
+                                    current.copy(rules = nextRules)
+                                }
+                                selectedPkgs = emptySet()
+                                batchMode = false
+                            },
+                        )
+                    }
+                }
             }
         }
 
@@ -747,6 +875,15 @@ fun AppsScreen(
                             app = app,
                             runtime = runtimeByPkg[app.packageName],
                             rule = effectiveRule,
+                            batchMode = batchMode,
+                            batchSelected = app.packageName in selectedPkgs,
+                            onToggleBatchSelect = {
+                                selectedPkgs = if (app.packageName in selectedPkgs) {
+                                    selectedPkgs - app.packageName
+                                } else {
+                                    selectedPkgs + app.packageName
+                                }
+                            },
                             onUpdateRule = { newRule ->
                                 update { current ->
                                     val defaultRule = if (isSysOrOem) HostingProfile.FREE.toAppRule(app.packageName) else AppRule(app.packageName)
@@ -803,6 +940,9 @@ private fun UnifiedAppCard(
     app: InstalledApp,
     runtime: AppRuntime?,
     rule: AppRule,
+    batchMode: Boolean = false,
+    batchSelected: Boolean = false,
+    onToggleBatchSelect: () -> Unit = {},
     onUpdateRule: (AppRule) -> Unit,
     onCommand: (ControlCommand) -> Unit,
 ) {
@@ -811,8 +951,26 @@ private fun UnifiedAppCard(
     val accent = profileColor(activeProfile)
     var expanded by rememberSaveable(app.packageName) { mutableStateOf(false) }
 
-    LiquidGlassCard(radius = 22.dp, contentPadding = 14.dp, onClick = { expanded = !expanded }) {
+    LiquidGlassCard(
+        radius = 22.dp,
+        contentPadding = 14.dp,
+        onClick = { if (batchMode) onToggleBatchSelect() else expanded = !expanded },
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (batchMode) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(if (batchSelected) palette.accent else palette.secondaryContent.copy(alpha = 0.22f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (batchSelected) {
+                        Text("✓", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+            }
             AppIconBadge(app.packageName, app.label, size = 42.dp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {

@@ -1,6 +1,7 @@
 package dev.freezerx.app.power
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -11,49 +12,178 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import dev.freezerx.app.channel.ClientChannel
+import java.io.File
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
+
+data class CapsuleConfig(
+    val offsetX: Int = 0,
+    val offsetY: Int = 6,
+    val fontSizeDp: Float = 7.0f,
+    val alphaPct: Int = 64,
+    val showPower: Boolean = true,
+    val showTemp: Boolean = true,
+    val showFrozen: Boolean = true,
+    val showCurrent: Boolean = false,
+    val showRamPct: Boolean = false,
+    val hideInLandscape: Boolean = true,
+)
 
 /**
- * Ultra-compact frosted-glass micro-capsule positioned near the top punch-hole camera area.
- *
- * Uses a subtle translucent dark-frosted pill (`rgba(15,23,42,0.62)` + delicate `1px` light edge)
- * so the crisp `8sp` white monospace readout stays legible over ANY light or dark app/wallpaper
- * without jarring visual contrast. Tap to toggle compact (`1.4W · 32° · ❄6`) vs detailed
- * (`1.4W · 350mA · 32° · 46% · ❄6`); drag to reposition freely.
+ * Ultra-compact customizable frosted-glass micro-capsule positioned near the top status bar.
  */
 object FloatingPowerOverlay {
     private val handler = Handler(Looper.getMainLooper())
     private var wm: WindowManager? = null
     private var view: TextView? = null
+    private var layoutParams: WindowManager.LayoutParams? = null
     private var appContext: Context? = null
+
+    @Volatile
+    private var cachedConfig: CapsuleConfig? = null
+    private var lastRamPct: Int = 0
+    private var lastRamReadAt: Long = 0L
 
     private const val PREF_OVERLAY = "freezerx_overlay_pos"
     private const val KEY_X = "pos_x"
     private const val KEY_Y = "pos_y"
+    private const val KEY_FONT = "font_dp"
+    private const val KEY_ALPHA = "alpha_pct"
+    private const val KEY_SHOW_POWER = "show_power"
+    private const val KEY_SHOW_TEMP = "show_temp"
+    private const val KEY_SHOW_FROZEN = "show_frozen"
+    private const val KEY_SHOW_CURRENT = "show_current"
+    private const val KEY_SHOW_RAM = "show_ram"
+    private const val KEY_HIDE_LANDSCAPE = "hide_landscape"
 
     val isShowing: Boolean get() = view != null
+
+    fun loadConfig(context: Context): CapsuleConfig {
+        cachedConfig?.let { return it }
+        val p = context.applicationContext.getSharedPreferences(PREF_OVERLAY, Context.MODE_PRIVATE)
+        return CapsuleConfig(
+            offsetX = p.getInt(KEY_X, 0).coerceIn(-240, 240),
+            offsetY = p.getInt(KEY_Y, 6).coerceIn(0, 120),
+            fontSizeDp = p.getFloat(KEY_FONT, 7.0f).coerceIn(5.5f, 12.0f),
+            alphaPct = p.getInt(KEY_ALPHA, 64).coerceIn(20, 95),
+            showPower = p.getBoolean(KEY_SHOW_POWER, true),
+            showTemp = p.getBoolean(KEY_SHOW_TEMP, true),
+            showFrozen = p.getBoolean(KEY_SHOW_FROZEN, true),
+            showCurrent = p.getBoolean(KEY_SHOW_CURRENT, false),
+            showRamPct = p.getBoolean(KEY_SHOW_RAM, false),
+            hideInLandscape = p.getBoolean(KEY_HIDE_LANDSCAPE, true),
+        ).also { cachedConfig = it }
+    }
+
+    fun saveAndApplyConfig(context: Context, cfg: CapsuleConfig) {
+        val clamped = cfg.copy(
+            offsetX = cfg.offsetX.coerceIn(-240, 240),
+            offsetY = cfg.offsetY.coerceIn(0, 120),
+            fontSizeDp = cfg.fontSizeDp.coerceIn(5.5f, 12.0f),
+            alphaPct = cfg.alphaPct.coerceIn(20, 95),
+        )
+        cachedConfig = clamped
+        context.applicationContext.getSharedPreferences(PREF_OVERLAY, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_X, clamped.offsetX)
+            .putInt(KEY_Y, clamped.offsetY)
+            .putFloat(KEY_FONT, clamped.fontSizeDp)
+            .putInt(KEY_ALPHA, clamped.alphaPct)
+            .putBoolean(KEY_SHOW_POWER, clamped.showPower)
+            .putBoolean(KEY_SHOW_TEMP, clamped.showTemp)
+            .putBoolean(KEY_SHOW_FROZEN, clamped.showFrozen)
+            .putBoolean(KEY_SHOW_CURRENT, clamped.showCurrent)
+            .putBoolean(KEY_SHOW_RAM, clamped.showRamPct)
+            .putBoolean(KEY_HIDE_LANDSCAPE, clamped.hideInLandscape)
+            .apply()
+
+        handler.post {
+            val tv = view ?: return@post
+            val lp = layoutParams ?: return@post
+            val manager = wm ?: return@post
+            val density = context.resources.displayMetrics.density
+            lp.x = (clamped.offsetX * density).roundToInt()
+            lp.y = (clamped.offsetY * density).roundToInt()
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, clamped.fontSizeDp)
+            tv.background = buildBackground(clamped.alphaPct)
+            runCatching { manager.updateViewLayout(tv, lp) }
+            handler.removeCallbacks(updater)
+            handler.post(updater)
+        }
+    }
+
+    private fun buildBackground(alphaPct: Int): GradientDrawable {
+        val bgAlpha = ((alphaPct.coerceIn(20, 95) / 100.0) * 255).roundToInt()
+        val strokeAlpha = (bgAlpha * 0.42).roundToInt().coerceIn(24, 120)
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 999f
+            setColor(Color.argb(bgAlpha, 15, 23, 42))
+            setStroke(1, Color.argb(strokeAlpha, 255, 255, 255))
+        }
+    }
+
+    private fun readRamPercent(): Int {
+        val now = System.currentTimeMillis()
+        if (now - lastRamReadAt < 6_000L && lastRamPct > 0) return lastRamPct
+        lastRamReadAt = now
+        var total = 0L
+        var avail = 0L
+        runCatching {
+            File("/proc/meminfo").forEachLine { line ->
+                when {
+                    line.startsWith("MemTotal:") -> total = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
+                    line.startsWith("MemAvailable:") -> avail = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
+                }
+            }
+        }
+        if (total > 0L) {
+            lastRamPct = (((total - avail).coerceAtLeast(0L) * 100.0) / total).roundToInt().coerceIn(0, 100)
+        }
+        return lastRamPct
+    }
 
     private val updater = object : Runnable {
         override fun run() {
             val tv = view ?: return
             val ctx = appContext ?: return
+            val cfg = loadConfig(ctx)
+            val isLandscape = ctx.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            if (cfg.hideInLandscape && isLandscape) {
+                if (tv.visibility != View.GONE) tv.visibility = View.GONE
+                handler.postDelayed(this, 2_000L)
+                return
+            }
+            if (tv.visibility != View.VISIBLE) tv.visibility = View.VISIBLE
+
             val st = PowerMonitor.get(ctx).state.value
             val snap = ClientChannel.get().snapshot.value
-            val w = String.format(Locale.US, "%s%.1fW", if (st.charging) "+" else "", abs(st.powerW))
-            val chargingRelax = dev.freezerx.app.root.RootFreezerController.get(ctx).chargingRelax.value
-            val frozenPart = when {
-                snap == null -> "❄-"
-                st.charging && chargingRelax && snap.stats.frozen == 0 -> "❄缓"
-                else -> "❄${snap.stats.frozen}"
+            val parts = ArrayList<String>(5)
+            if (cfg.showPower) {
+                parts += String.format(Locale.US, "%s%.1fW", if (st.charging) "+" else "", abs(st.powerW))
             }
-            // Ultra-compact format (no extra spaces) so it fits cleanly between status-bar icons
-            tv.text = String.format(Locale.US, "%s·%.0f°·%s", w, st.tempC, frozenPart)
+            if (cfg.showCurrent) {
+                parts += "${abs(st.currentMa)}mA"
+            }
+            if (cfg.showTemp) {
+                parts += String.format(Locale.US, "%.0f°", st.tempC)
+            }
+            if (cfg.showRamPct) {
+                parts += "R${readRamPercent()}%"
+            }
+            if (cfg.showFrozen || parts.isEmpty()) {
+                val chargingRelax = dev.freezerx.app.root.RootFreezerController.get(ctx).chargingRelax.value
+                parts += when {
+                    snap == null -> "❄-"
+                    st.charging && chargingRelax && snap.stats.frozen == 0 -> "❄缓"
+                    else -> "❄${snap.stats.frozen}"
+                }
+            }
+            tv.text = parts.joinToString("·")
             handler.postDelayed(this, 2_000L)
         }
     }
@@ -65,8 +195,9 @@ object FloatingPowerOverlay {
         appContext = ctx
         val manager = ctx.getSystemService(WindowManager::class.java) ?: return false
         wm = manager
+        val cfg = loadConfig(ctx)
+        val density = ctx.resources.displayMetrics.density
 
-        // Fixed top-pinned, touch-transparent adaptive capsule (never blocks status bar pull-down)
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -78,28 +209,21 @@ object FloatingPowerOverlay {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            x = 0
-            y = 6
+            x = (cfg.offsetX * density).roundToInt()
+            y = (cfg.offsetY * density).roundToInt()
             if (Build.VERSION.SDK_INT >= 28) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
-
-        val frostedBg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 999f
-            setColor(Color.argb(162, 15, 23, 42))
-            setStroke(1, Color.argb(68, 255, 255, 255))
-        }
+        layoutParams = lp
 
         val tv = TextView(ctx).apply {
             text = "--W·--°·❄-"
             setTextColor(Color.argb(242, 248, 250, 252))
-            // Fixed adaptive DP font size & tight padding (~30% narrower to avoid speed-meter overlap)
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 7.0f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, cfg.fontSizeDp)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             setPadding(12, 3, 12, 3)
-            background = frostedBg
+            background = buildBackground(cfg.alphaPct)
         }
         view = tv
         return runCatching {
@@ -108,6 +232,7 @@ object FloatingPowerOverlay {
             true
         }.getOrElse {
             view = null
+            layoutParams = null
             false
         }
     }
@@ -117,5 +242,6 @@ object FloatingPowerOverlay {
         val tv = view ?: return
         runCatching { wm?.removeView(tv) }
         view = null
+        layoutParams = null
     }
 }

@@ -76,6 +76,7 @@ import com.kyant.capsule.ContinuousRoundedRectangle
 import dev.freezerx.app.channel.ClientChannel
 import dev.freezerx.app.license.LicenseManager
 import dev.freezerx.app.license.LicenseState
+import dev.freezerx.app.power.CapsuleConfig
 import dev.freezerx.app.power.FloatingPowerOverlay
 import dev.freezerx.app.power.PowerLiveState
 import dev.freezerx.app.power.PowerMonitor
@@ -456,6 +457,71 @@ fun SettingsScreen(
                 )
             }
         }
+        item {
+            var capCfg by remember { mutableStateOf(FloatingPowerOverlay.loadConfig(context)) }
+            fun updateCap(next: CapsuleConfig) {
+                capCfg = next
+                FloatingPowerOverlay.saveAndApplyConfig(context, next)
+            }
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("微胶囊自定义", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content, modifier = Modifier.weight(1f))
+                    IosPillChip(
+                        label = "恢复默认",
+                        selected = false,
+                        onClick = { updateCap(CapsuleConfig()) },
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("显示项（点按开关）", style = MaterialTheme.typography.labelMedium, color = palette.secondaryContent)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    IosPillChip("功耗", selected = capCfg.showPower, onClick = { updateCap(capCfg.copy(showPower = !capCfg.showPower)) })
+                    IosPillChip("电流", selected = capCfg.showCurrent, onClick = { updateCap(capCfg.copy(showCurrent = !capCfg.showCurrent)) })
+                    IosPillChip("温度", selected = capCfg.showTemp, onClick = { updateCap(capCfg.copy(showTemp = !capCfg.showTemp)) })
+                    IosPillChip("内存%", selected = capCfg.showRamPct, onClick = { updateCap(capCfg.copy(showRamPct = !capCfg.showRamPct)) })
+                    IosPillChip("冻结数", selected = capCfg.showFrozen, onClick = { updateCap(capCfg.copy(showFrozen = !capCfg.showFrozen)) })
+                }
+                Spacer(Modifier.height(10.dp))
+                GlassSwitchLine(
+                    title = "横屏时自动隐藏",
+                    subtitle = "看视频、玩横屏游戏时自动隐藏胶囊不遮挡画面",
+                    checked = capCfg.hideInLandscape,
+                    onCheckedChange = { updateCap(capCfg.copy(hideInLandscape = it)) },
+                )
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
+                Text("水平偏移：${capCfg.offsetX} dp", style = MaterialTheme.typography.labelMedium, color = palette.secondaryContent)
+                Slider(
+                    value = capCfg.offsetX.toFloat(),
+                    onValueChange = { updateCap(capCfg.copy(offsetX = it.toInt())) },
+                    valueRange = -160f..160f,
+                    colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent),
+                )
+                Text("垂直偏移：${capCfg.offsetY} dp", style = MaterialTheme.typography.labelMedium, color = palette.secondaryContent)
+                Slider(
+                    value = capCfg.offsetY.toFloat(),
+                    onValueChange = { updateCap(capCfg.copy(offsetY = it.toInt())) },
+                    valueRange = 0f..60f,
+                    colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent),
+                )
+                Text("字号：${String.format(Locale.US, "%.1f", capCfg.fontSizeDp)} dp · 透明度：${capCfg.alphaPct}%", style = MaterialTheme.typography.labelMedium, color = palette.secondaryContent)
+                Slider(
+                    value = capCfg.fontSizeDp,
+                    onValueChange = { updateCap(capCfg.copy(fontSizeDp = (it * 2f).toInt() / 2f)) },
+                    valueRange = 6.0f..11.0f,
+                    colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent),
+                )
+                Slider(
+                    value = capCfg.alphaPct.toFloat(),
+                    onValueChange = { updateCap(capCfg.copy(alphaPct = it.toInt())) },
+                    valueRange = 25f..95f,
+                    colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent),
+                )
+            }
+        }
     }
 
     // Sheet: Scene & Safety
@@ -478,6 +544,32 @@ fun SettingsScreen(
                     subtitle = "仅扫描展示目标应用，不执行实际冻结",
                     checked = dryRun,
                     onCheckedChange = onToggleDryRun,
+                )
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
+                GlassSwitchLine(
+                    title = "低电量自动切极致省电",
+                    subtitle = "电量 ≤ ${power.lowBatteryThreshold}% 自动切极致，充电或恢复后自动还原",
+                    checked = power.lowBatteryAutoExtreme,
+                    onCheckedChange = { on ->
+                        if (on && !licenseState.hasProAccess) {
+                            activeSheet = SettingsSheetTarget.ACTIVATION
+                        } else {
+                            monitor.setLowBatteryAutoExtreme(on)
+                        }
+                    },
+                )
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
+                GlassSwitchLine(
+                    title = "夜间自动切极致省电",
+                    subtitle = "23:00 – 07:00 自动切极致强化息屏待机，天亮自动还原",
+                    checked = power.nightAutoExtreme,
+                    onCheckedChange = { on ->
+                        if (on && !licenseState.hasProAccess) {
+                            activeSheet = SettingsSheetTarget.ACTIVATION
+                        } else {
+                            monitor.setNightAutoExtreme(on)
+                        }
+                    },
                 )
                 Spacer(Modifier.height(14.dp))
                 LiquidActionButton(
@@ -514,28 +606,75 @@ fun SettingsScreen(
         }
     }
 
-    // Sheet: Backup & Restore
+    // Sheet: Backup & Restore (Local JSON + Pro Cloud Backup)
     FreezerModalSheet(
         visible = activeSheet == SettingsSheetTarget.BACKUP_RESTORE,
         title = "配置备份与恢复",
         onDismiss = { activeSheet = SettingsSheetTarget.NONE },
     ) {
         item {
+            var cloudBusy by remember { mutableStateOf(false) }
             LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Text("Pro 云端备份（推荐）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content)
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    "导出全部应用托管规则与全局延迟参数为 JSON 文件，换机或刷机后可一键恢复。",
-                    style = MaterialTheme.typography.bodyMedium,
+                    "将所有应用托管规则与延迟参数加密同步到个人授权云端，刷机或换机后一键还原。",
+                    style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryContent,
                 )
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    LiquidActionButton(
+                        enabled = !cloudBusy,
+                        prominent = true,
+                        onClick = {
+                            if (!licenseState.isPro) {
+                                activeSheet = SettingsSheetTarget.ACTIVATION
+                                return@LiquidActionButton
+                            }
+                            cloudBusy = true
+                            helperScope.launch {
+                                licenseManager.saveCloudBackup(channel.exportConfig())
+                                    .onSuccess { message = it }
+                                    .onFailure { message = it.message ?: "云备份失败" }
+                                cloudBusy = false
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { Text(if (cloudBusy) "处理中…" else "备份到云端", fontWeight = FontWeight.SemiBold) }
+                    LiquidActionButton(
+                        enabled = !cloudBusy,
+                        onClick = {
+                            if (!licenseState.isPro) {
+                                activeSheet = SettingsSheetTarget.ACTIVATION
+                                return@LiquidActionButton
+                            }
+                            cloudBusy = true
+                            helperScope.launch {
+                                licenseManager.loadCloudBackup()
+                                    .onSuccess { jsonText ->
+                                        message = channel.importConfig(jsonText).fold(
+                                            { "已从云端恢复全部托管规则并生效" },
+                                            { "云端规则解析失败：${it.message}" },
+                                        )
+                                    }
+                                    .onFailure { message = it.message ?: "云恢复失败" }
+                                cloudBusy = false
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("从云端恢复", fontWeight = FontWeight.SemiBold) }
+                }
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 14.dp))
+                Text("本地 JSON 文件", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content)
+                Spacer(Modifier.height(10.dp))
                 LiquidActionButton(
                     onClick = {
                         if (licenseState.hasProAccess) export.launch("freezerx-config.json")
                         else activeSheet = SettingsSheetTarget.ACTIVATION
                     },
-                    prominent = true,
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("导出配置到 JSON", fontWeight = FontWeight.SemiBold) }
+                ) { Text("导出配置到本地 JSON", fontWeight = FontWeight.SemiBold) }
                 Spacer(Modifier.height(10.dp))
                 LiquidActionButton(
                     onClick = {
@@ -543,7 +682,7 @@ fun SettingsScreen(
                         else activeSheet = SettingsSheetTarget.ACTIVATION
                     },
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("从 JSON 导入配置", fontWeight = FontWeight.SemiBold) }
+                ) { Text("从本地 JSON 导入配置", fontWeight = FontWeight.SemiBold) }
                 message?.let {
                     Spacer(Modifier.height(10.dp))
                     Text(it, style = MaterialTheme.typography.bodySmall, color = palette.accent)

@@ -5,12 +5,17 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.PowerManager
+import android.provider.MediaStore
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -45,6 +50,7 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.OpenInNew
@@ -92,6 +98,7 @@ import com.kyant.capsule.ContinuousRoundedRectangle
 import dev.freezerx.app.R
 import dev.freezerx.app.license.LicenseManager
 import dev.freezerx.app.license.LicenseState
+import dev.freezerx.app.license.OrderStatusResult
 import dev.freezerx.app.root.RootFreezerController
 import dev.freezerx.common.config.GlobalPreset
 import kotlinx.coroutines.Dispatchers
@@ -103,7 +110,7 @@ const val AUTHOR_QQ = "13928487"
 const val GITHUB_URL = "https://github.com/yunyu614/FreezerX"
 const val AFDIAN_URL = "https://afdian.com/a/liancan"
 const val BACKDROP_URL = "https://github.com/Kyant0/AndroidLiquidGlass"
-const val APP_VERSION = "1.2.2"
+const val APP_VERSION = "1.3.0"
 private const val PERM_GET_INSTALLED_APPS = "com.android.permission.GET_INSTALLED_APPS"
 
 const val COPYRIGHT_TEXT =
@@ -838,43 +845,63 @@ fun TutorialBottomSheet(visible: Boolean, onDismiss: () -> Unit) {
         }
         item {
             TutorialSection(
-                "4. 微信 / QQ 保通知专项",
+                "4. 托管页批量设置",
+                "• 在「托管」页点「批量设置」即可多选或全选当前筛选出的应用。\n" +
+                    "• 一键批量设为智能托管、强力省电或自由运行，省去逐个点选。",
+            )
+        }
+        item {
+            TutorialSection(
+                "5. 微信 / QQ 保通知专项",
                 "• 在「偏好 → 冻结策略 → 微信 / QQ 保通知专项」中开启。\n" +
-                    "• 仅放行微信 :push 与 QQ :MSF 消息通道，退后台自动冻结小程序、内置浏览器与多余子进程。\n" +
-                    "• 既不漏消息，又杜绝后台偷跑发热。",
+                    "• 保留 :push 与 :MSF 消息通道，退后台自动冻结小程序与多余进程。",
             )
         }
         item {
             TutorialSection(
-                "5. 各厂商防杀后台建议",
-                "• 小米 / HyperOS：开启自启动 + 省电策略选「无限制」+ 放行应用列表。\n" +
-                    "• OPPO / 一加 / ColorOS：允许完全后台行为 + 允许自启动。\n" +
-                    "• vivo / OriginOS：高耗电后台允许 + 允许自启动。\n" +
-                    "• 三星 / 华为 / 原生：电池设为「不受限制」，建议刷入内置防掉模块。",
+                "6. 内存与虚拟内存显示说明",
+                "• 主页读取内核真实数据（/proc/meminfo），非标称取整值。\n" +
+                    "• 物理内存略低于标称（如 16G 显示 14.7G）因 GPU/基带开机预留。\n" +
+                    "• 虚拟内存含内核 ZRAM + 系统内存扩展总和；点开卡片可看 Top 10 并一键冻结。",
             )
         }
         item {
             TutorialSection(
-                "6. 内存、功耗与微胶囊",
-                "• 内存显示说明：主页直接读取 Linux 内核真实数据（/proc/meminfo）。物理内存总量略低于标称（如 16G 显示约 14.7G）是因 GPU/基带/安全区开机预留；虚拟内存统计的是「内核 ZRAM + 系统内存扩展」总和，因此会大于系统设置里单独标注的扩展容量，属全机型正常现象。\n" +
-                    "• 双电芯快充机型若亮屏功率偏小一半，请打开「双电芯校准 ×2」。\n" +
-                    "• 顶部微胶囊可在「偏好 → 通知栏与微胶囊监控」随时开关。",
+                "7. 微胶囊自定义与横屏隐藏",
+                "• 在「偏好 → 通知栏与微胶囊监控」可调 X/Y 偏移、字号、透明度与显示项。\n" +
+                    "• 默认开启「横屏自动隐藏」，看视频或玩横屏游戏不挡画面。",
             )
         }
         item {
             TutorialSection(
-                "7. 唤醒榜与实时日志",
-                "• 能效页「唤醒榜」记录被冻应用触发 eBPF/系统唤醒的次数与来源。\n" +
-                    "• 偏好页「实时运行日志」完整记录每次冻结、唤醒与豁免明细。\n" +
-                    "• 若某应用频繁唤醒，可到托管页将其调为「强力省电」或「严格隔离」。",
+                "8. 低电量与夜间自动切档",
+                "• 在「偏好 → 场景联动与安全保护」可开启低电量或夜间自动切极致。\n" +
+                    "• 电量恢复、插电或天亮后自动还原原有方案，无需手动切换。",
             )
         }
         item {
             TutorialSection(
-                "8. 常见问题速查",
-                "• 托管页应用很少？点击卡片「前往授权」放行读取应用列表，返回自动刷新。\n" +
-                    "• 某软件收不到通知？将其托管策略改为「自由运行」或点「一键全部解冻」。\n" +
-                    "• 划掉后台卡片后监控停了？在偏好页一键刷入内置开机自启防掉模块即可。",
+                "9. 功耗、待机战报与双电芯",
+                "• 能效页顶部展示息屏待机时长、均耗与高频唤醒 Top 3。\n" +
+                    "• 双电芯快充机型若亮屏功率偏小一半，请打开「双电芯校准 ×2」。",
+            )
+        }
+        item {
+            TutorialSection(
+                "10. 硬件级授权、打赏激活与云备份",
+                "• 打赏申请：支付宝扫码 ¥5.00 时务必在付款备注粘贴本机设备码，再回软件提交订单号；核实后自动绑定本机并下发专属激活码。\n" +
+                    "• 永久离线生效：激活后绑定本机硬件指纹，日常离线验签无需联网。\n" +
+                    "• 重装/刷机免输码：卸载重装或刷机双清后，授予 Root 并联网即可自动恢复（或点「自动检测并恢复本机授权」）。\n" +
+                    "• 换机解绑与云备份：每 30 天可自助解绑换机一次（建议保存激活码）；Pro 用户支持一键云端备份/恢复托管规则。\n" +
+                    "• 注意：激活码仅限本人使用；若使用伪造序列号模块导致设备码变动，请先恢复原序列号或自助解绑。",
+            )
+        }
+        item {
+            TutorialSection(
+                "11. 各厂商防杀后台与排障速查",
+                "• 小米/OPPO/vivo 请放行自启动、后台无限制与读取应用列表。\n" +
+                    "• 某软件漏通知？将其设为「自由运行」或点主页「一键全部解冻」。\n" +
+                    "• 建议在偏好页一键刷入内置防掉模块，开机自启更稳。",
             )
         }
     }
@@ -913,6 +940,25 @@ private fun TutorialSection(title: String, body: String) {
     }
 }
 
+private fun saveAlipayQrToGallery(context: Context): Boolean = runCatching {
+    val bmp = BitmapFactory.decodeResource(context.resources, R.drawable.alipay_qr_5) ?: return false
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, "FreezerX_Alipay_QR_5yuan.png")
+        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/FreezerX")
+        put(MediaStore.Images.Media.IS_PENDING, 1)
+    }
+    val resolver = context.contentResolver
+    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+    resolver.openOutputStream(uri)?.use { out ->
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+    } ?: return false
+    values.clear()
+    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+    resolver.update(uri, values, null, null)
+    true
+}.getOrDefault(false)
+
 @Composable
 fun ActivationSheet(
     visible: Boolean,
@@ -924,8 +970,17 @@ fun ActivationSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var codeInput by rememberSaveable { mutableStateOf("") }
+    var orderRefInput by rememberSaveable { mutableStateOf("") }
+    var contactInput by rememberSaveable { mutableStateOf("") }
+    var orderStatus by remember { mutableStateOf<OrderStatusResult?>(null) }
+    var orderFeedback by remember { mutableStateOf<String?>(null) }
+    var orderLoading by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
+    var expandAlipay by rememberSaveable { mutableStateOf(false) }
+    var expandCode by rememberSaveable { mutableStateOf(false) }
+    val displayLicenseCode = licenseState.licenseId.takeIf { licenseState.isPro && it.isNotBlank() }
+        ?: orderStatus?.issuedCode.orEmpty()
 
     FreezerModalSheet(visible = visible, title = "激活与 Pro 授权", onDismiss = onDismiss) {
         item {
@@ -944,7 +999,7 @@ fun ActivationSheet(
                     if (licenseState.isPro) {
                         "已激活一机一码永久授权，全功能无限制使用。"
                     } else {
-                        "新设备免费畅享 7 天全功能体验；7 天后微信/QQ专项、微胶囊悬浮窗、配置备份与高级微调需输入激活码解锁。"
+                        "新设备免费畅享 7 天全功能体验；7 天后微信/QQ专项、微胶囊悬浮窗、云端备份与高级微调需激活 Pro 解锁。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryContent,
@@ -970,9 +1025,36 @@ fun ActivationSheet(
                         onClick = {
                             val cm = context.getSystemService(ClipboardManager::class.java)
                             cm?.setPrimaryClip(ClipData.newPlainText("deviceCode", licenseState.deviceCode))
-                            feedback = "设备码已复制"
+                            Toast.makeText(context, "设备码已复制", Toast.LENGTH_SHORT).show()
                         },
                     ) { Text("复制", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                }
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "本机激活码（换机凭证）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.secondaryContent,
+                        )
+                        Text(
+                            displayLicenseCode.ifBlank { "未激活（激活后自动显示）" },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontFamily = if (displayLicenseCode.isNotBlank()) FontFamily.Monospace else FontFamily.Default,
+                            fontWeight = if (displayLicenseCode.isNotBlank()) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (displayLicenseCode.isNotBlank()) palette.content else palette.secondaryContent,
+                        )
+                    }
+                    if (displayLicenseCode.isNotBlank()) {
+                        LiquidActionButton(
+                            compact = true,
+                            onClick = {
+                                val cm = context.getSystemService(ClipboardManager::class.java)
+                                cm?.setPrimaryClip(ClipData.newPlainText("licenseCode", displayLicenseCode))
+                                Toast.makeText(context, "激活码已复制", Toast.LENGTH_SHORT).show()
+                            },
+                        ) { Text("复制", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                    }
                 }
             }
         }
@@ -980,73 +1062,163 @@ fun ActivationSheet(
         item {
             LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = codeInput,
-                        onValueChange = { codeInput = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        shape = ContinuousRoundedRectangle(14.dp),
-                        placeholder = { Text("输入激活码 FX-XXXX-XXXX-XXXX") },
-                    )
-                    LiquidActionButton(
-                        enabled = codeInput.isNotBlank() && !loading,
-                        prominent = true,
-                        onClick = {
-                            loading = true
-                            scope.launch {
-                                licenseManager.activateAuto(codeInput)
-                                    .onSuccess { feedback = "激活成功：${it.tier}" }
-                                    .onFailure { feedback = it.message ?: "激活失败" }
-                                loading = false
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { expandAlipay = !expandAlipay },
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    "通道一：支付宝打赏申请",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.content,
+                                )
+                                Text(
+                                    if (licenseState.isPro) "已激活" else "¥5 永久",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (licenseState.isPro) palette.success else palette.accent,
+                                    fontWeight = FontWeight.Bold,
+                                )
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text(if (loading) "正在验证并绑定本机…" else "验证并激活", fontWeight = FontWeight.SemiBold) }
-                    if (!licenseState.isPro) {
-                        LiquidActionButton(
-                            enabled = !loading,
-                            onClick = {
-                                loading = true
-                                scope.launch {
-                                    licenseManager.restoreFromCloud()
-                                        .onSuccess { restored ->
-                                            feedback = if (restored != null) {
-                                                "已自动恢复本机授权：${restored.tier}"
-                                            } else {
-                                                "未检测到本机已有云端授权，请在上方输入激活码激活"
+                            Text(
+                                "扫码打赏并备注设备码，核实后自动解锁并下发激活码",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondaryContent,
+                            )
+                        }
+                        Icon(
+                            imageVector = if (expandAlipay) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (expandAlipay) "收起" else "展开",
+                            tint = palette.secondaryContent,
+                        )
+                    }
+                    AnimatedVisibility(visible = expandAlipay) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 4.dp)) {
+                            HorizontalDivider(color = palette.separator)
+                            Text(
+                                "1. 先复制本机设备码（${licenseState.deviceCode}），保存下方收款码。\n" +
+                                    "2. 支付宝扫码打赏 ¥5.00，付款时务必在「添加备注」粘贴本机设备码，用于双重核验防冒领。\n" +
+                                    "3. 付款后填写支付宝订单号（后 6 位即可）提交申请，核实通过后本机将自动解锁 Pro 并下发专属激活码。",
+                                style = MaterialTheme.typography.bodySmall,
+                                lineHeight = 20.sp,
+                                color = palette.secondaryContent,
+                            )
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Surface(
+                                    shape = ContinuousRoundedRectangle(18.dp),
+                                    color = Color.White,
+                                    border = BorderStroke(1.dp, palette.separator),
+                                ) {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.alipay_qr_5),
+                                        contentDescription = "支付宝打赏收款码 ¥5.00",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .width(188.dp)
+                                            .padding(10.dp)
+                                            .clip(RoundedCornerShape(10.dp)),
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    LiquidActionButton(
+                                        compact = true,
+                                        onClick = {
+                                            val cm = context.getSystemService(ClipboardManager::class.java)
+                                            cm?.setPrimaryClip(ClipData.newPlainText("deviceCode", licenseState.deviceCode))
+                                            orderFeedback = "已复制设备码 ${licenseState.deviceCode}，请在支付宝付款备注中粘贴"
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text("复制设备码", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                                    LiquidActionButton(
+                                        compact = true,
+                                        onClick = {
+                                            scope.launch {
+                                                val ok = withContext(Dispatchers.IO) { saveAlipayQrToGallery(context) }
+                                                orderFeedback = if (ok) {
+                                                    "收款码已保存到相册（Pictures/FreezerX），请打开支付宝扫一扫选取"
+                                                } else {
+                                                    "保存失败，请直接截屏后在支付宝扫码"
+                                                }
                                             }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text("保存收款码", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = orderRefInput,
+                                onValueChange = { orderRefInput = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                shape = ContinuousRoundedRectangle(14.dp),
+                                placeholder = { Text("填写支付宝订单号（后 6 位即可）") },
+                            )
+                            OutlinedTextField(
+                                value = contactInput,
+                                onValueChange = { contactInput = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                shape = ContinuousRoundedRectangle(14.dp),
+                                placeholder = { Text("联系方式（选填：QQ 或酷安 ID）") },
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                LiquidActionButton(
+                                    enabled = orderRefInput.isNotBlank() && !orderLoading,
+                                    prominent = true,
+                                    onClick = {
+                                        orderLoading = true
+                                        scope.launch {
+                                            licenseManager.submitOrder(orderRefInput, contactInput)
+                                                .onSuccess { orderFeedback = it }
+                                                .onFailure { orderFeedback = it.message ?: "提交失败" }
+                                            orderLoading = false
                                         }
-                                        .onFailure { feedback = it.message ?: "云端检测失败，请检查网络" }
-                                    loading = false
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text(if (loading) "正在检测本机授权…" else "自动检测并恢复本机授权", fontWeight = FontWeight.SemiBold) }
-                    }
-                    LiquidActionButton(
-                        onClick = {
-                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AFDIAN_URL))) }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("前往爱发电获取激活码", fontWeight = FontWeight.SemiBold) }
-                    if (licenseState.isPro) {
-                        LiquidActionButton(
-                            enabled = !loading,
-                            destructive = true,
-                            onClick = {
-                                loading = true
-                                scope.launch {
-                                    licenseManager.unbindCurrentDevice()
-                                        .onSuccess { feedback = it }
-                                        .onFailure { feedback = it.message ?: "解绑失败" }
-                                    loading = false
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("自助解绑本机（30 天/次）", fontWeight = FontWeight.SemiBold) }
-                    }
-                    feedback?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = palette.accent)
+                                    },
+                                    modifier = Modifier.weight(1.2f),
+                                ) { Text(if (orderLoading) "提交中…" else "提交订单申请", fontWeight = FontWeight.SemiBold) }
+                                LiquidActionButton(
+                                    enabled = !orderLoading,
+                                    onClick = {
+                                        orderLoading = true
+                                        scope.launch {
+                                            licenseManager.checkOrderStatus()
+                                                .onSuccess { st ->
+                                                    orderStatus = st
+                                                    orderFeedback = when {
+                                                        !st.found -> "暂未查到本机提交的订单记录"
+                                                        st.status == "pending" -> "订单 #${st.orderId} 审核中（${st.orderRef}），请耐心等待作者核实"
+                                                        st.status == "approved" -> if (st.autoActivated) {
+                                                            "审核已通过！本机已自动解锁 Pro，激活码已同步显示在顶部卡片。"
+                                                        } else {
+                                                            "审核已通过，已下发激活码：${st.issuedCode}"
+                                                        }
+                                                        st.status == "rejected" -> "订单未通过：${st.adminNote.ifBlank { "未核实到收款记录" }}"
+                                                        else -> "当前状态：${st.status}"
+                                                    }
+                                                }
+                                                .onFailure { orderFeedback = it.message ?: "查询失败，请检查网络" }
+                                            orderLoading = false
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("查询审核状态", fontWeight = FontWeight.SemiBold) }
+                            }
+
+                            orderFeedback?.let {
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = palette.accent)
+                            }
+                        }
                     }
                 }
             }
@@ -1054,36 +1226,123 @@ fun ActivationSheet(
 
         item {
             LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { expandCode = !expandCode },
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "通道二：输入激活码 / 爱发电",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.content,
+                            )
+                            Text(
+                                "手输激活码、刷机恢复授权、换机解绑与爱发电入口",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondaryContent,
+                            )
+                        }
+                        Icon(
+                            imageVector = if (expandCode) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (expandCode) "收起" else "展开",
+                            tint = palette.secondaryContent,
+                        )
+                    }
+                    AnimatedVisibility(visible = expandCode) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 4.dp)) {
+                            HorizontalDivider(color = palette.separator)
+                            OutlinedTextField(
+                                value = codeInput,
+                                onValueChange = { codeInput = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                shape = ContinuousRoundedRectangle(14.dp),
+                                placeholder = { Text("输入激活码 FX-XXXX-XXXX-XXXX") },
+                            )
+                            LiquidActionButton(
+                                enabled = codeInput.isNotBlank() && !loading,
+                                prominent = true,
+                                onClick = {
+                                    loading = true
+                                    scope.launch {
+                                        licenseManager.activateAuto(codeInput)
+                                            .onSuccess { feedback = "激活成功：${it.tier}" }
+                                            .onFailure { feedback = it.message ?: "激活失败" }
+                                        loading = false
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(if (loading) "正在验证并绑定本机…" else "验证并激活", fontWeight = FontWeight.SemiBold) }
+                            if (!licenseState.isPro) {
+                                LiquidActionButton(
+                                    enabled = !loading,
+                                    onClick = {
+                                        loading = true
+                                        scope.launch {
+                                            licenseManager.restoreFromCloud()
+                                                .onSuccess { restored ->
+                                                    feedback = if (restored != null) {
+                                                        "已自动恢复本机授权：${restored.tier}"
+                                                    } else {
+                                                        "未检测到本机已有云端授权，请先提交订单或输入激活码"
+                                                    }
+                                                }
+                                                .onFailure { feedback = it.message ?: "云端检测失败，请检查网络" }
+                                            loading = false
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text(if (loading) "正在检测本机授权…" else "自动检测并恢复本机授权", fontWeight = FontWeight.SemiBold) }
+                            }
+                            LiquidActionButton(
+                                enabled = false,
+                                onClick = {},
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("爱发电获取激活码（暂不可用）", fontWeight = FontWeight.SemiBold) }
+                            if (licenseState.isPro) {
+                                LiquidActionButton(
+                                    enabled = !loading,
+                                    destructive = true,
+                                    onClick = {
+                                        loading = true
+                                        scope.launch {
+                                            licenseManager.unbindCurrentDevice()
+                                                .onSuccess { feedback = it }
+                                                .onFailure { feedback = it.message ?: "解绑失败" }
+                                            loading = false
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text("自助解绑本机（30 天/次）", fontWeight = FontWeight.SemiBold) }
+                            }
+                            feedback?.let {
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = palette.accent)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        "激活码使用说明",
+                        "授权简明说明",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.content,
                     )
                     Text(
-                        "1. 一机一码永久有效：激活后与本机硬件指纹绑定，本地离线验签生效，日常使用无需联网。",
+                        "• 硬件级一机一码永久有效，离线验签；卸载重装或刷机双清后自动恢复，免重复输码。\n" +
+                            "• 支持每 30 天自助解绑换机一次，请妥善保存专属激活码。\n" +
+                            "• 详细规则（刷机恢复、换机解绑、云备份等）请前往「偏好 → 新手使用教程」查看。",
                         style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondaryContent,
-                    )
-                    Text(
-                        "2. 卸载重装免输码：授权票据会自动备份到本机安全目录与云端，卸载重装后启动即自动恢复 Pro，无需重新输入激活码。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondaryContent,
-                    )
-                    Text(
-                        "3. 刷机 / 双清 / 换 ROM 免输码：同一台手机刷机后授予 Root 权限并保持联网，打开软件会自动按硬件码云端校验恢复授权；若未及时弹出可点击上方「自动检测并恢复本机授权」。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondaryContent,
-                    )
-                    Text(
-                        "4. 更换新手机：每 30 天可在原设备上点击一次「自助解绑本机」，解绑后使用原激活码在新手机重新激活即可（建议妥善保存原激活码以备换机使用）。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondaryContent,
-                    )
-                    Text(
-                        "5. 使用须知：激活码仅限本人设备使用，请勿外泄、共享或转卖；若因系统模块伪造硬件序列号导致设备码变化，请先恢复原序列号或使用自助解绑。",
-                        style = MaterialTheme.typography.bodySmall,
+                        lineHeight = 20.sp,
                         color = palette.secondaryContent,
                     )
                 }
