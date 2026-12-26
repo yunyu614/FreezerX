@@ -887,9 +887,12 @@ fun TutorialBottomSheet(visible: Boolean, onDismiss: () -> Unit) {
         }
         item {
             TutorialSection(
-                "10. 硬件级授权与 Pro 云备份",
-                "• 授权绑定本机硬件指纹，卸载重装、刷机双清后自动恢复，免手动输码。\n" +
-                    "• Pro 用户可在「配置备份与恢复」一键云端备份/恢复托管规则。",
+                "10. 硬件级授权、打赏激活与云备份",
+                "• 打赏申请：支付宝扫码 ¥5.00 时务必在付款备注粘贴本机设备码，再回软件提交订单号；核实后自动绑定本机并下发专属激活码。\n" +
+                    "• 永久离线生效：激活后绑定本机硬件指纹，日常离线验签无需联网。\n" +
+                    "• 重装/刷机免输码：卸载重装或刷机双清后，授予 Root 并联网即可自动恢复（或点「自动检测并恢复本机授权」）。\n" +
+                    "• 换机解绑与云备份：每 30 天可自助解绑换机一次（建议保存激活码）；Pro 用户支持一键云端备份/恢复托管规则。\n" +
+                    "• 注意：激活码仅限本人使用；若使用伪造序列号模块导致设备码变动，请先恢复原序列号或自助解绑。",
             )
         }
         item {
@@ -1039,9 +1042,11 @@ fun ActivationSheet(
                             Text("¥5 永久", style = MaterialTheme.typography.labelMedium, color = palette.accent, fontWeight = FontWeight.Bold)
                         }
                         Text(
-                            "1. 保存下方收款码并用支付宝扫码打赏 ¥5.00。\n" +
-                                "2. 填写订单号或付款备注提交申请，作者核实后会直接绑定本机并下发激活码。",
+                            "1. 先复制本机设备码（${licenseState.deviceCode}），保存下方收款码。\n" +
+                                "2. 支付宝扫码打赏 ¥5.00，付款时务必在「添加备注」粘贴本机设备码，用于双重核验防冒领。\n" +
+                                "3. 付款后填写支付宝订单号（后 6 位即可）提交申请，核实通过后本机将自动解锁 Pro 并下发专属激活码。",
                             style = MaterialTheme.typography.bodySmall,
+                            lineHeight = 20.sp,
                             color = palette.secondaryContent,
                         )
                         Column(
@@ -1064,19 +1069,34 @@ fun ActivationSheet(
                                         .clip(RoundedCornerShape(10.dp)),
                                 )
                             }
-                            LiquidActionButton(
-                                compact = true,
-                                onClick = {
-                                    scope.launch {
-                                        val ok = withContext(Dispatchers.IO) { saveAlipayQrToGallery(context) }
-                                        orderFeedback = if (ok) {
-                                            "收款码已保存到相册（Pictures/FreezerX），可打开支付宝扫一扫从相册选取"
-                                        } else {
-                                            "保存失败，请直接截屏后在支付宝扫码"
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                LiquidActionButton(
+                                    compact = true,
+                                    onClick = {
+                                        val cm = context.getSystemService(ClipboardManager::class.java)
+                                        cm?.setPrimaryClip(ClipData.newPlainText("deviceCode", licenseState.deviceCode))
+                                        orderFeedback = "已复制设备码 ${licenseState.deviceCode}，请在支付宝付款备注中粘贴"
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("复制设备码", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                                LiquidActionButton(
+                                    compact = true,
+                                    onClick = {
+                                        scope.launch {
+                                            val ok = withContext(Dispatchers.IO) { saveAlipayQrToGallery(context) }
+                                            orderFeedback = if (ok) {
+                                                "收款码已保存到相册（Pictures/FreezerX），请打开支付宝扫一扫选取"
+                                            } else {
+                                                "保存失败，请直接截屏后在支付宝扫码"
+                                            }
                                         }
-                                    }
-                                },
-                            ) { Text("保存收款码到相册", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("保存收款码", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                            }
                         }
 
                         if (!licenseState.isPro) {
@@ -1086,7 +1106,7 @@ fun ActivationSheet(
                                 modifier = Modifier.fillMaxWidth(),
                                 singleLine = true,
                                 shape = ContinuousRoundedRectangle(14.dp),
-                                placeholder = { Text("填写支付宝订单号（后 6 位即可）或付款备注") },
+                                placeholder = { Text("填写支付宝订单号（后 6 位即可）") },
                             )
                             OutlinedTextField(
                                 value = contactInput,
@@ -1262,36 +1282,19 @@ fun ActivationSheet(
 
         item {
             LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        "激活码使用说明",
+                        "授权简明说明",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.content,
                     )
                     Text(
-                        "1. 一机一码永久有效：激活后与本机硬件指纹绑定，本地离线验签生效，日常使用无需联网。",
+                        "• 硬件级一机一码永久有效，离线验签；卸载重装或刷机双清后自动恢复，免重复输码。\n" +
+                            "• 支持每 30 天自助解绑换机一次，请妥善保存专属激活码。\n" +
+                            "• 详细规则（刷机恢复、换机解绑、云备份等）请前往「偏好 → 新手使用教程」查看。",
                         style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondaryContent,
-                    )
-                    Text(
-                        "2. 卸载重装免输码：授权票据会自动备份到本机安全目录与云端，卸载重装后启动即自动恢复 Pro，无需重新输入激活码。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondaryContent,
-                    )
-                    Text(
-                        "3. 刷机 / 双清 / 换 ROM 免输码：同一台手机刷机后授予 Root 权限并保持联网，打开软件会自动按硬件码云端校验恢复授权；若未及时弹出可点击上方「自动检测并恢复本机授权」。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondaryContent,
-                    )
-                    Text(
-                        "4. 更换新手机：每 30 天可在原设备上点击一次「自助解绑本机」，解绑后使用原激活码在新手机重新激活即可（建议妥善保存原激活码以备换机使用）。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondaryContent,
-                    )
-                    Text(
-                        "5. 使用须知：激活码仅限本人设备使用，请勿外泄、共享或转卖；若因系统模块伪造硬件序列号导致设备码变化，请先恢复原序列号或使用自助解绑。",
-                        style = MaterialTheme.typography.bodySmall,
+                        lineHeight = 20.sp,
                         color = palette.secondaryContent,
                     )
                 }
