@@ -236,6 +236,7 @@ fun OverviewScreen(
             .take(10)
     }
 
+    val overviewCtx = androidx.compose.ui.platform.LocalContext.current
     FreezerModalSheet(
         visible = showMemTopSheet,
         title = "内存占用 Top 10",
@@ -252,11 +253,10 @@ fun OverviewScreen(
                 }
             }
         } else {
-            val ctx = androidx.compose.ui.platform.LocalContext.current
             items(topMemApps, key = { "memtop:${it.first.packageName}" }) { (app, rssKb) ->
                 val appLabel = remember(app.packageName) {
                     runCatching {
-                        ctx.packageManager.getApplicationLabel(ctx.packageManager.getApplicationInfo(app.packageName, 0)).toString()
+                        overviewCtx.packageManager.getApplicationLabel(overviewCtx.packageManager.getApplicationInfo(app.packageName, 0)).toString()
                     }.getOrDefault(app.packageName)
                 }
                 val isFrozen = app.state == EngineState.FROZEN
