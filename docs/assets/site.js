@@ -58,9 +58,10 @@
       .then(release => {
         if (!release || !/^\d+\.\d+\.\d+$/.test(release.versionName)) return;
         const version = 'v' + release.versionName;
-        const url = `https://github.com/yunyu614/FreezerX/releases/download/${version}/FreezerX-${version}-release.apk`;
-        if (release.downloadUrl !== url) return;
-        document.querySelectorAll('[data-apk]').forEach(link => { link.href = url; });
+        const directUrl = `https://freezerx.liancan.top/downloads/FreezerX-${version}-release.apk`;
+        const ghUrl = `https://github.com/yunyu614/FreezerX/releases/download/${version}/FreezerX-${version}-release.apk`;
+        const targetUrl = (release.downloadUrl === directUrl || release.downloadUrl === ghUrl) ? release.downloadUrl : directUrl;
+        document.querySelectorAll('[data-apk]').forEach(link => { link.href = targetUrl; });
         document.querySelectorAll('[data-version]').forEach(label => { label.textContent = version; });
       })
       .catch(() => {});
