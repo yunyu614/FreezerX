@@ -1027,174 +1027,175 @@ fun ActivationSheet(
             }
         }
 
-        if (!licenseState.isPro || orderStatus?.issuedCode?.isNotBlank() == true) {
-            item {
-                LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                "通道一：支付宝打赏申请（推荐）",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.content,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text("¥5 永久", style = MaterialTheme.typography.labelMedium, color = palette.accent, fontWeight = FontWeight.Bold)
-                        }
+        item {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            "1. 先复制本机设备码（${licenseState.deviceCode}），保存下方收款码。\n" +
-                                "2. 支付宝扫码打赏 ¥5.00，付款时务必在「添加备注」粘贴本机设备码，用于双重核验防冒领。\n" +
-                                "3. 付款后填写支付宝订单号（后 6 位即可）提交申请，核实通过后本机将自动解锁 Pro 并下发专属激活码。",
-                            style = MaterialTheme.typography.bodySmall,
-                            lineHeight = 20.sp,
-                            color = palette.secondaryContent,
+                            "通道一：支付宝打赏申请（推荐）",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.content,
+                            modifier = Modifier.weight(1f),
                         )
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        Text(
+                            if (licenseState.isPro) "已激活 · ¥5" else "¥5 永久",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (licenseState.isPro) palette.success else palette.accent,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Text(
+                        "1. 先复制本机设备码（${licenseState.deviceCode}），保存下方收款码。\n" +
+                            "2. 支付宝扫码打赏 ¥5.00，付款时务必在「添加备注」粘贴本机设备码，用于双重核验防冒领。\n" +
+                            "3. 付款后填写支付宝订单号（后 6 位即可）提交申请，核实通过后本机将自动解锁 Pro 并下发专属激活码。",
+                        style = MaterialTheme.typography.bodySmall,
+                        lineHeight = 20.sp,
+                        color = palette.secondaryContent,
+                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Surface(
+                            shape = ContinuousRoundedRectangle(18.dp),
+                            color = Color.White,
+                            border = BorderStroke(1.dp, palette.separator),
                         ) {
-                            Surface(
-                                shape = ContinuousRoundedRectangle(18.dp),
-                                color = Color.White,
-                                border = BorderStroke(1.dp, palette.separator),
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.alipay_qr_5),
-                                    contentDescription = "支付宝打赏收款码 ¥5.00",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .width(188.dp)
-                                        .padding(10.dp)
-                                        .clip(RoundedCornerShape(10.dp)),
-                                )
-                            }
+                            Image(
+                                painter = painterResource(id = R.drawable.alipay_qr_5),
+                                contentDescription = "支付宝打赏收款码 ¥5.00",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .width(188.dp)
+                                    .padding(10.dp)
+                                    .clip(RoundedCornerShape(10.dp)),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            LiquidActionButton(
+                                compact = true,
+                                onClick = {
+                                    val cm = context.getSystemService(ClipboardManager::class.java)
+                                    cm?.setPrimaryClip(ClipData.newPlainText("deviceCode", licenseState.deviceCode))
+                                    orderFeedback = "已复制设备码 ${licenseState.deviceCode}，请在支付宝付款备注中粘贴"
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("复制设备码", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                            LiquidActionButton(
+                                compact = true,
+                                onClick = {
+                                    scope.launch {
+                                        val ok = withContext(Dispatchers.IO) { saveAlipayQrToGallery(context) }
+                                        orderFeedback = if (ok) {
+                                            "收款码已保存到相册（Pictures/FreezerX），请打开支付宝扫一扫选取"
+                                        } else {
+                                            "保存失败，请直接截屏后在支付宝扫码"
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("保存收款码", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = orderRefInput,
+                        onValueChange = { orderRefInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = ContinuousRoundedRectangle(14.dp),
+                        placeholder = { Text("填写支付宝订单号（后 6 位即可）") },
+                    )
+                    OutlinedTextField(
+                        value = contactInput,
+                        onValueChange = { contactInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = ContinuousRoundedRectangle(14.dp),
+                        placeholder = { Text("联系方式（选填：QQ 或酷安 ID）") },
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LiquidActionButton(
+                            enabled = orderRefInput.isNotBlank() && !orderLoading,
+                            prominent = true,
+                            onClick = {
+                                orderLoading = true
+                                scope.launch {
+                                    licenseManager.submitOrder(orderRefInput, contactInput)
+                                        .onSuccess { orderFeedback = it }
+                                        .onFailure { orderFeedback = it.message ?: "提交失败" }
+                                    orderLoading = false
+                                }
+                            },
+                            modifier = Modifier.weight(1.2f),
+                        ) { Text(if (orderLoading) "提交中…" else "提交订单申请", fontWeight = FontWeight.SemiBold) }
+                        LiquidActionButton(
+                            enabled = !orderLoading,
+                            onClick = {
+                                orderLoading = true
+                                scope.launch {
+                                    licenseManager.checkOrderStatus()
+                                        .onSuccess { st ->
+                                            orderStatus = st
+                                            orderFeedback = when {
+                                                !st.found -> "暂未查到本机提交的订单记录"
+                                                st.status == "pending" -> "订单 #${st.orderId} 审核中（${st.orderRef}），请耐心等待作者核实"
+                                                st.status == "approved" -> if (st.autoActivated) {
+                                                    "审核已通过！本机已自动解锁 Pro，请保存下方激活码供日后换机使用。"
+                                                } else {
+                                                    "审核已通过，已下发激活码：${st.issuedCode}"
+                                                }
+                                                st.status == "rejected" -> "订单未通过：${st.adminNote.ifBlank { "未核实到收款记录" }}"
+                                                else -> "当前状态：${st.status}"
+                                            }
+                                        }
+                                        .onFailure { orderFeedback = it.message ?: "查询失败，请检查网络" }
+                                    orderLoading = false
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("查询审核状态", fontWeight = FontWeight.SemiBold) }
+                    }
+
+                    orderStatus?.takeIf { it.issuedCode.isNotBlank() }?.let { st ->
+                        Surface(
+                            shape = ContinuousRoundedRectangle(14.dp),
+                            color = palette.success.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, palette.success.copy(alpha = 0.3f)),
+                        ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("已下发专属激活码（请妥善保存）", style = MaterialTheme.typography.labelSmall, color = palette.success)
+                                    Text(
+                                        st.issuedCode,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.content,
+                                    )
+                                }
                                 LiquidActionButton(
                                     compact = true,
                                     onClick = {
                                         val cm = context.getSystemService(ClipboardManager::class.java)
-                                        cm?.setPrimaryClip(ClipData.newPlainText("deviceCode", licenseState.deviceCode))
-                                        orderFeedback = "已复制设备码 ${licenseState.deviceCode}，请在支付宝付款备注中粘贴"
+                                        cm?.setPrimaryClip(ClipData.newPlainText("licenseCode", st.issuedCode))
+                                        orderFeedback = "激活码已复制"
                                     },
-                                    modifier = Modifier.weight(1f),
-                                ) { Text("复制设备码", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
-                                LiquidActionButton(
-                                    compact = true,
-                                    onClick = {
-                                        scope.launch {
-                                            val ok = withContext(Dispatchers.IO) { saveAlipayQrToGallery(context) }
-                                            orderFeedback = if (ok) {
-                                                "收款码已保存到相册（Pictures/FreezerX），请打开支付宝扫一扫选取"
-                                            } else {
-                                                "保存失败，请直接截屏后在支付宝扫码"
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                ) { Text("保存收款码", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                                ) { Text("复制", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
                             }
                         }
+                    }
 
-                        if (!licenseState.isPro) {
-                            OutlinedTextField(
-                                value = orderRefInput,
-                                onValueChange = { orderRefInput = it },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true,
-                                shape = ContinuousRoundedRectangle(14.dp),
-                                placeholder = { Text("填写支付宝订单号（后 6 位即可）") },
-                            )
-                            OutlinedTextField(
-                                value = contactInput,
-                                onValueChange = { contactInput = it },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true,
-                                shape = ContinuousRoundedRectangle(14.dp),
-                                placeholder = { Text("联系方式（选填：QQ 或酷安 ID）") },
-                            )
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                LiquidActionButton(
-                                    enabled = orderRefInput.isNotBlank() && !orderLoading,
-                                    prominent = true,
-                                    onClick = {
-                                        orderLoading = true
-                                        scope.launch {
-                                            licenseManager.submitOrder(orderRefInput, contactInput)
-                                                .onSuccess { orderFeedback = it }
-                                                .onFailure { orderFeedback = it.message ?: "提交失败" }
-                                            orderLoading = false
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1.2f),
-                                ) { Text(if (orderLoading) "提交中…" else "提交订单申请", fontWeight = FontWeight.SemiBold) }
-                                LiquidActionButton(
-                                    enabled = !orderLoading,
-                                    onClick = {
-                                        orderLoading = true
-                                        scope.launch {
-                                            licenseManager.checkOrderStatus()
-                                                .onSuccess { st ->
-                                                    orderStatus = st
-                                                    orderFeedback = when {
-                                                        !st.found -> "暂未查到本机提交的订单记录"
-                                                        st.status == "pending" -> "订单 #${st.orderId} 审核中（${st.orderRef}），请耐心等待作者核实"
-                                                        st.status == "approved" -> if (st.autoActivated) {
-                                                            "审核已通过！本机已自动解锁 Pro，请保存下方激活码供日后换机使用。"
-                                                        } else {
-                                                            "审核已通过，已下发激活码：${st.issuedCode}"
-                                                        }
-                                                        st.status == "rejected" -> "订单未通过：${st.adminNote.ifBlank { "未核实到收款记录" }}"
-                                                        else -> "当前状态：${st.status}"
-                                                    }
-                                                }
-                                                .onFailure { orderFeedback = it.message ?: "查询失败，请检查网络" }
-                                            orderLoading = false
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                ) { Text("查询审核状态", fontWeight = FontWeight.SemiBold) }
-                            }
-                        }
-
-                        orderStatus?.takeIf { it.issuedCode.isNotBlank() }?.let { st ->
-                            Surface(
-                                shape = ContinuousRoundedRectangle(14.dp),
-                                color = palette.success.copy(alpha = 0.12f),
-                                border = BorderStroke(1.dp, palette.success.copy(alpha = 0.3f)),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("已下发专属激活码（请妥善保存）", style = MaterialTheme.typography.labelSmall, color = palette.success)
-                                        Text(
-                                            st.issuedCode,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontWeight = FontWeight.Bold,
-                                            color = palette.content,
-                                        )
-                                    }
-                                    LiquidActionButton(
-                                        compact = true,
-                                        onClick = {
-                                            val cm = context.getSystemService(ClipboardManager::class.java)
-                                            cm?.setPrimaryClip(ClipData.newPlainText("licenseCode", st.issuedCode))
-                                            orderFeedback = "激活码已复制"
-                                        },
-                                    ) { Text("复制", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
-                                }
-                            }
-                        }
-
-                        orderFeedback?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = palette.accent)
-                        }
+                    orderFeedback?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = palette.accent)
                     }
                 }
             }
