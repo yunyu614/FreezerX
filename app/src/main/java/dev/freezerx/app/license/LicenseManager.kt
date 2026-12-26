@@ -14,6 +14,16 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 
+data class OrderStatusResult(
+    val found: Boolean = false,
+    val status: String = "",
+    val orderId: Long = 0L,
+    val orderRef: String = "",
+    val issuedCode: String = "",
+    val adminNote: String = "",
+    val autoActivated: Boolean = false,
+)
+
 data class LicenseState(
     val isPro: Boolean = false,
     val tier: String = "免费版",
@@ -193,6 +203,99 @@ class LicenseManager private constructor(private val context: Context) {
 
         if (needsCloudRestore || needsHardwareMigration) {
             restoreFromCloud()
+        }
+    }
+
+    /**
+     * Submits a manual Alipay order reference for admin review & device-bound code issuance.
+     */
+    suspend fun submitOrder(orderRef: String, contact: String): Result<String> = withContext(Dispatchers.IO) {
+        val cleanRef = orderRef.trim()
+        if (cleanRef.length < 2) {
+            return@withContext Result.failure(IllegalArgumentException("请填写有效的订单号或付款备注"))
+        }
+        runCatching {
+            val conn = (URL("$ACTIVATION_API_URL/api/order/submit").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("User-Agent", "FreezerX-Client/1.3.0")
+            }
+            val body = JSONObject().apply {
+                put("deviceCode", deviceCode)
+                put("legacyDeviceCode", legacyDeviceCode)
+                put("orderRef", cleanRef)
+                put("contact", contact.trim())
+            }.toString()
+            conn.outputStream.use { it.write(body.toByteArray()) }
+            val status = conn.responseCode
+            val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.readText().orEmpty()
+            val json = JSONObject(respText.ifBlank { "{}" })
+            if (status !in 200..299) {
+                throw IllegalArgumentException(json.optString("error", "提交失败 (HTTP $status)"))
+            }
+            if (json.optBoolean("alreadyActivated", false)) {
+                restoreFromCloud()
+                return@runCatching json.optString("message", "本机已有有效 Pro 授权，已尝试自动恢复")
+            }
+            val orderId = json.optLong("orderId", 0L)
+            val updated = json.optBoolean("updated", false)
+            if (updated) {
+                "已更新待审核订单 #$orderId，作者核实后将自动绑定本机并下发激活码。"
+            } else {
+                "订单 #$orderId 已提交！作者核实收款后会绑定本机并下发激活码，稍后点「查询审核状态」即可自动解锁。"
+            }
+        }
+    }
+
+    /**
+     * Checks latest manual order approval status. If approved, automatically activates Pro
+     * using the signed Ed25519 ticket and returns the issued FX code for user safekeeping.
+     */
+    suspend fun checkOrderStatus(): Result<OrderStatusResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = (URL("$ACTIVATION_API_URL/api/order/status").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("User-Agent", "FreezerX-Client/1.3.0")
+            }
+            val body = JSONObject().apply {
+                put("deviceCode", deviceCode)
+                put("legacyDeviceCode", legacyDeviceCode)
+            }.toString()
+            conn.outputStream.use { it.write(body.toByteArray()) }
+            val status = conn.responseCode
+            val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.readText().orEmpty()
+            val json = JSONObject(respText.ifBlank { "{}" })
+            if (status !in 200..299) {
+                throw IllegalStateException(json.optString("error", "查询失败 (HTTP $status)"))
+            }
+            if (!json.optBoolean("found", false)) {
+                return@runCatching OrderStatusResult(found = false)
+            }
+            val orderStatus = json.optString("status", "")
+            val issuedCode = json.optString("issuedCode", "")
+            val ticket = json.optString("ticket", "")
+            var autoActivated = false
+            if (orderStatus == "approved" && ticket.isNotBlank()) {
+                autoActivated = activateOfflineToken(ticket, persistToRoot = true).isSuccess
+            }
+            OrderStatusResult(
+                found = true,
+                status = orderStatus,
+                orderId = json.optLong("orderId", 0L),
+                orderRef = json.optString("orderRef", ""),
+                issuedCode = issuedCode,
+                adminNote = json.optString("adminNote", ""),
+                autoActivated = autoActivated,
+            )
         }
     }
 
