@@ -101,9 +101,9 @@ nav a:hover, .pro:hover, .links a:hover { color: var(--blue); text-decoration: n
 h1 { font-size: clamp(66px, 7vw, 94px); line-height: 1.04; font-weight: 780; letter-spacing: -.068em; margin: 17px 0 14px -.045em; }
 h1 span { color: var(--blue); }
 .tagline { font-weight: 680; font-size: clamp(28px, 3.1vw, 40px); color: var(--ink); letter-spacing: -.035em; }
-.lead { font-size: clamp(16px, 1.4vw, 18px); margin-top: 22px; line-height: 1.85; max-width: 26em; text-wrap: pretty; }
-.actions { gap: 14px; margin-top: 30px; }
-.button { justify-content: center; gap: 9px; font-weight: 650; min-height: 52px; padding: 10px 27px; border-radius: 32px; transition: transform .2s, box-shadow .2s; }
+.lead { font-size: clamp(15px, 1.4vw, 18px); margin-top: 20px; line-height: 1.78; max-width: 30em; text-wrap: balance; }
+.actions { flex-wrap: wrap; gap: 12px; margin-top: 28px; }
+.button { justify-content: center; gap: 8px; white-space: nowrap; flex-shrink: 0; font-weight: 650; min-height: 50px; padding: 10px 24px; border-radius: 32px; transition: transform .2s, box-shadow .2s; }
 .button:hover { transform: translateY(-2px); text-decoration: none; box-shadow: var(--lift); }
 .primary { color: #fff; background: linear-gradient(115deg, #0876ee, #075ce1); box-shadow: 0 9px 22px #0469ed33, inset 0 1px #ffffff36; }
 .secondary { color: var(--ink); background: var(--glass); border: 1px solid var(--line); }
@@ -190,9 +190,14 @@ dialog :focus-visible { outline-offset: -2px; outline-color: #fff; }
   .hero { gap: 1%; }
   .intro { padding-bottom: 10px; }
   .actions { gap: 10px; }
-  .button { padding-inline: 21px; }
+  .button { padding-inline: 20px; }
   .faq { display: block; }
   .questions { margin-top: 28px; }
+}
+@media (max-width: 640px) {
+  .actions { max-width: 340px; margin-inline: auto; justify-content: center; gap: 10px; }
+  .actions .primary { flex: 1 1 100%; }
+  .actions .secondary { flex: 1 1 calc(50% - 6px); padding-inline: 14px; font-size: 14px; min-height: 46px; }
 }
 @media (max-width: 800px) {
   .bar { flex-wrap: wrap; gap: 0 6px; min-height: 68px; padding-block: 10px; }

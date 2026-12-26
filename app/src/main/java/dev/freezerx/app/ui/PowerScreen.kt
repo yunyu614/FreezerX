@@ -78,6 +78,7 @@ fun PowerScreen(
     power: PowerLiveState,
     monitor: PowerMonitor,
     wakeLeaderboard: List<WakeLeaderboardItem> = emptyList(),
+    blockedWakesToday: Long = 0L,
     scrollToTopEpoch: Int = 0,
     bottomPadding: Dp = 112.dp,
 ) {
@@ -243,7 +244,11 @@ fun PowerScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text("待机均耗与守护战报", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content, modifier = Modifier.weight(1f))
                     Text(
-                        if (power.autoExtremeActive) "自动极致生效中" else "拦截/唤醒 $totalWakes 次",
+                        when {
+                            power.autoExtremeActive -> "自动极致生效中"
+                            blockedWakesToday > 0L -> "已拦截 $blockedWakesToday 次 · 唤醒 $totalWakes 次"
+                            else -> "今日唤醒 $totalWakes 次"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (power.autoExtremeActive) palette.warning else palette.accent,
                         fontWeight = FontWeight.SemiBold,

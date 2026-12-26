@@ -298,6 +298,7 @@ fun AppRoot(
     val config by channel.config.collectAsStateWithLifecycle()
     val power by monitor.state.collectAsStateWithLifecycle()
     val wakeLeaderboard by rootController.wakeLeaderboard.collectAsStateWithLifecycle()
+    val blockedWakesToday by rootController.blockedWakesToday.collectAsStateWithLifecycle()
     val chargingRelax by rootController.chargingRelax.collectAsStateWithLifecycle()
     val dryRun by rootController.dryRun.collectAsStateWithLifecycle()
     val socialPushPackages by rootController.socialPushPackages.collectAsStateWithLifecycle()
@@ -488,6 +489,7 @@ fun AppRoot(
                                     power = power,
                                     monitor = monitor,
                                     wakeLeaderboard = wakeLeaderboard,
+                                    blockedWakesToday = blockedWakesToday,
                                     scrollToTopEpoch = scrollToTopEpochs[Page.Power] ?: 0,
                                     bottomPadding = bottomContentPadding,
                                 )

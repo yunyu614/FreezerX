@@ -5,7 +5,7 @@
   <p><strong>静默压制后台 · 实时洞察能效 · 轻量液态玻璃体验</strong></p>
   <p>面向 Android 12–17 的原生 eBPF + cgroup v2 后台智冻与全链路功耗分析中心</p>
   <p>
-    <img src="https://img.shields.io/badge/Version-v1.4.0-007AFF?style=flat-square" alt="Version v1.4.0" />
+    <img src="https://img.shields.io/badge/Version-v1.5.0-007AFF?style=flat-square" alt="Version v1.5.0" />
     <img src="https://img.shields.io/badge/Android-12--17-10B981?style=flat-square&logo=android&logoColor=white" alt="Android 12-17" />
     <img src="https://img.shields.io/badge/APK-4.1MB-F59E0B?style=flat-square" alt="APK Size" />
     <img src="https://img.shields.io/badge/Engine-Native%20eBPF-6366F1?style=flat-square" alt="Native eBPF" />
@@ -13,7 +13,7 @@
   <p>
     <a href="https://freezerx.liancan.top/"><strong>🌐 项目官网</strong></a>
     &nbsp;&nbsp;|&nbsp;&nbsp;
-    <a href="https://freezerx.liancan.top/downloads/FreezerX-v1.4.0-release.apk"><strong>⚡ 国内直链下载 (v1.4.0)</strong></a>
+    <a href="https://freezerx.liancan.top/downloads/FreezerX-v1.5.0-release.apk"><strong>⚡ 国内直链下载 (v1.5.0)</strong></a>
     &nbsp;&nbsp;|&nbsp;&nbsp;
     <a href="https://wwbko.lanzoup.com/iKX044kuhq1e"><strong>☁️ 蓝奏云下载（提取码 dnkn）</strong></a>
     &nbsp;&nbsp;|&nbsp;&nbsp;

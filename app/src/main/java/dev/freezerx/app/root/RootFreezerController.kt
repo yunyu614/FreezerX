@@ -81,6 +81,24 @@ class RootFreezerController private constructor(private val context: Context) {
     )
     val socialPushPackages: StateFlow<Set<String>> = _socialPushPackages.asStateFlow()
 
+    private val _blockChainWake = MutableStateFlow(prefs.getBoolean(KEY_BLOCK_CHAIN_WAKE, true))
+    val blockChainWake: StateFlow<Boolean> = _blockChainWake.asStateFlow()
+
+    private val _screenOffDeepSleep = MutableStateFlow(prefs.getBoolean(KEY_SCREEN_OFF_DEEP_SLEEP, true))
+    val screenOffDeepSleep: StateFlow<Boolean> = _screenOffDeepSleep.asStateFlow()
+
+    private val _zramReclaim = MutableStateFlow(prefs.getBoolean(KEY_ZRAM_RECLAIM, true))
+    val zramReclaim: StateFlow<Boolean> = _zramReclaim.asStateFlow()
+
+    private val _dualAppSync = MutableStateFlow(prefs.getBoolean(KEY_DUAL_APP_SYNC, true))
+    val dualAppSync: StateFlow<Boolean> = _dualAppSync.asStateFlow()
+
+    private val _blockedWakesToday = MutableStateFlow(0L)
+    val blockedWakesToday: StateFlow<Long> = _blockedWakesToday.asStateFlow()
+
+    private val _reclaimSupported = MutableStateFlow(false)
+    val reclaimSupported: StateFlow<Boolean> = _reclaimSupported.asStateFlow()
+
     private val _wakeLeaderboard = MutableStateFlow<List<WakeLeaderboardItem>>(emptyList())
     val wakeLeaderboard: StateFlow<List<WakeLeaderboardItem>> = _wakeLeaderboard.asStateFlow()
 
@@ -97,6 +115,7 @@ class RootFreezerController private constructor(private val context: Context) {
     private val localWakeSources = HashMap<String, String>()
     private var wakeDayKey: String = todayDayKey()
     private var lastWakePersistAt = 0L
+    private var lastDaemonBlockedRaw = 0L
     private var daemonLogSeeded = false
 
     init {
@@ -110,6 +129,7 @@ class RootFreezerController private constructor(private val context: Context) {
         val today = todayDayKey()
         wakeDayKey = today
         if (prefs.getString(KEY_WAKE_DAY, null) != today) return
+        _blockedWakesToday.value = prefs.getLong(KEY_BLOCKED_TODAY, 0L).coerceAtLeast(0L)
         val raw = prefs.getString(KEY_WAKE_JSON, null) ?: return
         runCatching {
             val obj = JSONObject(raw)
@@ -151,6 +171,7 @@ class RootFreezerController private constructor(private val context: Context) {
         prefs.edit()
             .putString(KEY_WAKE_DAY, wakeDayKey)
             .putString(KEY_WAKE_JSON, obj.toString())
+            .putLong(KEY_BLOCKED_TODAY, _blockedWakesToday.value)
             .apply()
     }
 
@@ -182,6 +203,30 @@ class RootFreezerController private constructor(private val context: Context) {
         val next = if (enabled) _socialPushPackages.value + packageName else _socialPushPackages.value - packageName
         prefs.edit().putStringSet(KEY_SOCIAL_PUSH, next).apply()
         _socialPushPackages.value = next
+        lastConfigSyncAt = 0L
+    }
+
+    fun setBlockChainWake(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BLOCK_CHAIN_WAKE, enabled).apply()
+        _blockChainWake.value = enabled
+        lastConfigSyncAt = 0L
+    }
+
+    fun setScreenOffDeepSleep(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SCREEN_OFF_DEEP_SLEEP, enabled).apply()
+        _screenOffDeepSleep.value = enabled
+        lastConfigSyncAt = 0L
+    }
+
+    fun setZramReclaim(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ZRAM_RECLAIM, enabled).apply()
+        _zramReclaim.value = enabled
+        lastConfigSyncAt = 0L
+    }
+
+    fun setDualAppSync(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DUAL_APP_SYNC, enabled).apply()
+        _dualAppSync.value = enabled
         lastConfigSyncAt = 0L
     }
 
@@ -531,6 +576,9 @@ class RootFreezerController private constructor(private val context: Context) {
             appendLine("charging_relax=${if (_chargingRelax.value) 1 else 0}")
             appendLine("keep_service_alive=${if (keepAlive) 1 else 0}")
             appendLine("dual_cell=${if (powerState.dualCellEnabled) 1 else 0}")
+            appendLine("block_chain_wake=${if (_blockChainWake.value) 1 else 0}")
+            appendLine("screen_off_deep_sleep=${if (_screenOffDeepSleep.value) 1 else 0}")
+            appendLine("zram_reclaim=${if (_zramReclaim.value) 1 else 0}")
             appendLine("bg_delay_ms=${g.backgroundDelayMs}")
             appendLine("screen_off_delay_ms=${g.screenOffDelayMs}")
             appendLine("temp_thaw_ms=${g.tempThawMs}")
@@ -539,7 +587,9 @@ class RootFreezerController private constructor(private val context: Context) {
 
         val socialSet = _socialPushPackages.value
         val uidsSb = StringBuilder()
+        val seenUids = HashSet<Int>()
         val installed = runCatching { pm.getInstalledApplications(0) }.getOrDefault(emptyList())
+        val pkgToProfileCode = HashMap<String, Int>()
         for (info in installed) {
             if (!isSafeManageable(info)) continue
             val pkg = info.packageName
@@ -556,7 +606,35 @@ class RootFreezerController private constructor(private val context: Context) {
                     HostingProfile.ISOLATED -> 3
                 }
             }
-            uidsSb.append(info.uid).append(' ').append(code).append(' ').append(pkg).append('\n')
+            pkgToProfileCode[pkg] = code
+            if (seenUids.add(info.uid)) {
+                uidsSb.append(info.uid).append(' ').append(code).append(' ').append(pkg).append('\n')
+            }
+        }
+
+        // Sync secondary / dual-app (e.g. user 999 / work profile) UIDs so cloned WeChat/QQ & apps are managed natively
+        if (_dualAppSync.value) {
+            val allUsersOut = execRoot("pm list packages -U --user all 2>/dev/null")
+            if (allUsersOut.isNotBlank()) {
+                val regex = Regex("""package:([^\s]+)\s+uid:(\d+)""")
+                for (m in regex.findAll(allUsersOut)) {
+                    val pkg = m.groupValues[1]
+                    val uid = m.groupValues[2].toIntOrNull() ?: continue
+                    if (uid < 100_000 || !seenUids.add(uid)) continue // only secondary/dual-app users
+                    if (isCoreProtected(pkg) || pkg == context.packageName || pkg in protectedRoles) continue
+                    val code = pkgToProfileCode[pkg] ?: when {
+                        pkg in socialSet -> 4
+                        pkg in config.rules -> when (config.ruleFor(pkg).toHostingProfile()) {
+                            HostingProfile.FREE -> 0
+                            HostingProfile.SMART -> 1
+                            HostingProfile.AGGRESSIVE -> 2
+                            HostingProfile.ISOLATED -> 3
+                        }
+                        else -> 1
+                    }
+                    uidsSb.append(uid).append(' ').append(code).append(' ').append(pkg).append('\n')
+                }
+            }
         }
 
         val tmpCfg = File(context.filesDir, "daemon_config.txt").apply { writeText(cfgText) }
@@ -588,6 +666,34 @@ class RootFreezerController private constructor(private val context: Context) {
         val cycleCount = root.optInt("cycleCount", -1)
         val chargeFull = root.optInt("chargeFull", -1)
         val chargeDesign = root.optInt("chargeDesign", -1)
+        val daemonFgUid = root.optInt("fgUid", -1)
+        val daemonBlocked = root.optLong("blockedWakes", 0L).coerceAtLeast(0L)
+        if (root.has("reclaimSupported")) {
+            _reclaimSupported.value = root.optBoolean("reclaimSupported", false)
+        }
+        val todayStr = todayDayKey()
+        if (todayStr != wakeDayKey) {
+            wakeDayKey = todayStr
+            localWakeCounts.clear()
+            localWakeSources.clear()
+            _blockedWakesToday.value = 0L
+            lastDaemonBlockedRaw = daemonBlocked
+            persistWakesIfNeeded(force = true)
+        } else {
+            val delta = if (daemonBlocked >= lastDaemonBlockedRaw) daemonBlocked - lastDaemonBlockedRaw else daemonBlocked
+            lastDaemonBlockedRaw = daemonBlocked
+            if (delta > 0L) {
+                _blockedWakesToday.value = _blockedWakesToday.value + delta
+                persistWakesIfNeeded(force = false)
+            }
+        }
+        if (daemonFgUid >= 10_000) {
+            runCatching { pm.getPackagesForUid(daemonFgUid % 100_000)?.firstOrNull() }
+                .getOrNull()?.let { fgPkg ->
+                    lastFgPkg = fgPkg
+                    lastFgPollAt = System.currentTimeMillis()
+                }
+        }
         ebpfAttached = ebpf
 
         PowerMonitor.get(context).updateBatteryHealth(cycleCount, chargeFull, chargeDesign)
@@ -941,6 +1047,11 @@ class RootFreezerController private constructor(private val context: Context) {
 
         private const val KEY_WAKE_DAY = "wake_day_key"
         private const val KEY_WAKE_JSON = "wake_day_json"
+        private const val KEY_BLOCKED_TODAY = "blocked_wakes_today"
+        private const val KEY_BLOCK_CHAIN_WAKE = "block_chain_wake"
+        private const val KEY_SCREEN_OFF_DEEP_SLEEP = "screen_off_deep_sleep"
+        private const val KEY_ZRAM_RECLAIM = "zram_reclaim"
+        private const val KEY_DUAL_APP_SYNC = "dual_app_sync"
 
         val CORE_SYSTEM_PREFIXES = listOf(
             "com.android.providers.",

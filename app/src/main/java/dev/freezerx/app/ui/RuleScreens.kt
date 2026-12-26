@@ -518,7 +518,13 @@ fun SettingsScreen(
         }
     }
 
-    // Sheet: Scene & Safety
+    // Sheet: Scene & Safety (Kernel deep-power switches + scene linkage)
+    val blockChainWake by rootController.blockChainWake.collectAsStateWithLifecycle()
+    val screenOffDeepSleep by rootController.screenOffDeepSleep.collectAsStateWithLifecycle()
+    val zramReclaim by rootController.zramReclaim.collectAsStateWithLifecycle()
+    val dualAppSync by rootController.dualAppSync.collectAsStateWithLifecycle()
+    val reclaimSupported by rootController.reclaimSupported.collectAsStateWithLifecycle()
+
     FreezerModalSheet(
         visible = activeSheet == SettingsSheetTarget.SCENE_SAFETY,
         title = "场景联动与安全保护",
@@ -526,6 +532,59 @@ fun SettingsScreen(
     ) {
         item {
             LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Text("内核深度省电（默认开启 · 可独立关闭）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = palette.content)
+                Spacer(Modifier.height(10.dp))
+                GlassSwitchLine(
+                    title = "拦截异步与全家桶互拉",
+                    subtitle = "eBPF 屏蔽无效异步唤醒及后台第三方链式互拉（前台跳转正常放行）",
+                    checked = blockChainWake,
+                    onCheckedChange = { rootController.setBlockChainWake(it) },
+                )
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
+                GlassSwitchLine(
+                    title = "息屏守护进程深度低耗",
+                    subtitle = "息屏冻稳后自动降频并挂起等待 eBPF 事件，几乎零自身耗电",
+                    checked = screenOffDeepSleep,
+                    onCheckedChange = { rootController.setScreenOffDeepSleep(it) },
+                )
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
+                GlassSwitchLine(
+                    title = "冻结后冷页温和回写 ZRAM",
+                    subtitle = if (reclaimSupported) {
+                        "已生效 · 冻结 30 秒且大内存应用自动压缩冷页，省内存防杀后台"
+                    } else {
+                        "自动探测内核 memory.reclaim 支持（不支持的内核将静默跳过）"
+                    },
+                    checked = zramReclaim,
+                    onCheckedChange = { rootController.setZramReclaim(it) },
+                )
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
+                GlassSwitchLine(
+                    title = "原生同步双开 / 分身应用",
+                    subtitle = "自动纳管多用户分身 UID（如微信/QQ 双开），同步继承托管与保通知策略",
+                    checked = dualAppSync,
+                    onCheckedChange = { rootController.setDualAppSync(it) },
+                )
+            }
+        }
+        item {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Text("场景自动联动与安全", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = palette.content)
+                Spacer(Modifier.height(10.dp))
+                GlassSwitchLine(
+                    title = "高温自动切极致省电",
+                    subtitle = "电池温度 ≥ 40°C 自动收紧后台压制控温，降回 36.5°C 自动还原",
+                    checked = power.highTempAutoExtreme,
+                    onCheckedChange = { monitor.setHighTempAutoExtreme(it) },
+                )
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
+                GlassSwitchLine(
+                    title = "移动数据自动收紧后台",
+                    subtitle = "切换 4G/5G 流量且未充电时自动切极致，连回 Wi-Fi 自动还原",
+                    checked = power.mobileDataAutoTighten,
+                    onCheckedChange = { monitor.setMobileDataAutoTighten(it) },
+                )
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
                 GlassSwitchLine(
                     title = "充电时自动放宽冻结",
                     subtitle = "插电期间暂停冻结，避免备份、同步或更新中断",
@@ -541,7 +600,7 @@ fun SettingsScreen(
                 )
                 HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
                 GlassSwitchLine(
-                    title = "低电量自动切极致省电",
+                    title = "低电量自动切极致省电（Pro）",
                     subtitle = "电量 ≤ ${power.lowBatteryThreshold}% 自动切极致，充电或恢复后自动还原",
                     checked = power.lowBatteryAutoExtreme,
                     onCheckedChange = { on ->
@@ -554,7 +613,7 @@ fun SettingsScreen(
                 )
                 HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
                 GlassSwitchLine(
-                    title = "夜间自动切极致省电",
+                    title = "夜间自动切极致省电（Pro）",
                     subtitle = "23:00 – 07:00 自动切极致强化息屏待机，天亮自动还原",
                     checked = power.nightAutoExtreme,
                     onCheckedChange = { on ->
@@ -1035,7 +1094,7 @@ fun SettingsScreen(
                 SettingsNavLine(
                     icon = Icons.Rounded.Security,
                     title = "场景联动与安全保护",
-                    subtitle = "充电放宽、安全演练与紧急全解冻",
+                    subtitle = "互拉拦截、ZRAM 冷页回写、双开同步、高温/流量联动",
                     showDivider = false,
                     onClick = { activeSheet = SettingsSheetTarget.SCENE_SAFETY },
                 )

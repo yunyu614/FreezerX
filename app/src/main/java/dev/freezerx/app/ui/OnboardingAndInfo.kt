@@ -112,7 +112,10 @@ const val AUTHOR_QQ = "13928487"
 const val GITHUB_URL = "https://github.com/yunyu614/FreezerX"
 const val AFDIAN_URL = "https://afdian.com/a/liancan"
 const val BACKDROP_URL = "https://github.com/Kyant0/AndroidLiquidGlass"
-const val APP_VERSION = "1.4.0"
+const val APP_VERSION = "1.5.0"
+private const val SITE_HOME_URL = "https://liancan.top"
+private const val SITE_PROJECT_URL = "https://freezerx.liancan.top"
+private const val COOLAPK_URL = "https://www.coolapk.com/u/39429613"
 private const val PERM_GET_INSTALLED_APPS = "com.android.permission.GET_INSTALLED_APPS"
 
 const val COPYRIGHT_TEXT =
@@ -833,8 +836,14 @@ fun TutorialBottomSheet(visible: Boolean, onDismiss: () -> Unit) {
                 "提示：点「应用托管」右上角「批量设置」可多选/全选一键改策略；全部应用支持按「策略 ▾」快速筛选。"),
             "social" to ("微信 / QQ 怎么做到省电又不漏消息？" to
                 "在「偏好 → 冻结策略 → 微信 / QQ 保通知专项」（Pro）中开启后，会保留微信 :push 与 QQ :MSF 消息推送通道，退后台自动冻结小程序与多余子进程，兼顾收消息与低耗电。"),
+            "deep_power" to ("v1.5 深度省电引擎（互拉拦截 / 冷页回写 / 双开）怎么用？" to
+                "• 均在「偏好 → 场景联动与安全保护」中默认开启，且每一项都有独立开关，遇到小众软件冲突可随时单独关闭。\n" +
+                "• 拦截异步与全家桶互拉：eBPF 直接屏蔽无效异步唤醒及后台第三方链式互拉，前台手动跳转照常放行；能效页可看今日真实拦截次数。\n" +
+                "• 息屏深度低耗：息屏冻稳后守护进程自动降频挂起等待 eBPF 事件，几乎零自身耗电。\n" +
+                "• 冷页温和回写 ZRAM：冻结 30 秒且大内存应用自动回写 32MB 冷页到 ZRAM，省内存防杀后台（老内核不支持时自动静默跳过）。\n" +
+                "• 双开/分身同步与高温/流量联动：原生纳管双开微信/QQ 等多用户分身；电池 ≥ 40°C 或切换 4G/5G 流量时自动收紧后台，恢复后自动还原。"),
             "free_vs_pro" to ("免费版和 Pro 有什么区别？" to
-                "• 永久免费：原生 eBPF 冻结引擎、均衡/极致/消息优先三大方案、应用托管与批量设置、极简磨砂微胶囊悬浮窗、实时功耗图表、本地 JSON 导入导出。\n" +
+                "• 永久免费：原生 eBPF 冻结引擎、全家桶互拉拦截/息屏低耗/ZRAM 冷页回写/双开同步、高温与流量自动省电、均衡/极致/消息优先三大方案、微胶囊悬浮窗、实时功耗图表、本地 JSON 导入导出。\n" +
                 "• Pro 专属（新设备 7 天免费试用）：微信/QQ 保通知专项、高级微调延迟参数、低电量/夜间自动切极致、Pro 云端 3 日快照备份（仅正式 Pro）。"),
             "activate" to ("怎么开通 Pro？刷机或重装需要重新输码吗？" to
                 "• 支付宝打赏（通道一）：先复制本机设备码并保存收款码，付款备注务必粘贴设备码，再回软件提交订单号后 6 位；核实通过后切回激活页即可自动解锁并下发专属激活码。\n" +
@@ -1389,26 +1398,28 @@ fun AboutSheet(visible: Boolean, onDismiss: () -> Unit) {
     var qqCopied by remember { mutableStateOf(false) }
 
     FreezerModalSheet(visible = visible, title = "关于 FreezerX", onDismiss = onDismiss) {
+        // Card 1: Version Hero & Update Check
         item {
             LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("FreezerX v$APP_VERSION", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
-                    Text(
-                        "面向 Android 12–17 的原生 eBPF + cgroup v2 后台智冻与全链路能效分析中心。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondaryContent,
-                    )
-                    Text("作者：$AUTHOR_NAME", style = MaterialTheme.typography.bodyMedium, color = palette.content)
-                    Text(
-                        "官方网站 / 仓库：$GITHUB_URL",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.accent,
-                        modifier = Modifier.clickable {
-                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(GITHUB_URL))) }
-                        },
-                    )
-                    Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("FreezerX", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = palette.content)
+                            Surface(shape = androidx.compose.foundation.shape.CircleShape, color = palette.accent.copy(alpha = 0.14f)) {
+                                Text(
+                                    "v$APP_VERSION",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.accent,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text("作者：$AUTHOR_NAME", style = MaterialTheme.typography.labelMedium, color = palette.secondaryContent)
+                    }
                     LiquidActionButton(
+                        compact = true,
                         enabled = !checking,
                         prominent = true,
                         onClick = {
@@ -1429,65 +1440,43 @@ fun AboutSheet(visible: Boolean, onDismiss: () -> Unit) {
                                 checking = false
                             }
                         },
+                    ) { Text(if (checking) "检查中…" else "检查更新", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "面向 Android 12–17 的原生 eBPF + cgroup v2 后台智冻与全链路能效分析中心。",
+                    style = MaterialTheme.typography.bodySmall,
+                    lineHeight = 19.sp,
+                    color = palette.secondaryContent,
+                )
+                checkMsg?.let { msg ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = palette.accent)
+                }
+                foundUpdate?.let { upd ->
+                    Spacer(Modifier.height(10.dp))
+                    LiquidActionButton(
+                        prominent = true,
+                        onClick = {
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.downloadUrl))) }
+                        },
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text(if (checking) "正在检查更新…" else "检查更新", fontWeight = FontWeight.SemiBold) }
-                    checkMsg?.let { msg ->
-                        Text(msg, style = MaterialTheme.typography.bodySmall, color = palette.accent)
-                    }
-                    foundUpdate?.let { upd ->
-                        LiquidActionButton(
-                            prominent = true,
-                            onClick = {
-                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.downloadUrl))) }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("前往下载 v${upd.versionName}", fontWeight = FontWeight.SemiBold) }
-                    }
+                    ) { Text("前往下载 v${upd.versionName}", fontWeight = FontWeight.SemiBold) }
                 }
             }
         }
 
-        // Open-Source Acknowledgements
+        // Card 2: Author & Project Links
         item {
-            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
-                Text("开源致谢", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "FreezerX v$APP_VERSION 的轻量液态玻璃体验与底层能力离不开以下开源项目与社区生态，特此致谢：",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.secondaryContent,
-                )
-                Spacer(Modifier.height(12.dp))
-                CreditRow(
-                    name = "AndroidLiquidGlass / Backdrop (Kyant0)",
-                    license = "Apache-2.0",
-                    desc = "轻量低功耗 Compose Liquid Glass 实时光学折射特效库",
-                    url = BACKDROP_URL,
-                )
-                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
-                CreditRow(
-                    name = "Capsule (Kyant0)",
-                    license = "Apache-2.0",
-                    desc = "连续曲率超椭圆圆角（ContinuousRoundedRectangle）",
-                    url = "https://github.com/Kyant0/Capsule",
-                )
-                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
-                CreditRow(
-                    name = "AndroidX Jetpack Compose & Material 3",
-                    license = "Apache-2.0",
-                    desc = "现代 Android 声明式 UI、动效与无障碍框架",
-                    url = "https://developer.android.com/jetpack/compose",
-                )
-                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
-                CreditRow(
-                    name = "Linux eBPF / libbpf & Root 生态",
-                    license = "LGPL / BSD",
-                    desc = "感谢 libbpf 及 KernelSU / APatch / Magisk 社区基础设施",
-                    url = "https://github.com/libbpf/libbpf",
-                )
+            LiquidGlassCard(radius = 22.dp, contentPadding = 6.dp) {
+                AboutLinkRow(title = "个人网站", subtitle = "liancan.top", url = SITE_HOME_URL, showDivider = true)
+                AboutLinkRow(title = "项目网页", subtitle = "freezerx.liancan.top", url = SITE_PROJECT_URL, showDivider = true)
+                AboutLinkRow(title = "酷安主页", subtitle = "coolapk.com/u/39429613", url = COOLAPK_URL, showDivider = true)
+                AboutLinkRow(title = "GitHub 仓库", subtitle = "github.com/yunyu614/FreezerX", url = GITHUB_URL, showDivider = false)
             }
         }
 
+        // Card 3: Contact Author (QQ)
         item {
             LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
                 Row(
@@ -1544,6 +1533,72 @@ fun AboutSheet(visible: Boolean, onDismiss: () -> Unit) {
                     }
                 }
             }
+        }
+
+        // Card 4: Open-Source Acknowledgements
+        item {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Text("开源致谢", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "FreezerX v$APP_VERSION 的轻量液态玻璃体验与底层能力离不开以下开源项目与社区生态，特此致谢：",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondaryContent,
+                )
+                Spacer(Modifier.height(12.dp))
+                CreditRow(
+                    name = "AndroidLiquidGlass / Backdrop (Kyant0)",
+                    license = "Apache-2.0",
+                    desc = "轻量低功耗 Compose Liquid Glass 实时光学折射特效库",
+                    url = BACKDROP_URL,
+                )
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
+                CreditRow(
+                    name = "Capsule (Kyant0)",
+                    license = "Apache-2.0",
+                    desc = "连续曲率超椭圆圆角（ContinuousRoundedRectangle）",
+                    url = "https://github.com/Kyant0/Capsule",
+                )
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
+                CreditRow(
+                    name = "AndroidX Jetpack Compose & Material 3",
+                    license = "Apache-2.0",
+                    desc = "现代 Android 声明式 UI、动效与无障碍框架",
+                    url = "https://developer.android.com/jetpack/compose",
+                )
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
+                CreditRow(
+                    name = "Linux eBPF / libbpf & Root 生态",
+                    license = "LGPL / BSD",
+                    desc = "感谢 libbpf 及 KernelSU / APatch / Magisk 社区基础设施",
+                    url = "https://github.com/libbpf/libbpf",
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AboutLinkRow(title: String, subtitle: String, url: String, showDivider: Boolean) {
+    val palette = LocalFreezerPalette.current
+    val context = LocalContext.current
+    Column {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(ContinuousRoundedRectangle(16.dp))
+                .clickable { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent)
+            }
+            Icon(Icons.Rounded.OpenInNew, null, tint = palette.accent, modifier = Modifier.size(16.dp))
+        }
+        if (showDivider) {
+            HorizontalDivider(color = palette.separator, modifier = Modifier.padding(horizontal = 12.dp))
         }
     }
 }

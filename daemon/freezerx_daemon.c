@@ -39,8 +39,8 @@
 #define POWER_LOG_PATH  BASE_DIR "/power_samples.csv"
 
 #define HARD_MIN_OOM_ADJ 200
-#define MAX_MANAGED      512
-#define MAX_PROCS        1024
+#define MAX_MANAGED      1024
+#define MAX_PROCS        2048
 
 struct binder_wake_event {
     uint32_t target_pid;
@@ -60,7 +60,9 @@ struct managed_uid {
     int64_t frozen_since_ms;
     int64_t temp_thaw_until_ms;
     uint32_t wake_count;
+    uint32_t blocked_count;
     int last_wake_from_uid;
+    bool reclaimed_this_freeze;
 };
 
 struct proc_entry {
@@ -80,6 +82,9 @@ struct daemon_config {
     bool charging_relax;
     bool keep_service_alive;
     bool dual_cell;
+    bool block_chain_wake;
+    bool screen_off_deep_sleep;
+    bool zram_reclaim;
     int  bg_delay_ms;
     int  screen_off_delay_ms;
     int  temp_thaw_ms;
@@ -93,6 +98,9 @@ static struct daemon_config g_cfg = {
     .charging_relax = true,
     .keep_service_alive = false,
     .dual_cell = false,
+    .block_chain_wake = true,
+    .screen_off_deep_sleep = true,
+    .zram_reclaim = true,
     .bg_delay_ms = 3000,
     .screen_off_delay_ms = 1000,
     .temp_thaw_ms = 5000,
@@ -111,6 +119,10 @@ static struct ring_buffer *g_rb = NULL;
 static int g_frozen_map_fd = -1;
 static bool g_ebpf_attached = false;
 static int g_last_frozen_apps = 0;
+static int g_fg_uid = -1;
+static uint64_t g_blocked_total = 0;
+static int g_reclaim_supported = -1; /* -1=unknown, 0=no, 1=yes */
+static bool g_has_pending_freeze = false;
 
 static void on_sig(int sig) { (void)sig; g_stop = 1; }
 
@@ -266,22 +278,106 @@ static void update_bpf_frozen(int pid, int uid, bool frozen)
     }
 }
 
+static int detect_top_app_uid(void)
+{
+    static const char *paths[] = {
+        "/dev/cpuset/top-app/cgroup.procs",
+        "/sys/fs/cgroup/top-app/cgroup.procs",
+        "/dev/stune/top-app/cgroup.procs",
+    };
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        FILE *f = fopen(paths[i], "r");
+        if (!f) continue;
+        char line[32];
+        int found = -1;
+        while (fgets(line, sizeof(line), f)) {
+            int pid = atoi(line);
+            if (pid <= 0) continue;
+            int uid = read_proc_uid(pid);
+            if (uid >= 10000) {
+                int adj = read_proc_oom_adj(pid);
+                if (adj <= 0) {
+                    found = uid;
+                    break;
+                }
+            }
+        }
+        fclose(f);
+        if (found >= 10000) return found;
+    }
+    return -1;
+}
+
+static bool try_reclaim_cgroup_cold_pages(const char *freeze_path)
+{
+    if (!g_cfg.zram_reclaim || g_reclaim_supported == 0) return false;
+    const char *suffix = "/cgroup.freeze";
+    size_t flen = strlen(freeze_path);
+    size_t slen = strlen(suffix);
+    if (flen <= slen || strcmp(freeze_path + flen - slen, suffix) != 0) return false;
+
+    char reclaim_path[340];
+    size_t dir_len = flen - slen;
+    if (dir_len + 16 >= sizeof(reclaim_path)) return false;
+    memcpy(reclaim_path, freeze_path, dir_len);
+    strcpy(reclaim_path + dir_len, "/memory.reclaim");
+
+    int fd = open(reclaim_path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno == ENOENT || errno == EACCES || errno == ENOTSUP) {
+            if (g_reclaim_supported == -1) g_reclaim_supported = 0;
+        }
+        return false;
+    }
+    /* Gentle 32 MB cold-page reclaim into ZRAM to avoid stalls */
+    const char *amt = "33554432";
+    ssize_t n = write(fd, amt, strlen(amt));
+    close(fd);
+    if (n > 0) {
+        g_reclaim_supported = 1;
+        return true;
+    }
+    if (g_reclaim_supported == -1) g_reclaim_supported = 0;
+    return false;
+}
+
 static int on_ebpf_event(void *ctx, void *data, size_t size)
 {
     (void)ctx;
     if (size < sizeof(struct binder_wake_event)) return 0;
     const struct binder_wake_event *ev = (const struct binder_wake_event *)data;
-    if (ev->oneway) return 0;
+    struct managed_uid *m = find_managed((int)ev->target_uid);
+
+    if (ev->oneway) {
+        if (g_cfg.block_chain_wake) {
+            g_blocked_total++;
+            if (m) m->blocked_count++;
+            return 0;
+        }
+    }
+
+    int from_uid = read_proc_uid((int)ev->from_pid);
+    /* Block background third-party chain-wake (e.g. family-app cross-launch) on AGGRESSIVE/ISOLATED,
+     * while ALWAYS allowing foreground callers (from_uid == g_fg_uid or oom_adj < 200) and system UIDs. */
+    if (g_cfg.block_chain_wake && m && m->profile >= 2 && m->profile != 4 &&
+        from_uid >= 10000 && from_uid != (int)ev->target_uid && from_uid != g_fg_uid) {
+        int from_adj = read_proc_oom_adj((int)ev->from_pid);
+        if (from_adj >= HARD_MIN_OOM_ADJ) {
+            g_blocked_total++;
+            m->blocked_count++;
+            return 0;
+        }
+    }
 
     thaw_pid_direct((int)ev->target_pid);
     update_bpf_frozen((int)ev->target_pid, (int)ev->target_uid, false);
 
-    struct managed_uid *m = find_managed((int)ev->target_uid);
     if (m) {
         m->temp_thaw_until_ms = now_ms() + g_cfg.temp_thaw_ms;
         m->frozen_since_ms = 0;
+        m->reclaimed_this_freeze = false;
         m->wake_count++;
-        m->last_wake_from_uid = read_proc_uid((int)ev->from_pid);
+        m->last_wake_from_uid = from_uid;
     }
     return 0;
 }
@@ -326,6 +422,9 @@ static void load_config(void)
         else if (strcmp(line, "charging_relax") == 0) g_cfg.charging_relax = atoi(val) != 0;
         else if (strcmp(line, "keep_service_alive") == 0) g_cfg.keep_service_alive = atoi(val) != 0;
         else if (strcmp(line, "dual_cell") == 0) g_cfg.dual_cell = atoi(val) != 0;
+        else if (strcmp(line, "block_chain_wake") == 0) g_cfg.block_chain_wake = atoi(val) != 0;
+        else if (strcmp(line, "screen_off_deep_sleep") == 0) g_cfg.screen_off_deep_sleep = atoi(val) != 0;
+        else if (strcmp(line, "zram_reclaim") == 0) g_cfg.zram_reclaim = atoi(val) != 0;
         else if (strcmp(line, "bg_delay_ms") == 0) g_cfg.bg_delay_ms = atoi(val);
         else if (strcmp(line, "screen_off_delay_ms") == 0) g_cfg.screen_off_delay_ms = atoi(val);
         else if (strcmp(line, "temp_thaw_ms") == 0) g_cfg.temp_thaw_ms = atoi(val);
@@ -362,7 +461,9 @@ static void load_managed_uids(void)
             next[count].frozen_since_ms = prev->frozen_since_ms;
             next[count].temp_thaw_until_ms = prev->temp_thaw_until_ms;
             next[count].wake_count = prev->wake_count;
+            next[count].blocked_count = prev->blocked_count;
             next[count].last_wake_from_uid = prev->last_wake_from_uid;
+            next[count].reclaimed_this_freeze = prev->reclaimed_this_freeze;
         }
         count++;
     }
@@ -558,15 +659,22 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
     FILE *out = fopen(STATUS_TMP_PATH, "w");
     if (!out) return;
 
+    int fg = detect_top_app_uid();
+    if (fg >= 10000) g_fg_uid = fg;
+    g_has_pending_freeze = false;
+
     fprintf(out, "{\"ts\":%lld,\"ebpf\":%s,\"dryRun\":%s,\"enabled\":%s,\"screenOn\":%s,\"charging\":%s,"
-                 "\"cycleCount\":%d,\"chargeFull\":%d,\"chargeDesign\":%d,\"apps\":[",
+                 "\"cycleCount\":%d,\"chargeFull\":%d,\"chargeDesign\":%d,"
+                 "\"fgUid\":%d,\"blockedWakes\":%llu,\"reclaimSupported\":%s,\"apps\":[",
             (long long)now,
             g_ebpf_attached ? "true" : "false",
             g_cfg.dry_run ? "true" : "false",
             g_cfg.enabled ? "true" : "false",
             screen_on ? "true" : "false",
             charging ? "true" : "false",
-            cycle_count, charge_full, charge_design);
+            cycle_count, charge_full, charge_design,
+            g_fg_uid, (unsigned long long)g_blocked_total,
+            (g_reclaim_supported == 1) ? "true" : "false");
 
     bool first_app = true;
     int frozen_apps_total = 0;
@@ -683,6 +791,16 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
                 if (m->frozen_since_ms == 0) m->frozen_since_ms = now;
                 state = "FROZEN";
                 frozen_apps_total++;
+                /* Gentle ZRAM cold-page reclaim once per freeze cycle after 30s if RSS >= 150 MB */
+                if (g_cfg.zram_reclaim && !m->reclaimed_this_freeze &&
+                    total_rss >= 153600L && (now - m->frozen_since_ms) >= 30000LL) {
+                    for (int j = 0; j < g_proc_count; j++) {
+                        if (g_procs[j].uid == m->uid && g_procs[j].frozen && g_procs[j].rss_kb >= 65536L) {
+                            try_reclaim_cgroup_cold_pages(g_procs[j].cg_path);
+                        }
+                    }
+                    m->reclaimed_this_freeze = true;
+                }
             } else if (now - m->bg_since_ms >= delay_ms) {
                 if (g_cfg.dry_run) {
                     state = "PENDING_FREEZE";
@@ -710,12 +828,15 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
             }
         }
 
+        if (strcmp(state, "PENDING_FREEZE") == 0) g_has_pending_freeze = true;
+        if (strcmp(state, "FROZEN") != 0) m->reclaimed_this_freeze = false;
+
         if (!first_app) fputc(',', out);
         first_app = false;
         fprintf(out, "{\"uid\":%d,\"pkg\":\"%s\",\"state\":\"%s\",\"procs\":%d,\"frozen\":%d,"
-                     "\"rssKb\":%ld,\"minAdj\":%d,\"wakes\":%u,\"wakeFromUid\":%d}",
+                     "\"rssKb\":%ld,\"minAdj\":%d,\"wakes\":%u,\"blocked\":%u,\"wakeFromUid\":%d}",
                 m->uid, m->pkg, state, p_count, frozen_cnt, total_rss, min_adj,
-                m->wake_count, m->last_wake_from_uid);
+                m->wake_count, m->blocked_count, m->last_wake_from_uid);
     }
 
     g_last_frozen_apps = frozen_apps_total;
@@ -736,17 +857,24 @@ int main(void)
     int64_t last_tick = 0;
     int64_t last_power = 0;
     int64_t last_watchdog = 0;
+    bool prev_screen_on = true;
     while (!g_stop) {
-        if (g_rb) ring_buffer__poll(g_rb, 200);
-        else usleep(200000);
+        bool screen_on_hint = is_screen_on();
+        bool deep_idle = (!screen_on_hint && g_cfg.screen_off_deep_sleep && !g_has_pending_freeze);
+        int poll_ms = deep_idle ? 4000 : (screen_on_hint ? 250 : 1000);
+        if (g_rb) ring_buffer__poll(g_rb, poll_ms);
+        else usleep((useconds_t)poll_ms * 1000U);
 
         process_commands();
 
         int64_t now = now_ms();
         bool screen_on = is_screen_on();
         bool charging = is_charging();
+        bool screen_changed = (screen_on != prev_screen_on);
+        prev_screen_on = screen_on;
 
-        if (now - last_tick >= (screen_on ? 500 : 5000)) {
+        int tick_interval = screen_on ? 1000 : (deep_idle ? 15000 : 3000);
+        if (screen_changed || now - last_tick >= tick_interval) {
             last_tick = now;
             load_config();
             load_managed_uids();
@@ -757,7 +885,8 @@ int main(void)
             last_power = now;
             record_power_sample(screen_on, charging);
         }
-        if (now - last_watchdog >= 4000) {
+        int wd_interval = screen_on ? 6000 : 30000;
+        if (now - last_watchdog >= wd_interval) {
             last_watchdog = now;
             check_service_watchdog();
         }
