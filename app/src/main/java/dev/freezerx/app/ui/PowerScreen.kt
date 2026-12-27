@@ -3,6 +3,7 @@ package dev.freezerx.app.ui
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -83,6 +84,7 @@ fun PowerScreen(
     blockedWakesToday: Long = 0L,
     scrollToTopEpoch: Int = 0,
     bottomPadding: Dp = 112.dp,
+    onSetIsolatedPackage: (String) -> Unit = {},
 ) {
     val palette = LocalFreezerPalette.current
     var range by rememberSaveable { mutableStateOf(PowerRange.HOUR_1) }
@@ -128,18 +130,24 @@ fun PowerScreen(
                 CycleStatTile("息屏均耗", String.format(Locale.US, "%.2f W", cycle.avgScreenOffW), formatShortDuration(cycle.screenOffMs), palette.success, Modifier.weight(1f))
             }
         }
-        item {
-            LiquidGlassCard(radius = 24.dp, contentPadding = 16.dp) {
-                PowerTimelineChart(samples = sheetSamples, slices = sheetSlices)
+        if (sheetSamples.size >= 2) {
+            item {
+                LiquidGlassCard(radius = 24.dp, contentPadding = 16.dp) {
+                    PowerTimelineChart(samples = sheetSamples, slices = sheetSlices)
+                }
             }
         }
         if (sheetApps.isNotEmpty()) {
             item {
-                Text("该周期耗电 Top 应用", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content)
+                Text("该周期耗电应用明细（共 ${sheetApps.size} 个）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content)
             }
             val topE = sheetApps.first().energyMwh.coerceAtLeast(0.01)
-            items(sheetApps.take(5), key = { "sheet:${it.packageName}" }) { a ->
+            items(sheetApps, key = { "sheet:${it.packageName}" }) { a ->
                 AppPowerRow(a, (a.energyMwh / topE).toFloat().coerceIn(0.05f, 1f))
+            }
+        } else {
+            item {
+                EmptyPowerHint("该周期暂无逐应用前台耗电明细（应用明细保留 30 天，逐点曲线保留 48 小时）。")
             }
         }
     }
@@ -373,8 +381,8 @@ fun PowerScreen(
                 if (wakeLeaderboard.isEmpty()) {
                     item { EmptyPowerHint("暂无 eBPF 同步 Binder 唤醒记录，应用被冻结并触发唤醒后将显示。") }
                 } else {
-                    items(wakeLeaderboard.take(12), key = { "wake:${it.packageName}" }) { item ->
-                        WakeLeaderboardRow(item)
+                    items(wakeLeaderboard.take(20), key = { "wake:${it.packageName}" }) { item ->
+                        WakeLeaderboardRow(item, onSetIsolated = { onSetIsolatedPackage(item.packageName) })
                     }
                 }
             }
@@ -490,46 +498,108 @@ private fun EmptyPowerHint(text: String) {
 private fun DailyTrendCard(trends: List<DailyPowerTrend>) {
     val palette = LocalFreezerPalette.current
     val maxW = trends.maxOfOrNull { maxOf(it.avgScreenOnW, it.avgScreenOffW) }?.coerceAtLeast(1.0) ?: 2.0
+    var selectedIdx by remember(trends.size) { mutableStateOf(trends.lastIndex.coerceAtLeast(0)) }
+    val selected = trends.getOrNull(selectedIdx) ?: trends.lastOrNull()
+
     LiquidGlassCard(radius = 24.dp, contentPadding = 16.dp) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("7 日续航均耗趋势", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content, modifier = Modifier.weight(1f))
-            Text("蓝=亮屏 · 绿=息屏", style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent)
+            Text("7 日续航均耗对比", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content, modifier = Modifier.weight(1f))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Surface(shape = CircleShape, color = palette.accent, modifier = Modifier.size(8.dp)) {}
+                    Text("亮屏均耗", style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Surface(shape = CircleShape, color = palette.success, modifier = Modifier.size(8.dp)) {}
+                    Text("息屏待机", style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent)
+                }
+            }
         }
-        Spacer(Modifier.height(12.dp))
-        Canvas(Modifier.fillMaxWidth().height(92.dp)) {
-            val count = trends.size.coerceAtLeast(1)
-            val slotW = size.width / count
-            val barW = (slotW * 0.28f).coerceAtMost(16.dp.toPx())
-            val gap = 4.dp.toPx()
-            trends.forEachIndexed { idx, t ->
-                val cx = slotW * idx + slotW / 2f
-                val hOn = ((t.avgScreenOnW / maxW).toFloat().coerceIn(0.05f, 1f)) * size.height
-                val hOff = ((t.avgScreenOffW / maxW).toFloat().coerceIn(0.04f, 1f)) * size.height
-                drawRoundRect(
-                    color = palette.accent,
-                    topLeft = Offset(cx - barW - gap / 2f, size.height - hOn),
-                    size = Size(barW, hOn),
-                    cornerRadius = CornerRadius(6f, 6f),
-                )
-                drawRoundRect(
-                    color = palette.success,
-                    topLeft = Offset(cx + gap / 2f, size.height - hOff),
-                    size = Size(barW, hOff),
-                    cornerRadius = CornerRadius(6f, 6f),
+        if (selected != null) {
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                shape = CircleShape,
+                color = palette.accent.copy(alpha = 0.10f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "%s · 亮屏 %.2fW (%s) · 息屏 %.2fW（点下方柱子切换日期）",
+                        selected.dayLabel,
+                        selected.avgScreenOnW,
+                        formatShortDuration(selected.screenOnMs),
+                        selected.avgScreenOffW,
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.content,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
-            for (t in trends) {
-                Text(t.dayLabel, style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent)
+        Spacer(Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().height(126.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            trends.forEachIndexed { idx, t ->
+                val isSel = idx == selectedIdx
+                val hOnDp = ((t.avgScreenOnW / maxW).toFloat().coerceIn(0.08f, 1f) * 76f).dp
+                val hOffDp = ((t.avgScreenOffW / maxW).toFloat().coerceIn(0.06f, 1f) * 76f).dp
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Bottom,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                        .clickable { selectedIdx = idx }
+                        .padding(vertical = 4.dp),
+                ) {
+                    Text(
+                        text = String.format(Locale.US, "%.1f", t.avgScreenOnW),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isSel) palette.accent else palette.secondaryContent,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.Bottom,
+                        modifier = Modifier.height(78.dp),
+                    ) {
+                        Surface(
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(6.dp),
+                            color = palette.accent.copy(alpha = if (isSel) 1f else 0.55f),
+                            modifier = Modifier.width(12.dp).height(hOnDp),
+                        ) {}
+                        Surface(
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(6.dp),
+                            color = palette.success.copy(alpha = if (isSel) 1f else 0.55f),
+                            modifier = Modifier.width(12.dp).height(hOffDp),
+                        ) {}
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        text = t.dayLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isSel) palette.content else palette.secondaryContent,
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun WakeLeaderboardRow(item: WakeLeaderboardItem) {
+private fun WakeLeaderboardRow(
+    item: WakeLeaderboardItem,
+    onSetIsolated: () -> Unit = {},
+) {
     val palette = LocalFreezerPalette.current
     val pm = LocalContext.current.packageManager
     val name = remember(item.packageName) { AppVisualCache.labelOf(pm, item.packageName) }
@@ -537,11 +607,10 @@ private fun WakeLeaderboardRow(item: WakeLeaderboardItem) {
         item.lastFromPackage?.let { if (it.contains('.')) AppVisualCache.labelOf(pm, it) else it }
     }
     var expanded by remember(item.packageName) { mutableStateOf(false) }
-    val hasSources = item.sources.isNotEmpty()
     LiquidGlassCard(
         radius = 22.dp,
         contentPadding = 14.dp,
-        onClick = if (hasSources) ({ expanded = !expanded }) else null,
+        onClick = { expanded = !expanded },
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AppIconBadge(item.packageName, name, size = 36.dp)
@@ -549,7 +618,7 @@ private fun WakeLeaderboardRow(item: WakeLeaderboardItem) {
             Column(Modifier.weight(1f)) {
                 Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium, color = palette.content, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    fromName?.let { "最近唤醒源：$it${if (hasSources) " · 点开看明细" else ""}" } ?: "内核同步 Binder 唤醒",
+                    fromName?.let { "最近唤醒源：$it · 点开详情" } ?: "内核同步 Binder 唤醒 · 点开详情",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryContent,
                 )
@@ -564,22 +633,39 @@ private fun WakeLeaderboardRow(item: WakeLeaderboardItem) {
                 )
             }
         }
-        if (expanded && hasSources) {
+        if (expanded) {
             Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                for ((src, cnt) in item.sources) {
-                    val label = if (src.contains('.')) AppVisualCache.labelOf(pm, src) else src
-                    Surface(shape = CircleShape, color = palette.secondaryContent.copy(alpha = 0.12f)) {
-                        Text(
-                            "← $label ×$cnt",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.content,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        )
+            if (item.sources.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for ((src, cnt) in item.sources) {
+                        val label = if (src.contains('.')) AppVisualCache.labelOf(pm, src) else src
+                        Surface(shape = CircleShape, color = palette.secondaryContent.copy(alpha = 0.12f)) {
+                            Text(
+                                "← $label ×$cnt",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.content,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
                     }
+                }
+            } else {
+                Text(
+                    "来源：${fromName ?: "系统同步唤醒"}（包名：${item.packageName}）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.secondaryContent,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                LiquidActionButton(
+                    compact = true,
+                    onClick = onSetIsolated,
+                ) {
+                    Text("设为严格隔离", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

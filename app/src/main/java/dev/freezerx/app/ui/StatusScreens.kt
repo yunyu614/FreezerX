@@ -200,7 +200,7 @@ fun OverviewScreen(
     config: ModuleConfig,
     power: PowerLiveState,
     rootEnv: dev.freezerx.app.root.RootEnvInfo = dev.freezerx.app.root.RootEnvInfo(),
-    blockedWakesToday: Long = 0L,
+    wakeLeaderboard: List<dev.freezerx.app.root.WakeLeaderboardItem> = emptyList(),
     chargingRelax: Boolean = false,
     dryRun: Boolean = false,
     availableUpdate: dev.freezerx.app.update.UpdateInfo? = null,
@@ -211,11 +211,9 @@ fun OverviewScreen(
     onThawAll: () -> Unit,
     onFreezePackage: (String) -> Unit = {},
     onSetStrictPackage: (String) -> Unit = {},
-    onApplySmartPreset: (Map<String, dev.freezerx.common.config.AppRule>) -> Unit = {},
     onOpenUpdate: () -> Unit = {},
     onOpenPower: () -> Unit,
     onOpenApps: () -> Unit,
-    onOpenSettings: () -> Unit = {},
     onOpenFrozenApps: () -> Unit = onOpenApps,
 ) {
     val palette = LocalFreezerPalette.current
@@ -247,41 +245,6 @@ fun OverviewScreen(
     }
 
     val overviewCtx = androidx.compose.ui.platform.LocalContext.current
-    var smartPresetPreview by remember { mutableStateOf<dev.freezerx.app.root.SmartPresetCatalog.PresetMatchSummary?>(null) }
-
-    smartPresetPreview?.let { summary ->
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { smartPresetPreview = null },
-            title = { Text("一键套用推荐托管方案", fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    if (summary.totalMatched == 0) {
-                        "本机暂未匹配到可优化的常见第三方应用。"
-                    } else {
-                        "已为本机匹配到 ${summary.totalMatched} 个常见应用（基于真实用户高频配置）：\n\n" +
-                            "• 强力省电：${summary.aggressiveCount} 个（购物、短视频、信息流与非核心预装）\n" +
-                            "• 智能托管：${summary.smartCount} 个（支付、地图、打车、会议与社交）\n" +
-                            "• 自由运行：${summary.freeCount} 个（短信、银联 NFC、输入法、GKD/HMA 等工具）\n\n" +
-                            "套用后你仍可随时对单个应用微调。"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            },
-            confirmButton = {
-                if (summary.totalMatched > 0) {
-                    androidx.compose.material3.Button(
-                        onClick = {
-                            onApplySmartPreset(summary.rules)
-                            smartPresetPreview = null
-                        },
-                    ) { Text("立即套用") }
-                }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { smartPresetPreview = null }) { Text("取消") }
-            },
-        )
-    }
 
     FreezerModalSheet(
         visible = showMemTopSheet,
@@ -391,12 +354,8 @@ fun OverviewScreen(
             }
         }
 
-        // 1. Information-First System & Engine Telemetry Hero Card
+        // 1. Clean 3-Metric Hero Status Card (no button clutter)
         item(key = "overview-hero") {
-            val stats = snapshot?.stats
-            val trackedCnt = stats?.tracked ?: 0
-            val exemptedCnt = stats?.exempted ?: 0
-            val activeCnt = (trackedCnt - (stats?.frozen ?: 0) - exemptedCnt).coerceAtLeast(0)
             LiquidGlassCard(radius = 30.dp, contentPadding = 20.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.weight(1f)) {
@@ -412,74 +371,28 @@ fun OverviewScreen(
                             fontWeight = FontWeight.Bold,
                             color = palette.content,
                         )
-                        Spacer(Modifier.height(6.dp))
-                        // Root provider & kernel capability badges
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val rootBadgeText = if (isConnected) {
-                                buildString {
-                                    append(rootEnv.rootProvider.ifBlank { "Root" })
-                                    val shortVer = rootEnv.rootVersion.substringBefore(' ').take(12)
-                                    if (shortVer.isNotBlank() && !shortVer.equals(rootEnv.rootProvider, ignoreCase = true)) {
-                                        append(" ").append(shortVer)
-                                    }
-                                }
-                            } else {
-                                "Root 未就绪"
-                            }
-                            Surface(
-                                shape = CircleShape,
-                                color = (if (isConnected) palette.success else palette.warning).copy(alpha = 0.16f),
-                            ) {
-                                Text(
-                                    text = rootBadgeText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isConnected) palette.success else palette.warning,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
-                            }
-                            if (isConnected) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = palette.accent.copy(alpha = 0.15f),
-                                ) {
-                                    Text(
-                                        text = if (snapshot?.kernel?.connected == true || rootEnv.ebpfAttached) "eBPF 挂载" else "cgroup v2",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.accent,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    )
-                                }
-                                if (rootEnv.reclaimSupported) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = palette.secondaryContent.copy(alpha = 0.12f),
-                                    ) {
-                                        Text(
-                                            text = "ZRAM 冷页",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Medium,
-                                            color = palette.secondaryContent,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        )
-                                    }
-                                }
-                            }
+                        Spacer(Modifier.height(3.dp))
+                        val envSubtitle = if (isConnected) {
+                            val prov = rootEnv.rootProvider.ifBlank { "Root" }
+                            val engine = if (snapshot?.kernel?.connected == true || rootEnv.ebpfAttached) "eBPF 已挂载" else "cgroup v2"
+                            "$prov · $engine"
+                        } else {
+                            "授权 Root 后 1 秒在线生效"
                         }
+                        Text(
+                            text = envSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryContent,
+                        )
                     }
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(12.dp))
                     FreezerSwitch(
                         checked = config.global.masterEnabled,
                         onCheckedChange = onToggleMaster,
                     )
                 }
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(16.dp))
 
                 if (!isConnected) {
                     LiquidActionButton(
@@ -490,50 +403,24 @@ fun OverviewScreen(
                         Text("立即授权 Root 并启动", fontWeight = FontWeight.SemiBold)
                     }
                 } else {
-                    // 4-tile live telemetry matrix
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         GlassMetricPill("已冻结", "$frozenAnim", Modifier.weight(1f), onOpenFrozenApps)
-                        GlassMetricPill("今日拦截", "$blockedWakesToday", Modifier.weight(1f), onOpenPower)
                         GlassMetricPill("省内存", savedMemMb, Modifier.weight(1f), onOpenApps)
                         GlassMetricPill(
-                            if (power.charging) "充电" else "功耗",
+                            if (power.charging) "充电功率" else "实时功耗",
                             String.format(Locale.US, "%s%.1fW", if (power.charging) "+" else "", abs(power.powerW)),
                             Modifier.weight(1f),
                             onOpenPower,
                         )
                     }
-
-                    Spacer(Modifier.height(10.dp))
-                    // Compact kernel & runtime detail strip
-                    val kernelShort = rootEnv.kernelRelease.ifBlank { "Linux" }.take(24)
-                    Text(
-                        text = "内核 $kernelShort · Android ${android.os.Build.VERSION.RELEASE} · 托管 $trackedCnt · 活跃 $activeCnt · 豁免 $exemptedCnt",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.secondaryContent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-
-                    Spacer(Modifier.height(12.dp))
-                    // Secondary compact action bar (incidental controls, not dominant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        if (frozenAnim > 0) {
-                            LiquidActionButton(
-                                compact = true,
-                                onClick = onThawAll,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("全部解冻", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
+                    if (frozenAnim > 0) {
+                        Spacer(Modifier.height(14.dp))
                         LiquidActionButton(
                             compact = true,
-                            onClick = {
-                                smartPresetPreview = dev.freezerx.app.root.SmartPresetCatalog.buildForDevice(overviewCtx.packageManager)
-                            },
-                            modifier = Modifier.weight(1f),
+                            onClick = onThawAll,
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("一键推荐配置", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("一键全部解冻", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -549,10 +436,10 @@ fun OverviewScreen(
         item(key = "overview-power") {
             val cycle = power.activeCycle
             val healthText = buildString {
-                power.healthPercent?.let { append("健康度 $it%") }
+                power.healthPercent?.let { append("电池健康度 $it%") }
                 if (power.cycleCount >= 0) {
                     if (isNotEmpty()) append(" · ")
-                    append("循环 ${power.cycleCount} 次")
+                    append("充放电循环 ${power.cycleCount} 次")
                 }
             }
             LiquidGlassCard(radius = 28.dp, contentPadding = 18.dp, onClick = onOpenPower) {
@@ -609,30 +496,32 @@ fun OverviewScreen(
             }
         }
 
-        // 4. Compact Environment & Auxiliary Status Summary (incidental status strip)
-        if (isConnected) {
-            item(key = "overview-env-strip") {
-                val activePresetLabel = remember(config.global) {
-                    dev.freezerx.common.config.GlobalPreset.entries.firstOrNull { preset ->
-                        val a = preset.applyTo(config.global)
-                        a.backgroundDelayMs == config.global.backgroundDelayMs &&
-                            a.screenOffDelayMs == config.global.screenOffDelayMs &&
-                            a.tempThawMs == config.global.tempThawMs
-                    }?.label ?: "自定义微调"
+        // 4. Compact Dynamic Top-3 Wake Strip (only shown when real wake data exists)
+        if (wakeLeaderboard.isNotEmpty()) {
+            item(key = "overview-wake-top3") {
+                val pm = overviewCtx.packageManager
+                val summary = remember(wakeLeaderboard) {
+                    wakeLeaderboard.take(3).joinToString(" · ") { w ->
+                        "${AppVisualCache.labelOf(pm, w.packageName)}(${w.wakeCount})"
+                    }
                 }
-                LiquidGlassCard(radius = 24.dp, contentPadding = 16.dp, onClick = onOpenSettings) {
+                LiquidGlassCard(radius = 22.dp, contentPadding = 14.dp, onClick = onOpenPower) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.weight(1f)) {
-                            Text("守护环境与方案", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content)
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                "方案：$activePresetLabel · 防掉模块：${if (rootEnv.helperInstalled) "已安装" else "未安装"} · 微胶囊：${if (power.overlayEnabled) "已开启" else "未开启"}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.secondaryContent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        Text(
+                            text = "今日高频唤醒",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.warning,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.content,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         Icon(Icons.Rounded.ChevronRight, null, tint = palette.secondaryContent, modifier = Modifier.size(18.dp))
                     }
                 }
@@ -856,6 +745,7 @@ fun AppsScreen(
     var strategyFilter by remember { mutableStateOf<HostingProfile?>(null) }
     var strategyMenuOpen by remember { mutableStateOf(false) }
     var sortMenuOpen by remember { mutableStateOf(false) }
+    var moreMenuOpen by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var batchMode by remember { mutableStateOf(false) }
     var selectedPkgs by remember { mutableStateOf(emptySet<String>()) }
@@ -1156,24 +1046,44 @@ fun AppsScreen(
             Box(Modifier.weight(1f)) {
                 PageLargeTitle("应用托管")
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                IosPillChip(
-                    label = "一键推荐",
-                    selected = false,
-                    accent = palette.accent,
-                    onClick = {
-                        smartPresetPreview = dev.freezerx.app.root.SmartPresetCatalog.buildForDevice(appsCtx.packageManager)
-                    },
-                )
-                IosPillChip(
-                    label = if (batchMode) "完成批量" else "批量",
-                    selected = batchMode,
-                    accent = palette.warning,
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                LiquidActionButton(
+                    compact = true,
+                    prominent = batchMode,
                     onClick = {
                         batchMode = !batchMode
                         if (!batchMode) selectedPkgs = emptySet()
                     },
-                )
+                ) {
+                    Text(if (batchMode) "完成批量" else "批量", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Box {
+                    LiquidActionButton(
+                        compact = true,
+                        onClick = { moreMenuOpen = true },
+                    ) {
+                        Text("⋯", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    }
+                    androidx.compose.material3.DropdownMenu(
+                        expanded = moreMenuOpen,
+                        onDismissRequest = { moreMenuOpen = false },
+                    ) {
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text("一键推荐托管配置", fontWeight = FontWeight.Medium) },
+                            onClick = {
+                                moreMenuOpen = false
+                                smartPresetPreview = dev.freezerx.app.root.SmartPresetCatalog.buildForDevice(appsCtx.packageManager)
+                            },
+                        )
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text("重新扫描应用列表") },
+                            onClick = {
+                                moreMenuOpen = false
+                                onReloadApps()
+                            },
+                        )
+                    }
+                }
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -1201,30 +1111,63 @@ fun AppsScreen(
             }
         }
 
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            shape = ContinuousRoundedRectangle(18.dp),
-            placeholder = { Text("搜索应用名称或包名…", color = palette.secondaryContent) },
-            leadingIcon = { Icon(Icons.Rounded.Search, null, tint = palette.secondaryContent, modifier = Modifier.size(20.dp)) },
-            trailingIcon = {
-                if (query.isNotEmpty()) {
-                    IconButton(onClick = { query = "" }) {
-                        Icon(Icons.Rounded.Close, "清除", tint = palette.secondaryContent, modifier = Modifier.size(18.dp))
-                    }
-                }
-            },
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = if (dark) Color(0xFF1C1E24).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.78f),
-                unfocusedContainerColor = if (dark) Color(0xFF1C1E24).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.68f),
-                focusedBorderColor = palette.accent,
-                unfocusedBorderColor = Color.White.copy(alpha = if (dark) 0.16f else 0.75f),
-            ),
-        )
-
+        // Only show search bar & filter row in "全部应用" mode; keep "运行中" ultra-clean!
         if (mode == AppTabMode.ALL_APPS) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                shape = ContinuousRoundedRectangle(18.dp),
+                placeholder = { Text("搜索应用名称或包名…", color = palette.secondaryContent) },
+                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = palette.secondaryContent, modifier = Modifier.size(20.dp)) },
+                trailingIcon = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Rounded.Close, "清除", tint = palette.secondaryContent, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        Box {
+                            IconButton(onClick = { sortMenuOpen = true }) {
+                                Text(
+                                    text = "⇅",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (sortMode != AppSortMode.DEFAULT) palette.accent else palette.secondaryContent,
+                                )
+                            }
+                            androidx.compose.material3.DropdownMenu(
+                                expanded = sortMenuOpen,
+                                onDismissRequest = { sortMenuOpen = false },
+                            ) {
+                                for (sm in AppSortMode.entries) {
+                                    androidx.compose.material3.DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                sm.label,
+                                                color = if (sortMode == sm) palette.accent else palette.content,
+                                                fontWeight = if (sortMode == sm) FontWeight.Bold else FontWeight.Normal,
+                                            )
+                                        },
+                                        onClick = {
+                                            sortMode = sm
+                                            sortMenuOpen = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = if (dark) Color(0xFF1C1E24).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.78f),
+                    unfocusedContainerColor = if (dark) Color(0xFF1C1E24).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.68f),
+                    focusedBorderColor = palette.accent,
+                    unfocusedBorderColor = Color.White.copy(alpha = if (dark) 0.16f else 0.75f),
+                ),
+            )
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1283,30 +1226,9 @@ fun AppsScreen(
                         }
                     }
                 }
-                Box {
-                    IosPillChip(
-                        label = if (sortMode == AppSortMode.DEFAULT) "排序 ▾" else "${sortMode.label} ▾",
-                        selected = sortMode != AppSortMode.DEFAULT,
-                        onClick = { sortMenuOpen = true },
-                    )
-                    androidx.compose.material3.DropdownMenu(
-                        expanded = sortMenuOpen,
-                        onDismissRequest = { sortMenuOpen = false },
-                    ) {
-                        for (sm in AppSortMode.entries) {
-                            androidx.compose.material3.DropdownMenuItem(
-                                text = { Text(sm.label, fontWeight = if (sortMode == sm) FontWeight.Bold else FontWeight.Normal) },
-                                onClick = {
-                                    sortMode = sm
-                                    sortMenuOpen = false
-                                },
-                            )
-                        }
-                    }
-                }
             }
         } else {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(4.dp))
         }
 
         AnimatedVisibility(visible = batchMode) {

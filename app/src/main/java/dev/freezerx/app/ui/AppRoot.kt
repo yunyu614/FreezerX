@@ -455,7 +455,7 @@ fun AppRoot(
                                     config = config,
                                     power = power,
                                     rootEnv = rootEnv,
-                                    blockedWakesToday = blockedWakesToday,
+                                    wakeLeaderboard = wakeLeaderboard,
                                     chargingRelax = chargingRelax,
                                     dryRun = dryRun,
                                     availableUpdate = availableUpdate,
@@ -476,19 +476,9 @@ fun AppRoot(
                                         rootController.freezePackageNow(pkg)
                                         Toast.makeText(context, "已设为强力省电并立即冻结", Toast.LENGTH_SHORT).show()
                                     },
-                                    onApplySmartPreset = { rulesMap ->
-                                        channel.updateConfig { cur ->
-                                            val merged = cur.rules.toMutableMap()
-                                            merged.putAll(rulesMap)
-                                            cur.copy(rules = merged)
-                                        }
-                                        rootController.syncConfigNow()
-                                        Toast.makeText(context, "已套用推荐托管方案（${rulesMap.size} 个应用）", Toast.LENGTH_SHORT).show()
-                                    },
                                     onOpenUpdate = { showUpdateDialog = true },
                                     onOpenPower = { selectPage(Page.Power) },
                                     onOpenApps = { selectPage(Page.Apps) },
-                                    onOpenSettings = { selectPage(Page.Settings) },
                                     onOpenFrozenApps = {
                                         appsFilterSignal = (appsFilterSignal.first + 1) to AppCategoryFilter.FROZEN
                                         selectPage(Page.Apps)
@@ -507,6 +497,15 @@ fun AppRoot(
                                     blockedWakesToday = blockedWakesToday,
                                     scrollToTopEpoch = scrollToTopEpochs[Page.Power] ?: 0,
                                     bottomPadding = bottomContentPadding,
+                                    onSetIsolatedPackage = { pkg ->
+                                        channel.updateConfig { cur ->
+                                            val next = cur.rules.toMutableMap()
+                                            next[pkg] = HostingProfile.ISOLATED.toAppRule(pkg)
+                                            cur.copy(rules = next)
+                                        }
+                                        rootController.freezePackageNow(pkg)
+                                        Toast.makeText(context, "已设为严格隔离并冻结", Toast.LENGTH_SHORT).show()
+                                    },
                                 )
                             }
                         }

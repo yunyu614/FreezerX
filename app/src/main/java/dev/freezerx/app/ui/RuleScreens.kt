@@ -1239,20 +1239,13 @@ fun SettingsScreen(
             }
         }
 
-        // Group 4: Pro, Guide & About
+        // Group 4: Guide & About (Pro activation is already promoted to the top Pass card)
         item(key = "settings-about") {
-            SettingsGlassSection(title = "授权与关于") {
-                SettingsNavLine(
-                    icon = Icons.Rounded.Key,
-                    title = "激活与 Pro 授权",
-                    subtitle = licenseState.displayStatus,
-                    showDivider = true,
-                    onClick = { activeSheet = SettingsSheetTarget.ACTIVATION },
-                )
+            SettingsGlassSection(title = "指南与关于") {
                 SettingsNavLine(
                     icon = Icons.Rounded.AutoStories,
                     title = "新手使用教程",
-                    subtitle = "省电方案、托管策略与微信/QQ 专项说明",
+                    subtitle = "省电方案、托管策略与 2.0 新功能说明",
                     showDivider = true,
                     onClick = { activeSheet = SettingsSheetTarget.TUTORIAL },
                 )

@@ -165,10 +165,25 @@ class RootFreezerController private constructor(private val context: Context) {
                 val item = obj.optJSONObject(pkg) ?: continue
                 val cnt = item.optInt("c", 0)
                 val src = item.optString("s", "").takeIf { it.isNotBlank() }
+                val bdObj = item.optJSONObject("b")
+                val bdList = ArrayList<Pair<String, Int>>()
+                if (bdObj != null) {
+                    val bdMap = LinkedHashMap<String, Int>()
+                    val bKeys = bdObj.keys()
+                    while (bKeys.hasNext()) {
+                        val k = bKeys.next()
+                        val v = bdObj.optInt(k, 0)
+                        if (v > 0) {
+                            bdMap[k] = v
+                            bdList += k to v
+                        }
+                    }
+                    if (bdMap.isNotEmpty()) wakeBreakdownByPkg[pkg] = bdMap
+                }
                 if (cnt > 0) {
                     localWakeCounts[pkg] = cnt
                     if (src != null) localWakeSources[pkg] = src
-                    list += WakeLeaderboardItem(pkg, cnt, src)
+                    list += WakeLeaderboardItem(pkg, cnt, src, bdList.sortedByDescending { it.second }.take(4))
                 }
             }
             if (list.isNotEmpty()) {
@@ -189,6 +204,9 @@ class RootFreezerController private constructor(private val context: Context) {
                     JSONObject().apply {
                         put("c", cnt)
                         localWakeSources[pkg]?.let { put("s", it) }
+                        wakeBreakdownByPkg[pkg]?.takeIf { it.isNotEmpty() }?.let { bd ->
+                            put("b", JSONObject().apply { bd.forEach { (k, v) -> put(k, v) } })
+                        }
                     },
                 )
             }
