@@ -115,7 +115,7 @@ const val AUTHOR_QQ = "13928487"
 const val GITHUB_URL = "https://github.com/yunyu614/FreezerX"
 const val AFDIAN_URL = "https://afdian.com/a/liancan"
 const val BACKDROP_URL = "https://github.com/Kyant0/AndroidLiquidGlass"
-const val APP_VERSION = "2.0.0-beta.2"
+const val APP_VERSION = "2.0.0-beta.3"
 private const val SITE_HOME_URL = "https://liancan.top"
 private const val SITE_PROJECT_URL = "https://freezerx.liancan.top"
 private const val COOLAPK_URL = "https://www.coolapk.com/u/39429613"
@@ -842,7 +842,7 @@ fun TutorialBottomSheet(visible: Boolean, onDismiss: () -> Unit) {
                 "• 智能托管（默认）：退后台自动冻，听歌/导航/下载/通话自动豁免。\n" +
                 "• 强力省电：退后台快速冻结。适合购物、短视频、资讯与游戏。\n" +
                 "• 严格隔离：拦截自启与后台唤醒，仅手动打开运行。\n" +
-                "• 2.0 快捷操作：点「托管」右上角「⋯ → 一键推荐托管配置」可按真实高频数据一键匹配本机应用；点任意应用可打开一站式单应用面板；双开/分身应用支持独立设置策略，主号保活与小号强冻互不干扰。"),
+                "• 2.0 快捷操作：点「托管」右上角「批量 → 一键推荐」可按真实高频数据一键匹配本机应用；点任意应用可打开一站式单应用面板；双开/分身应用支持独立设置策略，主号保活与小号强冻互不干扰。"),
             "social" to ("微信 / QQ 怎么做到省电又不漏消息？" to
                 "在「偏好 → 冻结策略 → 微信 / QQ 保通知专项」（Pro）或托管页点开微信/QQ 详情面板开启后，会保留微信 :push 与 QQ :MSF 消息推送通道，退后台自动冻结小程序与多余子进程，兼顾收消息与低耗电。"),
             "deep_power" to ("2.0 深度省电引擎与能效中心怎么看？" to

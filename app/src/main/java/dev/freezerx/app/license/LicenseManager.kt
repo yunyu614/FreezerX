@@ -104,7 +104,7 @@ class LicenseManager private constructor(private val context: Context) {
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "FreezerX-Client/2.0.0-beta.2")
+            setRequestProperty("User-Agent", "FreezerX-Client/2.0.0-beta.3")
         }
         return try {
             conn.outputStream.use { it.write(body.toString().toByteArray()) }

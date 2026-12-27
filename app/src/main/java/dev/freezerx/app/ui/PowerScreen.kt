@@ -525,7 +525,7 @@ private fun DailyTrendCard(trends: List<DailyPowerTrend>) {
                 Text(
                     text = String.format(
                         Locale.US,
-                        "%s · 亮屏 %.2fW (%s) · 息屏 %.2fW（点下方柱子切换日期）",
+                        "%s · 亮屏 %.2fW (%s) · 息屏 %.2fW",
                         selected.dayLabel,
                         selected.avgScreenOnW,
                         formatShortDuration(selected.screenOnMs),

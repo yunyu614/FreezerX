@@ -496,37 +496,7 @@ fun OverviewScreen(
             }
         }
 
-        // 4. Compact Dynamic Top-3 Wake Strip (only shown when real wake data exists)
-        if (wakeLeaderboard.isNotEmpty()) {
-            item(key = "overview-wake-top3") {
-                val pm = overviewCtx.packageManager
-                val summary = remember(wakeLeaderboard) {
-                    wakeLeaderboard.take(3).joinToString(" · ") { w ->
-                        "${AppVisualCache.labelOf(pm, w.packageName)}(${w.wakeCount})"
-                    }
-                }
-                LiquidGlassCard(radius = 22.dp, contentPadding = 14.dp, onClick = onOpenPower) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "今日高频唤醒",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.warning,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = summary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.content,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Icon(Icons.Rounded.ChevronRight, null, tint = palette.secondaryContent, modifier = Modifier.size(18.dp))
-                    }
-                }
-            }
-        }
+        // 3 cards fit cleanly in one viewport above the floating bottom dock!
 
         // 4. Offline Quick Guide
         if (!isConnected) {
@@ -743,9 +713,9 @@ fun AppsScreen(
     var filter by rememberSaveable { mutableStateOf(AppCategoryFilter.ALL) }
     var sortMode by rememberSaveable { mutableStateOf(AppSortMode.DEFAULT) }
     var strategyFilter by remember { mutableStateOf<HostingProfile?>(null) }
-    var strategyMenuOpen by remember { mutableStateOf(false) }
-    var sortMenuOpen by remember { mutableStateOf(false) }
-    var moreMenuOpen by remember { mutableStateOf(false) }
+    var strategySheetOpen by remember { mutableStateOf(false) }
+    var sortSheetOpen by remember { mutableStateOf(false) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var batchMode by remember { mutableStateOf(false) }
     var selectedPkgs by remember { mutableStateOf(emptySet<String>()) }
@@ -1032,6 +1002,115 @@ fun AppsScreen(
         }
     }
 
+    // Liquid Glass Sort Picker Sheet (replaces ugly default white DropdownMenu)
+    FreezerModalSheet(
+        visible = sortSheetOpen,
+        title = "应用排序方式",
+        onDismiss = { sortSheetOpen = false },
+    ) {
+        item {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 12.dp) {
+                for ((idx, sm) in AppSortMode.entries.withIndex()) {
+                    val isSel = sortMode == sm
+                    val desc = when (sm) {
+                        AppSortMode.DEFAULT -> "已冻结优先 · 运行中次之 · 其余按名称"
+                        AppSortMode.MEMORY -> "按实时物理内存 (RSS) 从高到低"
+                        AppSortMode.WAKES -> "按今日 eBPF 唤醒次数从高到低"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(ContinuousRoundedRectangle(14.dp))
+                            .clickable {
+                                sortMode = sm
+                                sortSheetOpen = false
+                            }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                sm.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSel) palette.accent else palette.content,
+                            )
+                            Text(desc, style = MaterialTheme.typography.bodySmall, color = palette.secondaryContent)
+                        }
+                        if (isSel) {
+                            Text("当前", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = palette.accent)
+                        }
+                    }
+                    if (idx < AppSortMode.entries.lastIndex) {
+                        HorizontalDivider(color = palette.separator, modifier = Modifier.padding(horizontal = 8.dp))
+                    }
+                }
+            }
+        }
+    }
+
+    // Liquid Glass Strategy Filter Sheet (replaces ugly default white DropdownMenu)
+    FreezerModalSheet(
+        visible = strategySheetOpen,
+        title = "按托管策略筛选",
+        onDismiss = { strategySheetOpen = false },
+    ) {
+        item {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 12.dp) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(ContinuousRoundedRectangle(14.dp))
+                        .clickable {
+                            strategyFilter = null
+                            strategySheetOpen = false
+                        }
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "全部策略",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = if (strategyFilter == null) FontWeight.Bold else FontWeight.Medium,
+                        color = if (strategyFilter == null) palette.accent else palette.content,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (strategyFilter == null) {
+                        Text("当前", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = palette.accent)
+                    }
+                }
+                for (hp in HostingProfile.entries) {
+                    HorizontalDivider(color = palette.separator, modifier = Modifier.padding(horizontal = 8.dp))
+                    val isSel = strategyFilter == hp
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(ContinuousRoundedRectangle(14.dp))
+                            .clickable {
+                                strategyFilter = hp
+                                strategySheetOpen = false
+                            }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                hp.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                color = profileColor(hp),
+                            )
+                            Text(hp.summary, style = MaterialTheme.typography.bodySmall, color = palette.secondaryContent)
+                        }
+                        if (isSel) {
+                            Text("当前", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = profileColor(hp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 62.dp
 
     Column(
@@ -1047,6 +1126,29 @@ fun AppsScreen(
                 PageLargeTitle("应用托管")
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (mode == AppTabMode.ALL_APPS) {
+                    LiquidActionButton(
+                        compact = true,
+                        prominent = searchOpen || query.isNotEmpty(),
+                        onClick = {
+                            searchOpen = !searchOpen
+                            if (!searchOpen) query = ""
+                        },
+                    ) {
+                        Icon(
+                            Icons.Rounded.Search,
+                            contentDescription = "搜索",
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    LiquidActionButton(
+                        compact = true,
+                        prominent = sortMode != AppSortMode.DEFAULT,
+                        onClick = { sortSheetOpen = true },
+                    ) {
+                        Text("⇅", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
                 LiquidActionButton(
                     compact = true,
                     prominent = batchMode,
@@ -1055,34 +1157,7 @@ fun AppsScreen(
                         if (!batchMode) selectedPkgs = emptySet()
                     },
                 ) {
-                    Text(if (batchMode) "完成批量" else "批量", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Box {
-                    LiquidActionButton(
-                        compact = true,
-                        onClick = { moreMenuOpen = true },
-                    ) {
-                        Text("⋯", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    }
-                    androidx.compose.material3.DropdownMenu(
-                        expanded = moreMenuOpen,
-                        onDismissRequest = { moreMenuOpen = false },
-                    ) {
-                        androidx.compose.material3.DropdownMenuItem(
-                            text = { Text("一键推荐托管配置", fontWeight = FontWeight.Medium) },
-                            onClick = {
-                                moreMenuOpen = false
-                                smartPresetPreview = dev.freezerx.app.root.SmartPresetCatalog.buildForDevice(appsCtx.packageManager)
-                            },
-                        )
-                        androidx.compose.material3.DropdownMenuItem(
-                            text = { Text("重新扫描应用列表") },
-                            onClick = {
-                                moreMenuOpen = false
-                                onReloadApps()
-                            },
-                        )
-                    }
+                    Text(if (batchMode) "完成" else "批量", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -1095,7 +1170,13 @@ fun AppsScreen(
                 val count = if (item == AppTabMode.RUNNING) runtimeByKey.size else safeInstalled.size
                 "${item.label} ($count)"
             },
-            onSelect = { mode = it },
+            onSelect = { next ->
+                mode = next
+                if (next == AppTabMode.RUNNING) {
+                    searchOpen = false
+                    query = ""
+                }
+            },
             modifier = Modifier.padding(bottom = 10.dp),
         )
 
@@ -1111,52 +1192,20 @@ fun AppsScreen(
             }
         }
 
-        // Only show search bar & filter row in "全部应用" mode; keep "运行中" ultra-clean!
-        if (mode == AppTabMode.ALL_APPS) {
+        // Expandable search bar only when user taps 🔍 in "全部应用" mode
+        AnimatedVisibility(visible = mode == AppTabMode.ALL_APPS && searchOpen) {
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                 singleLine = true,
                 shape = ContinuousRoundedRectangle(18.dp),
                 placeholder = { Text("搜索应用名称或包名…", color = palette.secondaryContent) },
                 leadingIcon = { Icon(Icons.Rounded.Search, null, tint = palette.secondaryContent, modifier = Modifier.size(20.dp)) },
                 trailingIcon = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = { query = "" }) {
-                                Icon(Icons.Rounded.Close, "清除", tint = palette.secondaryContent, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                        Box {
-                            IconButton(onClick = { sortMenuOpen = true }) {
-                                Text(
-                                    text = "⇅",
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (sortMode != AppSortMode.DEFAULT) palette.accent else palette.secondaryContent,
-                                )
-                            }
-                            androidx.compose.material3.DropdownMenu(
-                                expanded = sortMenuOpen,
-                                onDismissRequest = { sortMenuOpen = false },
-                            ) {
-                                for (sm in AppSortMode.entries) {
-                                    androidx.compose.material3.DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                sm.label,
-                                                color = if (sortMode == sm) palette.accent else palette.content,
-                                                fontWeight = if (sortMode == sm) FontWeight.Bold else FontWeight.Normal,
-                                            )
-                                        },
-                                        onClick = {
-                                            sortMode = sm
-                                            sortMenuOpen = false
-                                        },
-                                    )
-                                }
-                            }
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Rounded.Close, "清除", tint = palette.secondaryContent, modifier = Modifier.size(18.dp))
                         }
                     }
                 },
@@ -1167,11 +1216,13 @@ fun AppsScreen(
                     unfocusedBorderColor = Color.White.copy(alpha = if (dark) 0.16f else 0.75f),
                 ),
             )
+        }
 
+        if (mode == AppTabMode.ALL_APPS) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 10.dp),
+                    .padding(bottom = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1190,42 +1241,13 @@ fun AppsScreen(
                         )
                     }
                 }
-                Box {
-                    val curStrat = strategyFilter
-                    IosPillChip(
-                        label = if (curStrat != null) "${curStrat.label} ▾" else "策略 ▾",
-                        selected = curStrat != null,
-                        accent = curStrat?.let { profileColor(it) } ?: palette.accent,
-                        onClick = { strategyMenuOpen = true },
-                    )
-                    androidx.compose.material3.DropdownMenu(
-                        expanded = strategyMenuOpen,
-                        onDismissRequest = { strategyMenuOpen = false },
-                    ) {
-                        androidx.compose.material3.DropdownMenuItem(
-                            text = { Text("全部策略", fontWeight = if (strategyFilter == null) FontWeight.Bold else FontWeight.Normal) },
-                            onClick = {
-                                strategyFilter = null
-                                strategyMenuOpen = false
-                            },
-                        )
-                        for (hp in HostingProfile.entries) {
-                            androidx.compose.material3.DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        hp.label,
-                                        color = profileColor(hp),
-                                        fontWeight = if (strategyFilter == hp) FontWeight.Bold else FontWeight.Medium,
-                                    )
-                                },
-                                onClick = {
-                                    strategyFilter = hp
-                                    strategyMenuOpen = false
-                                },
-                            )
-                        }
-                    }
-                }
+                val curStrat = strategyFilter
+                IosPillChip(
+                    label = if (curStrat != null) "${curStrat.label} ▾" else "策略 ▾",
+                    selected = curStrat != null,
+                    accent = curStrat?.let { profileColor(it) } ?: palette.accent,
+                    onClick = { strategySheetOpen = true },
+                )
             }
         } else {
             Spacer(Modifier.height(4.dp))
@@ -1242,9 +1264,18 @@ fun AppsScreen(
                         modifier = Modifier.weight(1f),
                     )
                     IosPillChip(
-                        label = "全选当前",
+                        label = "一键推荐",
                         selected = false,
-                        onClick = { selectedPkgs = selectedPkgs + displayed.map { it.packageName } },
+                        accent = palette.accent,
+                        onClick = {
+                            smartPresetPreview = dev.freezerx.app.root.SmartPresetCatalog.buildForDevice(appsCtx.packageManager)
+                        },
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    IosPillChip(
+                        label = "全选",
+                        selected = false,
+                        onClick = { selectedPkgs = selectedPkgs + displayed.map { ruleKeyOf(it) } },
                     )
                     Spacer(Modifier.width(6.dp))
                     IosPillChip(
