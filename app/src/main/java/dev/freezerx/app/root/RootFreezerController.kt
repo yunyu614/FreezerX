@@ -716,7 +716,7 @@ class RootFreezerController private constructor(private val context: Context) {
             if (csvFile.canRead()) {
                 PowerMonitor.get(context).ingestDaemonPowerLog()
             } else {
-                val csvTail = execRoot("tail -n 200 /data/adb/freezerx/power_samples.csv 2>/dev/null")
+                val csvTail = execRoot("tail -n 2000 /data/adb/freezerx/power_samples.csv 2>/dev/null")
                 if (csvTail.isNotBlank()) {
                     PowerMonitor.get(context).ingestDaemonPowerLines(csvTail.lineSequence())
                 }

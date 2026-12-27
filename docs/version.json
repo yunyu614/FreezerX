@@ -1,6 +1,6 @@
 {
-  "versionName": "1.5.1",
-  "versionCode": 151,
-  "changelog": "• 修复联发科（天玑 9500 等）/ vivo 等机型息屏误判导致待机时长显示 0m 与息屏加速未触发的问题：守护进程改为自动遍历全品牌背光与 DRM 节点，功耗引擎优先信任系统权威亮屏状态\n• 修复 UI 主线程每 3 秒执行 SQLite 采样可能导致的轻微掉帧，全量切换至 IO 线程执行\n• 修复能效图表偶发异常尖峰把纵轴撑爆压缩曲线的问题，改用抗尖峰 P95 自适应缩放\n• 优化双开/分身多用户扫描策略（由 20 秒改为 10 分钟缓存），并把守护进程看门狗改为零 fork /proc 检测、UID 查找升级为二分查找\n• 补齐紧急全部解冻对 /sys/fs/cgroup/apps/ 路径的 0ms 瞬解兜底\n• 移动数据自动收紧后台改为默认关闭（保留独立开关按需开启），能效页新增自动极致触发原因精准提示",
-  "downloadUrl": "https://freezerx.liancan.top/downloads/FreezerX-v1.5.1-release.apk"
+  "versionName": "1.5.2",
+  "versionCode": 152,
+  "changelog": "• 全机型权威息屏判定（含 AOD 息屏显示）：守护进程直接读取系统 mWakefulness 状态（Awake/Asleep/Dozing），彻底修复 vivo X300 / 联发科天玑 9500 等机型息屏误判与待机时长不涨问题\n• 补全全品牌电池健康度读取：新增 bms/charge_full、battery/soh、bms/soh 与 fg_soh 节点探测，修复 vivo / 联发科 / OPPO 电池健康度显示 —\n• 修复整夜待机只读 ~2 小时：守护进程功耗日志上限扩至 512 KB，导入上限由 200 行扩至 2000 行，完整覆盖 16+ 小时整夜待机\n• 修复软件实际使用时间漏记（如抖音显示 0m）：守护进程功耗日志新增前台 UID 记录并优化 top-app 识别，即使划掉 FreezerX 后台也能精准还原每个 App 的实际使用时长与耗电\n• 过滤锁屏瞬间过渡态虚高功耗，息屏不足 1 分钟显示 <1m、不足 30 秒显示统计中",
+  "downloadUrl": "https://freezerx.liancan.top/downloads/FreezerX-v1.5.2-release.apk"
 }

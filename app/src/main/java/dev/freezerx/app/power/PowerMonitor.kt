@@ -177,6 +177,39 @@ class PowerMonitor private constructor(private val context: Context) {
         var cycle = currentCycle
         var cycleChanged = false
         val appActiveCutoff = lastAppCycleTs
+        val uidPkgCache = HashMap<Int, String?>()
+        val pm = context.packageManager
+
+        var slicePkg: String? = null
+        var sliceStartTs = 0L
+        var sliceEndTs = 0L
+        var sliceEnergyMwh = 0.0
+        var slicePowerSum = 0L
+        var sliceTempSum = 0L
+        var sliceCount = 0
+
+        fun flushDaemonSlice() {
+            val pkg = slicePkg
+            if (pkg != null && sliceCount > 0 && sliceEndTs > sliceStartTs) {
+                db.insertSlice(
+                    AppUsageSlice(
+                        startTs = sliceStartTs,
+                        endTs = sliceEndTs,
+                        packageName = pkg,
+                        avgPowerMw = (slicePowerSum / sliceCount).toInt(),
+                        energyMwh = sliceEnergyMwh,
+                        avgTempDeciC = (sliceTempSum / sliceCount).toInt(),
+                    ),
+                )
+            }
+            slicePkg = null
+            sliceStartTs = 0L
+            sliceEndTs = 0L
+            sliceEnergyMwh = 0.0
+            slicePowerSum = 0L
+            sliceTempSum = 0L
+            sliceCount = 0
+        }
 
         runCatching {
             for (line in lines) {
@@ -192,6 +225,14 @@ class PowerMonitor private constructor(private val context: Context) {
                 val screenOn = p[6] == "1"
                 val charging = p[7] == "1"
                 val frozenCount = p[8].toIntOrNull() ?: 0
+                val fgUid = p.getOrNull(9)?.toIntOrNull() ?: -1
+                val fgPkg = if (screenOn && fgUid >= 10_000) {
+                    uidPkgCache.getOrPut(fgUid) {
+                        runCatching { pm.getPackagesForUid(fgUid % 100_000)?.firstOrNull() }.getOrNull()
+                    }
+                } else {
+                    null
+                }
 
                 db.insertSample(
                     PowerSample(
@@ -203,7 +244,7 @@ class PowerMonitor private constructor(private val context: Context) {
                         tempDeciC = tempDeciC,
                         screenOn = screenOn,
                         charging = charging,
-                        foregroundPackage = null,
+                        foregroundPackage = fgPkg,
                         frozenCount = frozenCount,
                     ),
                 )
@@ -213,6 +254,7 @@ class PowerMonitor private constructor(private val context: Context) {
                 val overlappedWithLiveApp = appActiveCutoff > 0L && abs(ts - appActiveCutoff) <= 45_000L
                 if (!overlappedWithLiveApp) {
                     if (prevCharging && !charging) {
+                        flushDaemonSlice()
                         val fresh = ChargeCycleRecord(
                             id = 0,
                             startTs = ts,
@@ -229,7 +271,7 @@ class PowerMonitor private constructor(private val context: Context) {
                         cycle = fresh.copy(id = newId)
                         cycleChanged = true
                     } else if (!charging && prevTs in 1 until ts) {
-                        val gapMs = (ts - prevTs).coerceAtMost(120_000L)
+                        val gapMs = (ts - prevTs).coerceAtMost(180_000L)
                         if (gapMs > 0L) {
                             val base = cycle ?: run {
                                 val fresh = ChargeCycleRecord(
@@ -247,7 +289,8 @@ class PowerMonitor private constructor(private val context: Context) {
                                 val newId = db.saveCycle(fresh)
                                 fresh.copy(id = newId)
                             }
-                            val energyMwh = (powerMw.coerceAtLeast(0) * (gapMs / 3_600_000.0))
+                            val effPowerMw = if (!screenOn) powerMw.coerceIn(0, 4_500) else powerMw.coerceAtLeast(0)
+                            val energyMwh = effPowerMw * (gapMs / 3_600_000.0)
                             cycle = base.copy(
                                 endTs = maxOf(base.endTs, ts),
                                 endLevel = level,
@@ -258,14 +301,32 @@ class PowerMonitor private constructor(private val context: Context) {
                                 maxTempDeciC = maxOf(base.maxTempDeciC, tempDeciC),
                             )
                             cycleChanged = true
+
+                            if (screenOn && !fgPkg.isNullOrBlank()) {
+                                if (slicePkg != fgPkg || (sliceEndTs > 0L && ts - sliceEndTs > 120_000L)) {
+                                    flushDaemonSlice()
+                                    slicePkg = fgPkg
+                                    sliceStartTs = prevTs
+                                }
+                                sliceEndTs = ts
+                                sliceEnergyMwh += energyMwh
+                                slicePowerSum += effPowerMw
+                                sliceTempSum += tempDeciC
+                                sliceCount++
+                            } else {
+                                flushDaemonSlice()
+                            }
                         }
                     }
+                } else {
+                    flushDaemonSlice()
                 }
 
                 prevTs = ts
                 prevCharging = charging
                 if (ts > maxTs) maxTs = ts
             }
+            flushDaemonSlice()
         }
         if (cycleChanged && cycle != null) {
             db.saveCycle(cycle)
@@ -568,7 +629,8 @@ class PowerMonitor private constructor(private val context: Context) {
             return
         }
         if (charging) return
-        val energyMwh = (powerMw.coerceAtLeast(0) * (deltaMs / 3_600_000.0))
+        val effPowerMw = if (!screenOn) powerMw.coerceIn(0, 4_500) else powerMw.coerceAtLeast(0)
+        val energyMwh = (effPowerMw * (deltaMs / 3_600_000.0))
         val updated = cycle.copy(
             endTs = now,
             endLevel = level,

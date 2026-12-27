@@ -240,71 +240,56 @@ static bool is_charging(void)
     return (strcasecmp(buf, "Charging") == 0 || strcasecmp(buf, "Full") == 0);
 }
 
+static bool g_cached_screen_on = true;
+static int64_t g_last_wakefulness_check = 0;
+
 static bool is_screen_on(void)
 {
-    char buf[32];
-    /* 1. Dynamic scan of /sys/class/backlight/* (covers Qualcomm, MTK Dimensity 9500, vivo, Samsung, etc.) */
-    DIR *bd = opendir("/sys/class/backlight");
-    if (bd) {
-        struct dirent *be;
-        bool saw_any = false;
-        bool any_on = false;
-        while ((be = readdir(bd)) != NULL) {
-            if (be->d_name[0] == '.') continue;
-            char p[256];
-            snprintf(p, sizeof(p), "/sys/class/backlight/%.180s/brightness", be->d_name);
-            if (read_file_str(p, buf, sizeof(buf))) {
-                saw_any = true;
-                if (atoi(buf) > 0) {
-                    any_on = true;
-                    break;
+    int64_t now = now_ms();
+    int check_interval = g_cached_screen_on ? 3000 : 6000;
+    if (now - g_last_wakefulness_check >= check_interval) {
+        g_last_wakefulness_check = now;
+        /* Authoritative AOSP PowerManager state across ALL OEMs (Qualcomm, MTK 9500, vivo, ColorOS, HyperOS, AOD) */
+        FILE *fp = popen("dumpsys power 2>/dev/null | grep -m1 'mWakefulness='", "r");
+        if (fp) {
+            char line[256] = {0};
+            if (fgets(line, sizeof(line), fp)) {
+                pclose(fp);
+                if (strstr(line, "Awake")) {
+                    g_cached_screen_on = true;
+                    return true;
+                }
+                if (strstr(line, "Asleep") || strstr(line, "Dozing") || strstr(line, "Dreaming")) {
+                    g_cached_screen_on = false;
+                    return false;
+                }
+            } else {
+                pclose(fp);
+            }
+        }
+        /* Fallback to sysfs backlight only if dumpsys power is unavailable */
+        char buf[32];
+        DIR *bd = opendir("/sys/class/backlight");
+        if (bd) {
+            struct dirent *be;
+            bool saw_any = false, any_on = false;
+            while ((be = readdir(bd)) != NULL) {
+                if (be->d_name[0] == '.') continue;
+                char p[256];
+                snprintf(p, sizeof(p), "/sys/class/backlight/%.180s/brightness", be->d_name);
+                if (read_file_str(p, buf, sizeof(buf))) {
+                    saw_any = true;
+                    if (atoi(buf) > 0) { any_on = true; break; }
                 }
             }
-        }
-        closedir(bd);
-        if (saw_any) return any_on;
-    }
-
-    /* 2. Fallback: scan /sys/class/leds/*backlight* */
-    DIR *ld = opendir("/sys/class/leds");
-    if (ld) {
-        struct dirent *le;
-        bool saw_any = false;
-        bool any_on = false;
-        while ((le = readdir(ld)) != NULL) {
-            if (le->d_name[0] == '.') continue;
-            if (!strstr(le->d_name, "backlight") && !strstr(le->d_name, "lcd")) continue;
-            char p[256];
-            snprintf(p, sizeof(p), "/sys/class/leds/%.180s/brightness", le->d_name);
-            if (read_file_str(p, buf, sizeof(buf))) {
-                saw_any = true;
-                if (atoi(buf) > 0) {
-                    any_on = true;
-                    break;
-                }
+            closedir(bd);
+            if (saw_any) {
+                g_cached_screen_on = any_on;
+                return any_on;
             }
         }
-        closedir(ld);
-        if (saw_any) return any_on;
     }
-
-    /* 3. Fallback: DRM DSI dpms state (On vs Off/Standby) */
-    DIR *dd = opendir("/sys/class/drm");
-    if (dd) {
-        struct dirent *de;
-        while ((de = readdir(dd)) != NULL) {
-            if (!strstr(de->d_name, "DSI")) continue;
-            char p[256];
-            snprintf(p, sizeof(p), "/sys/class/drm/%.180s/dpms", de->d_name);
-            if (read_file_str(p, buf, sizeof(buf))) {
-                closedir(dd);
-                return strcasecmp(buf, "On") == 0;
-            }
-        }
-        closedir(dd);
-    }
-
-    return true;
+    return g_cached_screen_on;
 }
 
 static int cmp_managed_uid(const void *a, const void *b)
@@ -358,8 +343,8 @@ static int detect_top_app_uid(void)
             if (uid >= 10000) {
                 int adj = read_proc_oom_adj(pid);
                 if (adj <= 0) {
+                    /* Keep updating so the most recently added foreground app overrides launcher */
                     found = uid;
-                    break;
                 }
             }
         }
@@ -668,15 +653,16 @@ static void record_power_sample(bool screen_on, bool charging)
 
     FILE *f = fopen(POWER_LOG_PATH, "a");
     if (!f) return;
-    fprintf(f, "%lld,%d,%d,%d,%d,%d,%d,%d,%d\n",
+    int fg_uid_out = screen_on ? g_fg_uid : -1;
+    fprintf(f, "%lld,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
             (long long)now_ms(), level, power_mw, signed_ma, volt_mv, temp_dc,
-            screen_on ? 1 : 0, charging ? 1 : 0, g_last_frozen_apps);
+            screen_on ? 1 : 0, charging ? 1 : 0, g_last_frozen_apps, fg_uid_out);
     fclose(f);
     chmod(POWER_LOG_PATH, 0644);
 
-    /* Cap log file size at ~256KB by truncating when huge */
+    /* Cap log file size at ~512KB (~10,000+ rows, covers multiple days of standby) */
     struct stat st;
-    if (stat(POWER_LOG_PATH, &st) == 0 && st.st_size > 262144) {
+    if (stat(POWER_LOG_PATH, &st) == 0 && st.st_size > 524288) {
         char tmp_path[128];
         snprintf(tmp_path, sizeof(tmp_path), "%s.trim", POWER_LOG_PATH);
         FILE *in = fopen(POWER_LOG_PATH, "r");
@@ -726,16 +712,54 @@ static void check_service_watchdog(void)
     }
 }
 
+static int read_first_int(const char **paths, size_t n, int fallback)
+{
+    char buf[64];
+    for (size_t i = 0; i < n; i++) {
+        if (read_file_str(paths[i], buf, sizeof(buf))) {
+            int v = atoi(buf);
+            if (v > 0) return v;
+        }
+    }
+    return fallback;
+}
+
 static void evaluate_and_write_status(bool screen_on, bool charging)
 {
     int64_t now = now_ms();
     int delay_ms = screen_on ? g_cfg.bg_delay_ms : g_cfg.screen_off_delay_ms;
     bool pause_by_charge = (charging && g_cfg.charging_relax);
 
-    char buf[64];
-    int cycle_count = read_file_str("/sys/class/power_supply/battery/cycle_count", buf, sizeof(buf)) ? atoi(buf) : -1;
-    int charge_full = read_file_str("/sys/class/power_supply/battery/charge_full", buf, sizeof(buf)) ? atoi(buf) : -1;
-    int charge_design = read_file_str("/sys/class/power_supply/battery/charge_full_design", buf, sizeof(buf)) ? atoi(buf) : -1;
+    static const char *cycle_paths[] = {
+        "/sys/class/power_supply/battery/cycle_count",
+        "/sys/class/power_supply/bms/cycle_count",
+    };
+    static const char *full_paths[] = {
+        "/sys/class/power_supply/battery/charge_full",
+        "/sys/class/power_supply/bms/charge_full",
+        "/sys/class/power_supply/battery/battery_fcc",
+        "/sys/class/power_supply/bms/charge_full_raw",
+    };
+    static const char *design_paths[] = {
+        "/sys/class/power_supply/battery/charge_full_design",
+        "/sys/class/power_supply/bms/charge_full_design",
+        "/sys/class/power_supply/battery/design_capacity",
+    };
+    static const char *soh_paths[] = {
+        "/sys/class/power_supply/battery/soh",
+        "/sys/class/power_supply/bms/soh",
+        "/sys/class/power_supply/battery/fg_soh",
+        "/sys/class/power_supply/battery/battery_health_percentage",
+    };
+    int cycle_count = read_first_int(cycle_paths, sizeof(cycle_paths) / sizeof(cycle_paths[0]), -1);
+    int charge_full = read_first_int(full_paths, sizeof(full_paths) / sizeof(full_paths[0]), -1);
+    int charge_design = read_first_int(design_paths, sizeof(design_paths) / sizeof(design_paths[0]), -1);
+    int soh_pct = read_first_int(soh_paths, sizeof(soh_paths) / sizeof(soh_paths[0]), -1);
+    if (charge_full <= 0 && soh_pct >= 1 && soh_pct <= 105) {
+        /* Synthesize proportional values when OEM only exposes direct SOH % (vivo/MTK/OPPO) */
+        charge_full = soh_pct * 50;
+        charge_design = 5000;
+    }
 
     FILE *out = fopen(STATUS_TMP_PATH, "w");
     if (!out) return;

@@ -263,10 +263,16 @@ fun PowerScreen(
                         accent = palette.accent,
                         modifier = Modifier.weight(1f),
                     )
+                    val offMs = cycle?.screenOffMs ?: 0L
+                    val offDurLabel = when {
+                        offMs <= 0L -> "时长 0m"
+                        offMs < 60_000L -> "时长 <1m"
+                        else -> "时长 ${formatShortDuration(offMs)}"
+                    }
                     CycleStatTile(
                         title = "息屏待机",
-                        primary = String.format(Locale.US, "%.2f W", cycle?.avgScreenOffW ?: 0.0),
-                        secondary = "时长 ${formatShortDuration(cycle?.screenOffMs ?: 0L)}",
+                        primary = if (offMs >= 30_000L) String.format(Locale.US, "%.2f W", cycle?.avgScreenOffW ?: 0.0) else "统计中",
+                        secondary = offDurLabel,
                         accent = palette.success,
                         modifier = Modifier.weight(1f),
                     )
