@@ -242,26 +242,87 @@ static bool is_charging(void)
 
 static bool is_screen_on(void)
 {
-    static const char *paths[] = {
-        "/sys/class/backlight/panel0-backlight/brightness",
-        "/sys/class/leds/lcd-backlight/brightness",
-        "/sys/class/backlight/panel/brightness",
-        "/sys/class/backlight/mtk_disp_backlight/brightness",
-        "/sys/class/backlight/panel1-backlight/brightness",
-    };
     char buf[32];
-    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
-        if (read_file_str(paths[i], buf, sizeof(buf))) {
-            return atoi(buf) > 0;
+    /* 1. Dynamic scan of /sys/class/backlight/* (covers Qualcomm, MTK Dimensity 9500, vivo, Samsung, etc.) */
+    DIR *bd = opendir("/sys/class/backlight");
+    if (bd) {
+        struct dirent *be;
+        bool saw_any = false;
+        bool any_on = false;
+        while ((be = readdir(bd)) != NULL) {
+            if (be->d_name[0] == '.') continue;
+            char p[256];
+            snprintf(p, sizeof(p), "/sys/class/backlight/%.180s/brightness", be->d_name);
+            if (read_file_str(p, buf, sizeof(buf))) {
+                saw_any = true;
+                if (atoi(buf) > 0) {
+                    any_on = true;
+                    break;
+                }
+            }
         }
+        closedir(bd);
+        if (saw_any) return any_on;
     }
+
+    /* 2. Fallback: scan /sys/class/leds/*backlight* */
+    DIR *ld = opendir("/sys/class/leds");
+    if (ld) {
+        struct dirent *le;
+        bool saw_any = false;
+        bool any_on = false;
+        while ((le = readdir(ld)) != NULL) {
+            if (le->d_name[0] == '.') continue;
+            if (!strstr(le->d_name, "backlight") && !strstr(le->d_name, "lcd")) continue;
+            char p[256];
+            snprintf(p, sizeof(p), "/sys/class/leds/%.180s/brightness", le->d_name);
+            if (read_file_str(p, buf, sizeof(buf))) {
+                saw_any = true;
+                if (atoi(buf) > 0) {
+                    any_on = true;
+                    break;
+                }
+            }
+        }
+        closedir(ld);
+        if (saw_any) return any_on;
+    }
+
+    /* 3. Fallback: DRM DSI dpms state (On vs Off/Standby) */
+    DIR *dd = opendir("/sys/class/drm");
+    if (dd) {
+        struct dirent *de;
+        while ((de = readdir(dd)) != NULL) {
+            if (!strstr(de->d_name, "DSI")) continue;
+            char p[256];
+            snprintf(p, sizeof(p), "/sys/class/drm/%.180s/dpms", de->d_name);
+            if (read_file_str(p, buf, sizeof(buf))) {
+                closedir(dd);
+                return strcasecmp(buf, "On") == 0;
+            }
+        }
+        closedir(dd);
+    }
+
     return true;
+}
+
+static int cmp_managed_uid(const void *a, const void *b)
+{
+    int ua = ((const struct managed_uid *)a)->uid;
+    int ub = ((const struct managed_uid *)b)->uid;
+    return (ua > ub) - (ua < ub);
 }
 
 static struct managed_uid *find_managed(int uid)
 {
-    for (int i = 0; i < g_uid_count; i++) {
-        if (g_uids[i].uid == uid) return &g_uids[i];
+    int lo = 0, hi = g_uid_count - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        int cur = g_uids[mid].uid;
+        if (cur == uid) return &g_uids[mid];
+        if (cur < uid) lo = mid + 1;
+        else hi = mid - 1;
     }
     return NULL;
 }
@@ -468,6 +529,7 @@ static void load_managed_uids(void)
         count++;
     }
     fclose(f);
+    if (count > 1) qsort(next, (size_t)count, sizeof(struct managed_uid), cmp_managed_uid);
     memcpy(g_uids, next, (size_t)count * sizeof(struct managed_uid));
     g_uid_count = count;
 }
@@ -635,13 +697,32 @@ static void record_power_sample(bool screen_on, bool charging)
     }
 }
 
+static bool is_app_process_alive(const char *pkg_name)
+{
+    DIR *d = opendir("/proc");
+    if (!d) return true;
+    struct dirent *de;
+    bool alive = false;
+    char path[64], cmd[128];
+    while ((de = readdir(d)) != NULL) {
+        if (!isdigit((unsigned char)de->d_name[0])) continue;
+        snprintf(path, sizeof(path), "/proc/%.16s/cmdline", de->d_name);
+        if (read_file_str(path, cmd, sizeof(cmd)) && strcmp(cmd, pkg_name) == 0) {
+            alive = true;
+            break;
+        }
+    }
+    closedir(d);
+    return alive;
+}
+
 static void check_service_watchdog(void)
 {
     if (!g_cfg.keep_service_alive) return;
-    /* Check if dev.freezerx.app is running; if swiped away, revive its foreground service */
-    int rc = system("pidof dev.freezerx.app >/dev/null 2>&1");
-    if (rc != 0) {
-        (void)system("am start-foreground-service -n dev.freezerx.app/.power.PowerMonitorService >/dev/null 2>&1");
+    /* Zero-fork /proc check; only invoke am if the UI app process was actually killed */
+    if (!is_app_process_alive("dev.freezerx.app")) {
+        int rc = system("am start-foreground-service -n dev.freezerx.app/.power.PowerMonitorService >/dev/null 2>&1");
+        (void)rc;
     }
 }
 

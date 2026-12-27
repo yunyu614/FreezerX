@@ -245,7 +245,7 @@ fun PowerScreen(
                     Text("待机均耗与守护战报", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content, modifier = Modifier.weight(1f))
                     Text(
                         when {
-                            power.autoExtremeActive -> "自动极致生效中"
+                            power.autoExtremeActive -> power.autoExtremeReason.ifBlank { "自动极致生效中" }
                             blockedWakesToday > 0L -> "已拦截 $blockedWakesToday 次 · 唤醒 $totalWakes 次"
                             else -> "今日唤醒 $totalWakes 次"
                         },

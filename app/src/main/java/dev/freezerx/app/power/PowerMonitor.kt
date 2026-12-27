@@ -50,8 +50,9 @@ data class PowerLiveState(
     val lowBatteryThreshold: Int = 20,
     val nightAutoExtreme: Boolean = false,
     val highTempAutoExtreme: Boolean = true,
-    val mobileDataAutoTighten: Boolean = true,
+    val mobileDataAutoTighten: Boolean = false,
     val autoExtremeActive: Boolean = false,
+    val autoExtremeReason: String = "",
 ) {
     val healthPercent: Int?
         get() = if (chargeFullMah > 0 && chargeDesignMah > 0) {
@@ -80,7 +81,7 @@ class PowerMonitor private constructor(private val context: Context) {
             lowBatteryThreshold = prefs.getInt(KEY_LOW_BATT_THRESH, 20).coerceIn(10, 40),
             nightAutoExtreme = prefs.getBoolean(KEY_NIGHT_AUTO, false),
             highTempAutoExtreme = prefs.getBoolean(KEY_HIGH_TEMP_AUTO, true),
-            mobileDataAutoTighten = prefs.getBoolean(KEY_MOBILE_DATA_AUTO, true),
+            mobileDataAutoTighten = prefs.getBoolean(KEY_MOBILE_DATA_AUTO, false),
             autoExtremeActive = prefs.getBoolean(KEY_AUTO_EXTREME_ACTIVE, false),
         ),
     )
@@ -337,6 +338,13 @@ class PowerMonitor private constructor(private val context: Context) {
         val cellularNow = st.mobileDataAutoTighten && !charging && isOnCellularData()
 
         val shouldActivate = nightNow || lowBattNow || highTempNow || cellularNow
+        val activeReason = when {
+            highTempNow -> "高温控温极致中"
+            lowBattNow -> "低电量极致中"
+            nightNow -> "夜间待机极致中"
+            cellularNow -> "流量省电极致中"
+            else -> ""
+        }
         val shouldRelease = !nightNow &&
             (!st.lowBatteryAutoExtreme || charging || level >= st.lowBatteryThreshold + 5) &&
             !highTempStillHot &&
@@ -352,7 +360,9 @@ class PowerMonitor private constructor(private val context: Context) {
                 .putBoolean(KEY_AUTO_EXTREME_ACTIVE, true)
                 .apply()
             channel.updateConfig { it.copy(global = dev.freezerx.common.config.GlobalPreset.EXTREME.applyTo(it.global)) }
-            _state.value = _state.value.copy(autoExtremeActive = true)
+            _state.value = _state.value.copy(autoExtremeActive = true, autoExtremeReason = activeReason)
+        } else if (shouldActivate && st.autoExtremeActive && activeReason.isNotBlank() && st.autoExtremeReason != activeReason) {
+            _state.value = _state.value.copy(autoExtremeReason = activeReason)
         } else if (shouldRelease && st.autoExtremeActive) {
             val prevBg = prefs.getLong(KEY_PREV_BG_DELAY, 3_000L)
             val prevOff = prefs.getLong(KEY_PREV_OFF_DELAY, 1_000L)
@@ -367,7 +377,7 @@ class PowerMonitor private constructor(private val context: Context) {
                     ),
                 )
             }
-            _state.value = _state.value.copy(autoExtremeActive = false)
+            _state.value = _state.value.copy(autoExtremeActive = false, autoExtremeReason = "")
         }
     }
 
@@ -437,7 +447,7 @@ class PowerMonitor private constructor(private val context: Context) {
         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
 
         val snap = ClientChannel.get().snapshot.value
-        val screenOn = snap?.screenOn ?: (powerManager?.isInteractive != false)
+        val screenOn = powerManager?.isInteractive ?: (snap?.screenOn != false)
         val rawCurrent = batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0
         val magnitudeMa = toMilliAmps(rawCurrent, screenOn)
         val multiplier = if (_state.value.dualCellEnabled) 2.0 else 1.0

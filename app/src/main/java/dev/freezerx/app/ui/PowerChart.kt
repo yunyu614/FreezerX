@@ -167,10 +167,20 @@ fun PowerTimelineChart(
             return
         }
 
-        val powerVals = remember(samples) { samples.map { abs(it.powerMw) / 1000f } }
+        val rawPowerVals = remember(samples) {
+            samples.map { s ->
+                val w = abs(s.powerMw) / 1000f
+                if (!s.charging) w.coerceAtMost(25f) else w.coerceAtMost(120f)
+            }
+        }
+        val maxPower = remember(rawPowerVals) {
+            val sorted = rawPowerVals.sorted()
+            val p95 = sorted[((sorted.size - 1) * 0.95).toInt().coerceIn(0, sorted.lastIndex)]
+            (p95 * 1.25f).coerceAtLeast(1.5f)
+        }
+        val powerVals = remember(rawPowerVals, maxPower) { rawPowerVals.map { it.coerceAtMost(maxPower) } }
         val battVals = remember(samples) { samples.map { it.level.toFloat() } }
         val tempVals = remember(samples) { samples.map { it.tempDeciC / 10f } }
-        val maxPower = (powerVals.max() * 1.18f).coerceAtLeast(1.5f)
         val minTemp = (tempVals.min() - 2f).coerceAtLeast(15f)
         val maxTemp = (tempVals.max() + 2f).coerceAtLeast(minTemp + 5f)
 

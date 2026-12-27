@@ -45,6 +45,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -53,7 +54,6 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Security
@@ -112,7 +112,7 @@ const val AUTHOR_QQ = "13928487"
 const val GITHUB_URL = "https://github.com/yunyu614/FreezerX"
 const val AFDIAN_URL = "https://afdian.com/a/liancan"
 const val BACKDROP_URL = "https://github.com/Kyant0/AndroidLiquidGlass"
-const val APP_VERSION = "1.5.0"
+const val APP_VERSION = "1.5.1"
 private const val SITE_HOME_URL = "https://liancan.top"
 private const val SITE_PROJECT_URL = "https://freezerx.liancan.top"
 private const val COOLAPK_URL = "https://www.coolapk.com/u/39429613"
@@ -1595,7 +1595,7 @@ private fun AboutLinkRow(title: String, subtitle: String, url: String, showDivid
                 Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
                 Text(subtitle, style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent)
             }
-            Icon(Icons.Rounded.OpenInNew, null, tint = palette.accent, modifier = Modifier.size(16.dp))
+            Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, tint = palette.accent, modifier = Modifier.size(16.dp))
         }
         if (showDivider) {
             HorizontalDivider(color = palette.separator, modifier = Modifier.padding(horizontal = 12.dp))
@@ -1622,7 +1622,7 @@ private fun CreditRow(name: String, license: String, desc: String, url: String) 
             Text(desc, style = MaterialTheme.typography.bodySmall, color = palette.secondaryContent)
         }
         Spacer(Modifier.width(8.dp))
-        Icon(Icons.Rounded.OpenInNew, null, tint = palette.accent, modifier = Modifier.size(16.dp))
+        Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, tint = palette.accent, modifier = Modifier.size(16.dp))
     }
 }
 

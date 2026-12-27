@@ -107,6 +107,8 @@ class RootFreezerController private constructor(private val context: Context) {
     private val shellLock = Any()
     private val logsBuffer = ArrayList<LogRecord>()
     private var lastConfigSyncAt = 0L
+    private var lastDualScanAt = 0L
+    private var cachedDualUserApps: List<Pair<Int, String>> = emptyList()
     private var lastPowerIngestAt = 0L
     private var lastFgPollAt = 0L
     private var lastFgPkg: String? = null
@@ -227,6 +229,7 @@ class RootFreezerController private constructor(private val context: Context) {
     fun setDualAppSync(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_DUAL_APP_SYNC, enabled).apply()
         _dualAppSync.value = enabled
+        lastDualScanAt = 0L
         lastConfigSyncAt = 0L
     }
 
@@ -285,7 +288,7 @@ class RootFreezerController private constructor(private val context: Context) {
             val uid = runCatching { pm.getApplicationInfo(packageName, 0).uid }.getOrNull() ?: return@Thread
             execRoot(
                 "printf 'THAW %d\\n' $uid >> /data/adb/freezerx/cmd.txt; " +
-                    "for f in /sys/fs/cgroup/uid_${uid}/pid_*/cgroup.freeze; do [ -f \"\$f\" ] && echo 0 > \"\$f\" 2>/dev/null; done",
+                    "for f in /sys/fs/cgroup/uid_${uid}/pid_*/cgroup.freeze /sys/fs/cgroup/apps/uid_${uid}/pid_*/cgroup.freeze; do [ -f \"\$f\" ] && echo 0 > \"\$f\" 2>/dev/null; done",
             )
             addLog(LogLevel.INFO, "daemon", "已解冻应用: $packageName")
         }, "freezerx-cmd").start()
@@ -323,7 +326,7 @@ class RootFreezerController private constructor(private val context: Context) {
                 for (uid in frozenUids) {
                     appendLine("printf 'THAW %d\\n' $uid >> /data/adb/freezerx/cmd.txt")
                 }
-                appendLine("for f in /sys/fs/cgroup/uid_*/pid_*/cgroup.freeze; do [ -f \"\$f\" ] && [ \"\$(cat \"\$f\" 2>/dev/null)\" = \"1\" ] && echo 0 > \"\$f\" 2>/dev/null; done")
+                appendLine("for f in /sys/fs/cgroup/uid_*/pid_*/cgroup.freeze /sys/fs/cgroup/apps/uid_*/pid_*/cgroup.freeze; do [ -f \"\$f\" ] && [ \"\$(cat \"\$f\" 2>/dev/null)\" = \"1\" ] && echo 0 > \"\$f\" 2>/dev/null; done")
             }
             execRoot(cmdScript)
             addLog(LogLevel.INFO, "daemon", "已执行全部解冻 (${frozenUids.size} 个应用，60 秒内暂缓回冻)")
@@ -612,28 +615,37 @@ class RootFreezerController private constructor(private val context: Context) {
             }
         }
 
-        // Sync secondary / dual-app (e.g. user 999 / work profile) UIDs so cloned WeChat/QQ & apps are managed natively
+        // Sync secondary / dual-app (e.g. user 999 / work profile) UIDs (cached 10m to avoid heavy pm scans)
         if (_dualAppSync.value) {
-            val allUsersOut = execRoot("pm list packages -U --user all 2>/dev/null")
-            if (allUsersOut.isNotBlank()) {
-                val regex = Regex("""package:([^\s]+)\s+uid:(\d+)""")
-                for (m in regex.findAll(allUsersOut)) {
-                    val pkg = m.groupValues[1]
-                    val uid = m.groupValues[2].toIntOrNull() ?: continue
-                    if (uid < 100_000 || !seenUids.add(uid)) continue // only secondary/dual-app users
-                    if (isCoreProtected(pkg) || pkg == context.packageName || pkg in protectedRoles) continue
-                    val code = pkgToProfileCode[pkg] ?: when {
-                        pkg in socialSet -> 4
-                        pkg in config.rules -> when (config.ruleFor(pkg).toHostingProfile()) {
-                            HostingProfile.FREE -> 0
-                            HostingProfile.SMART -> 1
-                            HostingProfile.AGGRESSIVE -> 2
-                            HostingProfile.ISOLATED -> 3
+            val nowMs = System.currentTimeMillis()
+            if (nowMs - lastDualScanAt >= 600_000L || cachedDualUserApps.isEmpty()) {
+                lastDualScanAt = nowMs
+                val allUsersOut = execRoot("pm list packages -U --user all 2>/dev/null")
+                if (allUsersOut.isNotBlank()) {
+                    val regex = Regex("""package:([^\s]+)\s+uid:(\d+)""")
+                    cachedDualUserApps = buildList {
+                        for (m in regex.findAll(allUsersOut)) {
+                            val pkg = m.groupValues[1]
+                            val uid = m.groupValues[2].toIntOrNull() ?: continue
+                            if (uid >= 100_000) add(uid to pkg)
                         }
-                        else -> 1
                     }
-                    uidsSb.append(uid).append(' ').append(code).append(' ').append(pkg).append('\n')
                 }
+            }
+            for ((uid, pkg) in cachedDualUserApps) {
+                if (!seenUids.add(uid)) continue
+                if (isCoreProtected(pkg) || pkg == context.packageName || pkg in protectedRoles) continue
+                val code = pkgToProfileCode[pkg] ?: when {
+                    pkg in socialSet -> 4
+                    pkg in config.rules -> when (config.ruleFor(pkg).toHostingProfile()) {
+                        HostingProfile.FREE -> 0
+                        HostingProfile.SMART -> 1
+                        HostingProfile.AGGRESSIVE -> 2
+                        HostingProfile.ISOLATED -> 3
+                    }
+                    else -> 1
+                }
+                uidsSb.append(uid).append(' ').append(code).append(' ').append(pkg).append('\n')
             }
         }
 

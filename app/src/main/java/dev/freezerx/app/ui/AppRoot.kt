@@ -414,7 +414,7 @@ fun AppRoot(
             while (true) {
                 channel.send(ControlCommand(CommandType.SYNC))
                 channel.refreshLink()
-                monitor.sampleNow()
+                withContext(Dispatchers.IO) { monitor.sampleNow() }
                 delay(3_000)
             }
         }
