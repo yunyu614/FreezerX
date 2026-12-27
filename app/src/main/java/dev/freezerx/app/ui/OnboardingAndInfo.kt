@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,6 +43,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -62,6 +64,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -112,7 +115,7 @@ const val AUTHOR_QQ = "13928487"
 const val GITHUB_URL = "https://github.com/yunyu614/FreezerX"
 const val AFDIAN_URL = "https://afdian.com/a/liancan"
 const val BACKDROP_URL = "https://github.com/Kyant0/AndroidLiquidGlass"
-const val APP_VERSION = "1.5.2"
+const val APP_VERSION = "1.6.0"
 private const val SITE_HOME_URL = "https://liancan.top"
 private const val SITE_PROJECT_URL = "https://freezerx.liancan.top"
 private const val COOLAPK_URL = "https://www.coolapk.com/u/39429613"
@@ -185,6 +188,11 @@ object OemPermissionNavigator {
                 )
             }
             if (mfr.contains("oppo") || mfr.contains("oneplus") || mfr.contains("realme")) {
+                add(
+                    Intent().setComponent(
+                        ComponentName("com.oplus.securitypermission", "com.oplus.securitypermission.permission.PermissionAppAllPermissionActivity"),
+                    ).putExtra("packageName", pkg),
+                )
                 add(
                     Intent().setComponent(
                         ComponentName("com.coloros.securitypermission", "com.coloros.securitypermission.permission.PermissionAppAllPermissionActivity"),
@@ -289,7 +297,8 @@ internal fun FreezerModalSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .imePadding(),
         ) {
             Row(
                 modifier = Modifier
@@ -836,12 +845,12 @@ fun TutorialBottomSheet(visible: Boolean, onDismiss: () -> Unit) {
                 "提示：点「应用托管」右上角「批量设置」可多选/全选一键改策略；全部应用支持按「策略 ▾」快速筛选。"),
             "social" to ("微信 / QQ 怎么做到省电又不漏消息？" to
                 "在「偏好 → 冻结策略 → 微信 / QQ 保通知专项」（Pro）中开启后，会保留微信 :push 与 QQ :MSF 消息推送通道，退后台自动冻结小程序与多余子进程，兼顾收消息与低耗电。"),
-            "deep_power" to ("v1.5 深度省电引擎（互拉拦截 / 冷页回写 / 双开）怎么用？" to
-                "• 均在「偏好 → 场景联动与安全保护」中默认开启，且每一项都有独立开关，遇到小众软件冲突可随时单独关闭。\n" +
-                "• 拦截异步与全家桶互拉：eBPF 直接屏蔽无效异步唤醒及后台第三方链式互拉，前台手动跳转照常放行；能效页可看今日真实拦截次数。\n" +
+            "deep_power" to ("v1.6 深度省电引擎（互拉拦截 / 冷页回写 / 双开）怎么用？" to
+                "• 均在「偏好 → 场景联动与安全保护」中可单独开关，遇到小众软件冲突可随时关闭。\n" +
+                "• 拦截异步与全家桶互拉：eBPF 直接屏蔽后台第三方异步互拉，系统调用与前台跳转照常放行；能效页可看今日真实拦截次数。\n" +
                 "• 息屏深度低耗：息屏冻稳后守护进程自动降频挂起等待 eBPF 事件，几乎零自身耗电。\n" +
                 "• 冷页温和回写 ZRAM：冻结 30 秒且大内存应用自动回写 32MB 冷页到 ZRAM，省内存防杀后台（老内核不支持时自动静默跳过）。\n" +
-                "• 双开/分身同步与高温/流量联动：原生纳管双开微信/QQ 等多用户分身；电池 ≥ 40°C 或切换 4G/5G 流量时自动收紧后台，恢复后自动还原。"),
+                "• 双开/分身同步与场景联动：默认同步双开微信/QQ 与 ≥40°C 高温控温；「移动数据自动收紧」为可选开关（默认关闭），可按需开启。"),
             "free_vs_pro" to ("免费版和 Pro 有什么区别？" to
                 "• 永久免费：原生 eBPF 冻结引擎、全家桶互拉拦截/息屏低耗/ZRAM 冷页回写/双开同步、高温与流量自动省电、均衡/极致/消息优先三大方案、微胶囊悬浮窗、实时功耗图表、本地 JSON 导入导出。\n" +
                 "• Pro 专属（新设备 7 天免费试用）：微信/QQ 保通知专项、高级微调延迟参数、低电量/夜间自动切极致、Pro 云端 3 日快照备份（仅正式 Pro）。"),
@@ -1027,7 +1036,7 @@ fun ActivationSheet(
                     if (licenseState.isPro) {
                         "已激活一机一码永久授权，全功能无限制使用。"
                     } else {
-                        "新设备免费畅享 7 天全功能体验；7 天后微信/QQ专项、高级微调、低电量/夜间自动极致与云端 3 日备份需激活 Pro 解锁（微胶囊、极致续航与本地备份永久免费）。"
+                        "新设备免费畅享 7 天 Pro 试用（含微信/QQ专项、高级微调、低电量/夜间自动极致）；云端 3 日快照备份为正式 Pro 专属，微胶囊、极致续航与本地备份永久免费。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryContent,
@@ -1394,6 +1403,8 @@ fun AboutSheet(visible: Boolean, onDismiss: () -> Unit) {
     var checking by remember { mutableStateOf(false) }
     var checkMsg by remember { mutableStateOf<String?>(null) }
     var foundUpdate by remember { mutableStateOf<dev.freezerx.app.update.UpdateInfo?>(null) }
+    var downloading by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableStateOf(-1f) }
     var showQr by remember { mutableStateOf(false) }
     var qqCopied by remember { mutableStateOf(false) }
 
@@ -1455,13 +1466,57 @@ fun AboutSheet(visible: Boolean, onDismiss: () -> Unit) {
                 }
                 foundUpdate?.let { upd ->
                     Spacer(Modifier.height(10.dp))
-                    LiquidActionButton(
-                        prominent = true,
-                        onClick = {
-                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.downloadUrl))) }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("前往下载 v${upd.versionName}", fontWeight = FontWeight.SemiBold) }
+                    if (downloading) {
+                        if (downloadProgress in 0f..1f) {
+                            LinearProgressIndicator(
+                                progress = { downloadProgress },
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                                color = palette.accent,
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                                color = palette.accent,
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        LiquidActionButton(
+                            enabled = !downloading,
+                            prominent = true,
+                            onClick = {
+                                if (!upd.downloadUrl.endsWith(".apk", ignoreCase = true)) {
+                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.downloadUrl))) }
+                                    return@LiquidActionButton
+                                }
+                                downloading = true
+                                downloadProgress = -1f
+                                checkMsg = "正在下载 v${upd.versionName}…"
+                                scope.launch {
+                                    dev.freezerx.app.update.UpdateChecker.downloadApk(context, upd.downloadUrl) { done, total ->
+                                        downloadProgress = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else -1f
+                                    }.onSuccess { apk ->
+                                        downloading = false
+                                        checkMsg = "下载完成，正在拉起安装…"
+                                        dev.freezerx.app.update.UpdateChecker.installApk(context, apk).onFailure {
+                                            checkMsg = "拉起安装失败，请检查「安装未知应用」权限"
+                                        }
+                                    }.onFailure { err ->
+                                        downloading = false
+                                        checkMsg = err.message ?: "下载失败，可点右侧浏览器下载"
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text(if (downloading) "下载中…" else "立即更新 v${upd.versionName}", fontWeight = FontWeight.SemiBold) }
+                        LiquidActionButton(
+                            compact = true,
+                            onClick = {
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.downloadUrl))) }
+                            },
+                        ) { Text("浏览器", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                    }
                 }
             }
         }

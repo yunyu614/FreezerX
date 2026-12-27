@@ -8,15 +8,9 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Typeface
-import android.graphics.drawable.Icon
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
-import android.os.Looper
 import dev.freezerx.app.channel.ClientChannel
 import dev.freezerx.app.ui.MainActivity
 import dev.freezerx.common.ipc.CommandType
@@ -25,11 +19,12 @@ import java.util.Locale
 import kotlin.math.abs
 
 /**
- * Foreground service that samples real-time power at low overhead and updates the persistent
- * status-bar notification (with optional dynamic live-watt status bar icon and quick actions).
+ * Foreground service that samples real-time power on a background HandlerThread and updates the
+ * persistent status-bar notification with quick actions.
  */
 class PowerMonitorService : Service() {
-    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var workerThread: HandlerThread
+    private lateinit var handler: Handler
     private lateinit var monitor: PowerMonitor
     private lateinit var nm: NotificationManager
 
@@ -45,6 +40,8 @@ class PowerMonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        workerThread = HandlerThread("freezerx-power-ticker").apply { start() }
+        handler = Handler(workerThread.looper)
         monitor = PowerMonitor.get(this)
         nm = getSystemService(NotificationManager::class.java)
         ensureChannel()
@@ -69,6 +66,7 @@ class PowerMonitorService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(ticker)
+        workerThread.quitSafely()
         if (!monitor.state.value.overlayEnabled) {
             FloatingPowerOverlay.hide()
         }
@@ -132,7 +130,7 @@ class PowerMonitorService : Service() {
         val openApp = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java),
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val toggleMaster = PendingIntent.getBroadcast(
@@ -168,22 +166,6 @@ class PowerMonitorService : Service() {
         return builder.build()
     }
 
-    private fun renderWattIcon(watts: Double): Icon {
-        val text = if (watts >= 10.0) String.format(Locale.US, "%.0fW", watts) else String.format(Locale.US, "%.1f", watts)
-        val size = 72
-        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textAlign = Paint.Align.CENTER
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textSize = if (text.length <= 3) 40f else 32f
-        }
-        val y = (size / 2f) - ((paint.descent() + paint.ascent()) / 2f)
-        canvas.drawText(text, size / 2f, y, paint)
-        return Icon.createWithBitmap(bmp)
-    }
-
     companion object {
         private const val CHANNEL_ID = "freezerx_power_live"
         private const val NOTIFY_ID = 1007
@@ -194,24 +176,32 @@ class PowerMonitorService : Service() {
         }
 
         fun stop(context: Context) {
-            context.startService(Intent(context, PowerMonitorService::class.java).setAction(ACTION_STOP))
+            context.stopService(Intent(context, PowerMonitorService::class.java))
         }
     }
 }
 
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        dev.freezerx.app.root.RootFreezerController.get(context).startAsync()
-        val channel = ClientChannel.get()
-        when (intent.action) {
-            ACTION_TOGGLE_MASTER -> {
-                channel.updateConfig { it.copy(global = it.global.copy(masterEnabled = !it.global.masterEnabled)) }
+        val action = intent.action
+        val pending = goAsync()
+        Thread {
+            try {
+                dev.freezerx.app.root.RootFreezerController.get(context).startAsync()
+                val channel = ClientChannel.get()
+                when (action) {
+                    ACTION_TOGGLE_MASTER -> {
+                        channel.updateConfig { it.copy(global = it.global.copy(masterEnabled = !it.global.masterEnabled)) }
+                    }
+                    ACTION_SYNC -> {
+                        channel.send(ControlCommand(CommandType.SYNC))
+                        PowerMonitor.get(context).sampleNow()
+                    }
+                }
+            } finally {
+                pending.finish()
             }
-            ACTION_SYNC -> {
-                channel.send(ControlCommand(CommandType.SYNC))
-                PowerMonitor.get(context).sampleNow()
-            }
-        }
+        }.start()
     }
 
     companion object {
@@ -223,11 +213,18 @@ class NotificationActionReceiver : BroadcastReceiver() {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
-        dev.freezerx.app.root.RootFreezerController.get(context).startAsync()
-        val st = PowerMonitor.get(context).state.value
-        if (st.notificationEnabled || st.overlayEnabled) {
-            runCatching { PowerMonitorService.start(context) }
-        }
+        val pending = goAsync()
+        Thread {
+            try {
+                dev.freezerx.app.root.RootFreezerController.get(context).startAsync()
+                val st = PowerMonitor.get(context).state.value
+                if (st.notificationEnabled || st.overlayEnabled) {
+                    runCatching { PowerMonitorService.start(context) }
+                }
+            } finally {
+                pending.finish()
+            }
+        }.start()
     }
 }
 

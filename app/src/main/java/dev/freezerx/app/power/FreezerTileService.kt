@@ -15,10 +15,18 @@ class FreezerTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        dev.freezerx.app.root.RootFreezerController.get(this).startAsync()
-        val channel = ClientChannel.get()
-        channel.updateConfig { it.copy(global = it.global.copy(masterEnabled = !it.global.masterEnabled)) }
-        syncTile()
+        val action = Runnable {
+            val ctrl = dev.freezerx.app.root.RootFreezerController.get(this)
+            ctrl.startAsync()
+            val channel = ClientChannel.get()
+            val nextEnabled = !channel.config.value.global.masterEnabled
+            channel.updateConfig { it.copy(global = it.global.copy(masterEnabled = nextEnabled)) }
+            if (!nextEnabled) {
+                ctrl.thawAll()
+            }
+            syncTile()
+        }
+        if (isLocked) unlockAndRun(action) else action.run()
     }
 
     private fun syncTile() {

@@ -32,7 +32,8 @@
 
         <activity
             android:name="dev.freezerx.app.ui.MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -81,6 +82,7 @@
         <service
             android:name=".power.FreezerTileService"
             android:exported="true"
+            android:icon="@drawable/ic_tile_snowflake"
             android:label="FreezerX"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

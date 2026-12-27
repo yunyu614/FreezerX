@@ -823,14 +823,21 @@ fun AppsScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                for (f in AppCategoryFilter.entries) {
-                    IosPillChip(
-                        label = f.label,
-                        selected = filter == f,
-                        onClick = { filter = f },
-                    )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (f in AppCategoryFilter.entries) {
+                        IosPillChip(
+                            label = f.label,
+                            selected = filter == f,
+                            onClick = { filter = f },
+                        )
+                    }
                 }
-                Spacer(Modifier.weight(1f))
                 Box {
                     val curStrat = strategyFilter
                     IosPillChip(

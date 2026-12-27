@@ -91,6 +91,9 @@ class PowerMonitor private constructor(private val context: Context) {
     private var lastSampleTs = 0L
 
     @Volatile
+    private var lastLiveSampleStartTs = 0L
+
+    @Volatile
     private var lastAppCycleTs = 0L
 
     @Volatile
@@ -108,18 +111,43 @@ class PowerMonitor private constructor(private val context: Context) {
     private var lastPruneTs = 0L
     private var lastSceneCheckTs = 0L
 
+    private val workerExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "freezerx-power-io").apply { isDaemon = true }
+    }
+
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
-            when (intent.action) {
-                Intent.ACTION_POWER_DISCONNECTED -> startNewCycle()
-                Intent.ACTION_POWER_CONNECTED -> finalizeCurrentSlice(System.currentTimeMillis())
-                Intent.ACTION_SCREEN_OFF -> {
-                    finalizeCurrentSlice(System.currentTimeMillis())
-                    highStandbySince = 0L
+            val action = intent.action
+            val pending = goAsync()
+            workerExecutor.execute {
+                try {
+                    when (action) {
+                        Intent.ACTION_POWER_DISCONNECTED -> {
+                            sampleNow()
+                            startNewCycle()
+                            sampleNow()
+                        }
+                        Intent.ACTION_POWER_CONNECTED -> {
+                            finalizeCurrentSlice(System.currentTimeMillis())
+                            sampleNow()
+                        }
+                        Intent.ACTION_SCREEN_OFF -> {
+                            finalizeCurrentSlice(System.currentTimeMillis())
+                            highStandbySince = 0L
+                            dev.freezerx.app.root.RootFreezerController.get(context).notifyScreenState(false)
+                            sampleNow()
+                        }
+                        Intent.ACTION_SCREEN_ON -> {
+                            highStandbySince = 0L
+                            dev.freezerx.app.root.RootFreezerController.get(context).notifyScreenState(true)
+                            sampleNow()
+                        }
+                        else -> sampleNow()
+                    }
+                } finally {
+                    pending.finish()
                 }
-                Intent.ACTION_SCREEN_ON -> highStandbySince = 0L
             }
-            sampleNow()
         }
     }
 
@@ -131,19 +159,24 @@ class PowerMonitor private constructor(private val context: Context) {
             addAction(Intent.ACTION_SCREEN_OFF)
         }
         runCatching { context.registerReceiver(receiver, filter) }
-        val latestCycles = db.queryCycles(30)
-        currentCycle = latestCycles.firstOrNull()
-        _state.value = _state.value.copy(
-            activeCycle = currentCycle,
-            historyCycles = latestCycles,
-        )
-        sampleNow()
+        workerExecutor.execute {
+            val latestCycles = db.queryCycles(30)
+            currentCycle = latestCycles.firstOrNull()
+            _state.value = _state.value.copy(
+                activeCycle = currentCycle,
+                historyCycles = latestCycles,
+                dailyTrends = buildDailyTrends(latestCycles),
+            )
+            val screenOn = powerManager?.isInteractive != false
+            dev.freezerx.app.root.RootFreezerController.get(context).notifyScreenState(screenOn)
+            sampleNow()
+        }
     }
 
     fun setDualCell(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_DUAL_CELL, enabled).apply()
         _state.value = _state.value.copy(dualCellEnabled = enabled)
-        sampleNow()
+        workerExecutor.execute { sampleNow() }
     }
 
     fun setNotificationEnabled(enabled: Boolean) {
@@ -173,9 +206,10 @@ class PowerMonitor private constructor(private val context: Context) {
         val lastIngested = prefs.getLong(KEY_LAST_DAEMON_TS, 0L)
         var maxTs = lastIngested
         var prevTs = lastIngested
-        var prevCharging = false
+        var prevCharging = prefs.getBoolean(KEY_LAST_DAEMON_CHARGING, false)
         var cycle = currentCycle
         var cycleChanged = false
+        val liveStart = lastLiveSampleStartTs
         val appActiveCutoff = lastAppCycleTs
         val uidPkgCache = HashMap<Int, String?>()
         val pm = context.packageManager
@@ -212,124 +246,128 @@ class PowerMonitor private constructor(private val context: Context) {
         }
 
         runCatching {
-            for (line in lines) {
-                val p = line.split(',')
-                if (p.size < 9) continue
-                val ts = p[0].toLongOrNull() ?: continue
-                if (ts <= lastIngested) continue
-                val level = p[1].toIntOrNull() ?: 0
-                val powerMw = p[2].toIntOrNull() ?: 0
-                val currentMa = p[3].toIntOrNull() ?: 0
-                val voltageMv = p[4].toIntOrNull() ?: 3850
-                val tempDeciC = p[5].toIntOrNull() ?: 300
-                val screenOn = p[6] == "1"
-                val charging = p[7] == "1"
-                val frozenCount = p[8].toIntOrNull() ?: 0
-                val fgUid = p.getOrNull(9)?.toIntOrNull() ?: -1
-                val fgPkg = if (screenOn && fgUid >= 10_000) {
-                    uidPkgCache.getOrPut(fgUid) {
-                        runCatching { pm.getPackagesForUid(fgUid % 100_000)?.firstOrNull() }.getOrNull()
+            db.runInTransaction {
+                for (line in lines) {
+                    val p = line.split(',')
+                    if (p.size < 9) continue
+                    val ts = p[0].toLongOrNull() ?: continue
+                    if (ts <= lastIngested) continue
+                    val level = p[1].toIntOrNull() ?: 0
+                    val powerMw = p[2].toIntOrNull() ?: 0
+                    val currentMa = p[3].toIntOrNull() ?: 0
+                    val voltageMv = p[4].toIntOrNull() ?: 3850
+                    val tempDeciC = p[5].toIntOrNull() ?: 300
+                    val screenOn = p[6] == "1"
+                    val charging = p[7] == "1"
+                    val frozenCount = p[8].toIntOrNull() ?: 0
+                    val fgUid = p.getOrNull(9)?.toIntOrNull() ?: -1
+                    val fgPkg = if (screenOn && fgUid >= 10_000) {
+                        uidPkgCache.getOrPut(fgUid) {
+                            runCatching { pm.getPackagesForUid(fgUid % 100_000)?.firstOrNull() }.getOrNull()
+                        }
+                    } else {
+                        null
                     }
-                } else {
-                    null
-                }
 
-                db.insertSample(
-                    PowerSample(
-                        timestamp = ts,
-                        level = level,
-                        powerMw = powerMw,
-                        currentMa = currentMa,
-                        voltageMv = voltageMv,
-                        tempDeciC = tempDeciC,
-                        screenOn = screenOn,
-                        charging = charging,
-                        foregroundPackage = fgPkg,
-                        frozenCount = frozenCount,
-                    ),
-                )
-
-                // Integrate missed periods (when app was killed or suspended in Deep Doze) into currentCycle.
-                // Skip samples that overlap with live in-app sampling to avoid double-counting.
-                val overlappedWithLiveApp = appActiveCutoff > 0L && abs(ts - appActiveCutoff) <= 45_000L
-                if (!overlappedWithLiveApp) {
-                    if (prevCharging && !charging) {
-                        flushDaemonSlice()
-                        val fresh = ChargeCycleRecord(
-                            id = 0,
-                            startTs = ts,
-                            endTs = ts,
-                            startLevel = level,
-                            endLevel = level,
-                            screenOnMs = 0,
-                            screenOffMs = 0,
-                            screenOnMwh = 0.0,
-                            screenOffMwh = 0.0,
-                            maxTempDeciC = tempDeciC,
+                    // Skip samples that overlap with live in-app sampling window to avoid duplicate rows & double-counting.
+                    val overlappedWithLiveApp = liveStart > 0L && appActiveCutoff > 0L &&
+                        ts in (liveStart - 5_000L)..(appActiveCutoff + 5_000L)
+                    if (!overlappedWithLiveApp) {
+                        db.insertSample(
+                            PowerSample(
+                                timestamp = ts,
+                                level = level,
+                                powerMw = powerMw,
+                                currentMa = currentMa,
+                                voltageMv = voltageMv,
+                                tempDeciC = tempDeciC,
+                                screenOn = screenOn,
+                                charging = charging,
+                                foregroundPackage = fgPkg,
+                                frozenCount = frozenCount,
+                            ),
                         )
-                        val newId = db.saveCycle(fresh)
-                        cycle = fresh.copy(id = newId)
-                        cycleChanged = true
-                    } else if (!charging && prevTs in 1 until ts) {
-                        val gapMs = (ts - prevTs).coerceAtMost(180_000L)
-                        if (gapMs > 0L) {
-                            val base = cycle ?: run {
-                                val fresh = ChargeCycleRecord(
-                                    id = 0,
-                                    startTs = prevTs,
-                                    endTs = prevTs,
-                                    startLevel = level,
-                                    endLevel = level,
-                                    screenOnMs = 0,
-                                    screenOffMs = 0,
-                                    screenOnMwh = 0.0,
-                                    screenOffMwh = 0.0,
-                                    maxTempDeciC = tempDeciC,
-                                )
-                                val newId = db.saveCycle(fresh)
-                                fresh.copy(id = newId)
-                            }
-                            val effPowerMw = if (!screenOn) powerMw.coerceIn(0, 4_500) else powerMw.coerceAtLeast(0)
-                            val energyMwh = effPowerMw * (gapMs / 3_600_000.0)
-                            cycle = base.copy(
-                                endTs = maxOf(base.endTs, ts),
-                                endLevel = level,
-                                screenOnMs = base.screenOnMs + if (screenOn) gapMs else 0L,
-                                screenOffMs = base.screenOffMs + if (!screenOn) gapMs else 0L,
-                                screenOnMwh = base.screenOnMwh + if (screenOn) energyMwh else 0.0,
-                                screenOffMwh = base.screenOffMwh + if (!screenOn) energyMwh else 0.0,
-                                maxTempDeciC = maxOf(base.maxTempDeciC, tempDeciC),
-                            )
-                            cycleChanged = true
 
-                            if (screenOn && !fgPkg.isNullOrBlank()) {
-                                if (slicePkg != fgPkg || (sliceEndTs > 0L && ts - sliceEndTs > 120_000L)) {
-                                    flushDaemonSlice()
-                                    slicePkg = fgPkg
-                                    sliceStartTs = prevTs
+                        if (prevCharging && !charging) {
+                            flushDaemonSlice()
+                            val fresh = ChargeCycleRecord(
+                                id = 0,
+                                startTs = ts,
+                                endTs = ts,
+                                startLevel = level,
+                                endLevel = level,
+                                screenOnMs = 0,
+                                screenOffMs = 0,
+                                screenOnMwh = 0.0,
+                                screenOffMwh = 0.0,
+                                maxTempDeciC = tempDeciC,
+                            )
+                            val newId = db.saveCycle(fresh)
+                            cycle = fresh.copy(id = newId)
+                            cycleChanged = true
+                        } else if (!charging && prevTs in 1 until ts) {
+                            val gapMs = (ts - prevTs).coerceAtMost(180_000L)
+                            if (gapMs > 0L) {
+                                val base = cycle ?: run {
+                                    val fresh = ChargeCycleRecord(
+                                        id = 0,
+                                        startTs = prevTs,
+                                        endTs = prevTs,
+                                        startLevel = level,
+                                        endLevel = level,
+                                        screenOnMs = 0,
+                                        screenOffMs = 0,
+                                        screenOnMwh = 0.0,
+                                        screenOffMwh = 0.0,
+                                        maxTempDeciC = tempDeciC,
+                                    )
+                                    val newId = db.saveCycle(fresh)
+                                    fresh.copy(id = newId)
                                 }
-                                sliceEndTs = ts
-                                sliceEnergyMwh += energyMwh
-                                slicePowerSum += effPowerMw
-                                sliceTempSum += tempDeciC
-                                sliceCount++
-                            } else {
-                                flushDaemonSlice()
+                                val effPowerMw = if (!screenOn) powerMw.coerceIn(0, 4_500) else powerMw.coerceAtLeast(0)
+                                val energyMwh = effPowerMw * (gapMs / 3_600_000.0)
+                                cycle = base.copy(
+                                    endTs = maxOf(base.endTs, ts),
+                                    endLevel = level,
+                                    screenOnMs = base.screenOnMs + if (screenOn) gapMs else 0L,
+                                    screenOffMs = base.screenOffMs + if (!screenOn) gapMs else 0L,
+                                    screenOnMwh = base.screenOnMwh + if (screenOn) energyMwh else 0.0,
+                                    screenOffMwh = base.screenOffMwh + if (!screenOn) energyMwh else 0.0,
+                                    maxTempDeciC = maxOf(base.maxTempDeciC, tempDeciC),
+                                )
+                                cycleChanged = true
+
+                                if (screenOn && !fgPkg.isNullOrBlank()) {
+                                    if (slicePkg != fgPkg || (sliceEndTs > 0L && ts - sliceEndTs > 120_000L)) {
+                                        flushDaemonSlice()
+                                        slicePkg = fgPkg
+                                        sliceStartTs = prevTs
+                                    }
+                                    sliceEndTs = ts
+                                    sliceEnergyMwh += energyMwh
+                                    slicePowerSum += effPowerMw
+                                    sliceTempSum += tempDeciC
+                                    sliceCount++
+                                } else {
+                                    flushDaemonSlice()
+                                }
                             }
                         }
+                    } else {
+                        flushDaemonSlice()
                     }
-                } else {
-                    flushDaemonSlice()
-                }
 
-                prevTs = ts
-                prevCharging = charging
-                if (ts > maxTs) maxTs = ts
+                    prevTs = ts
+                    prevCharging = charging
+                    if (ts > maxTs) maxTs = ts
+                }
+                flushDaemonSlice()
+                if (cycleChanged && cycle != null) {
+                    db.saveCycle(cycle!!)
+                }
             }
-            flushDaemonSlice()
         }
         if (cycleChanged && cycle != null) {
-            db.saveCycle(cycle)
             currentCycle = cycle
             val cycles = db.queryCycles(30)
             _state.value = _state.value.copy(
@@ -338,7 +376,12 @@ class PowerMonitor private constructor(private val context: Context) {
                 dailyTrends = buildDailyTrends(cycles),
             )
         }
-        if (maxTs > lastIngested) prefs.edit().putLong(KEY_LAST_DAEMON_TS, maxTs).apply()
+        if (maxTs > lastIngested) {
+            prefs.edit()
+                .putLong(KEY_LAST_DAEMON_TS, maxTs)
+                .putBoolean(KEY_LAST_DAEMON_CHARGING, prevCharging)
+                .apply()
+        }
     }
 
     fun setStatusBarWattIcon(enabled: Boolean) {
@@ -391,9 +434,10 @@ class PowerMonitor private constructor(private val context: Context) {
         if (now - lastSceneCheckTs < 60_000L) return
         lastSceneCheckTs = now
         val st = _state.value
+        val hasPro = dev.freezerx.app.license.LicenseManager.get(context).state.value.hasProAccess
         val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-        val nightNow = st.nightAutoExtreme && (hour >= 23 || hour < 7)
-        val lowBattNow = st.lowBatteryAutoExtreme && !charging && level in 1..st.lowBatteryThreshold
+        val nightNow = hasPro && st.nightAutoExtreme && (hour >= 23 || hour < 7)
+        val lowBattNow = hasPro && st.lowBatteryAutoExtreme && !charging && level in 1..st.lowBatteryThreshold
         val highTempNow = st.highTempAutoExtreme && tempC >= 40.0
         val highTempStillHot = st.highTempAutoExtreme && tempC > 36.5
         val cellularNow = st.mobileDataAutoTighten && !charging && isOnCellularData()
@@ -407,7 +451,7 @@ class PowerMonitor private constructor(private val context: Context) {
             else -> ""
         }
         val shouldRelease = !nightNow &&
-            (!st.lowBatteryAutoExtreme || charging || level >= st.lowBatteryThreshold + 5) &&
+            (!hasPro || !st.lowBatteryAutoExtreme || charging || level >= st.lowBatteryThreshold + 5) &&
             !highTempStillHot &&
             !cellularNow
 
@@ -474,15 +518,16 @@ class PowerMonitor private constructor(private val context: Context) {
     private var lowScreenOnStreak: Int = 0
 
     private fun toMilliAmps(rawCurrent: Int, screenOn: Boolean): Double {
-        val absRaw = abs(rawCurrent)
-        if (absRaw >= 15_000) {
+        if (rawCurrent == Int.MIN_VALUE || rawCurrent == Int.MAX_VALUE) return 0.0
+        val absRaw = abs(rawCurrent.toLong())
+        if (absRaw >= 15_000L) {
             if (!detectedMicroAmps || !everSawUa) {
                 detectedMicroAmps = true
                 everSawUa = true
                 prefs.edit().putBoolean(KEY_UNIT_UA, true).putBoolean(KEY_UNIT_UA_LOCKED, true).apply()
             }
             lowScreenOnStreak = 0
-        } else if (detectedMicroAmps && !everSawUa && screenOn && absRaw in 80..12_000) {
+        } else if (detectedMicroAmps && !everSawUa && screenOn && absRaw in 80L..12_000L) {
             lowScreenOnStreak++
             if (lowScreenOnStreak >= 3) {
                 detectedMicroAmps = false
@@ -533,6 +578,7 @@ class PowerMonitor private constructor(private val context: Context) {
         db.insertSample(sample)
 
         val deltaMs = if (lastSampleTs in 1 until now) (now - lastSampleTs).coerceAtMost(120_000L) else 0L
+        if (lastLiveSampleStartTs == 0L) lastLiveSampleStartTs = now
         lastSampleTs = now
         lastAppCycleTs = now
 
@@ -606,6 +652,7 @@ class PowerMonitor private constructor(private val context: Context) {
         }.sortedByDescending { it.energyMwh }
     }
 
+    @Synchronized
     private fun startNewCycle(level: Int = _state.value.level, tempDeciC: Int = (_state.value.tempC * 10).roundToInt(), now: Long = System.currentTimeMillis()) {
         val fresh = ChargeCycleRecord(
             id = 0,
@@ -671,6 +718,7 @@ class PowerMonitor private constructor(private val context: Context) {
         }
     }
 
+    @Synchronized
     private fun finalizeCurrentSlice(now: Long) {
         val pkg = activeSlicePkg ?: return
         if (activeSliceCount > 0 && now - activeSliceStartTs >= 3_000L) {
@@ -741,6 +789,7 @@ class PowerMonitor private constructor(private val context: Context) {
         private const val KEY_PREV_OFF_DELAY = "prev_off_delay_ms"
         private const val KEY_PREV_THAW_DELAY = "prev_thaw_delay_ms"
         private const val KEY_LAST_DAEMON_TS = "last_daemon_power_ts"
+        private const val KEY_LAST_DAEMON_CHARGING = "last_daemon_charging"
         private const val KEY_UNIT_UA = "current_unit_is_ua_v2"
         private const val KEY_UNIT_UA_LOCKED = "current_unit_ua_locked"
         private const val STANDBY_ALERT_MW = 850

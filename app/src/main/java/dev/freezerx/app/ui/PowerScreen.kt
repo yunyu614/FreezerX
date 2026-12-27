@@ -88,7 +88,8 @@ fun PowerScreen(
     var inspectedCycle by remember { mutableStateOf<ChargeCycleRecord?>(null) }
 
     val now = System.currentTimeMillis()
-    val (samples, slices) = remember(power.recentSamples.size, range) {
+    val latestSampleTs = power.recentSamples.lastOrNull()?.timestamp ?: 0L
+    val (samples, slices) = remember(latestSampleTs, range) {
         when (range) {
             PowerRange.CYCLE -> {
                 val from = power.activeCycle?.startTs ?: (now - 6L * 3_600_000L)
@@ -98,7 +99,7 @@ fun PowerScreen(
         }
     }
     val appRanking = remember(slices) { monitor.summarizeApps(slices) }
-    val fallbackTodayRanking = remember(power.recentSamples.size, range, appRanking.isEmpty()) {
+    val fallbackTodayRanking = remember(latestSampleTs, range, appRanking.isEmpty()) {
         if (appRanking.isNotEmpty() || range == PowerRange.TODAY) {
             emptyList()
         } else {
@@ -549,7 +550,7 @@ private fun WakeLeaderboardRow(item: WakeLeaderboardItem) {
                 Text(
                     "唤醒 ${item.wakeCount} 次",
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFFD97706),
+                    color = palette.warning,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 )

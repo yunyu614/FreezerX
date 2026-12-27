@@ -1,6 +1,6 @@
 {
-  "versionName": "1.5.2",
-  "versionCode": 152,
-  "changelog": "• 全机型权威息屏判定（含 AOD 息屏显示）：守护进程直接读取系统 mWakefulness 状态（Awake/Asleep/Dozing），彻底修复 vivo X300 / 联发科天玑 9500 等机型息屏误判与待机时长不涨问题\n• 补全全品牌电池健康度读取：新增 bms/charge_full、battery/soh、bms/soh 与 fg_soh 节点探测，修复 vivo / 联发科 / OPPO 电池健康度显示 —\n• 修复整夜待机只读 ~2 小时：守护进程功耗日志上限扩至 512 KB，导入上限由 200 行扩至 2000 行，完整覆盖 16+ 小时整夜待机\n• 修复软件实际使用时间漏记（如抖音显示 0m）：守护进程功耗日志新增前台 UID 记录并优化 top-app 识别，即使划掉 FreezerX 后台也能精准还原每个 App 的实际使用时长与耗电\n• 过滤锁屏瞬间过渡态虚高功耗，息屏不足 1 分钟显示 <1m、不足 30 秒显示统计中",
-  "downloadUrl": "https://freezerx.liancan.top/downloads/FreezerX-v1.5.2-release.apk"
+  "versionName": "1.6.0",
+  "versionCode": 160,
+  "changelog": "• 重构原生 eBPF Binder 探针：补齐 8 字节 trace_entry 头并修复系统调用/同步唤醒放行逻辑，实现真毫秒级唤醒与零死锁\n• 重构 Magisk/KernelSU/APatch 内置防掉模块：补全 META-INF 安装脚本与 0755 权限，解决 Magisk 刷入失败\n• 全面消除主线程卡顿与 ANR：功耗 SQLite 启用 WAL 与事务批量入库，3s 采样与广播全面迁至后台线程\n• 彻底修复微胶囊悬浮窗在 Android 12+ 偶发遮挡触控（alpha 0.78 规范穿透），并修复窄屏筛选与实时功耗曲线满 240 点冻住问题\n• 加固双开/工作资料多用户安全过滤（杜绝误冻分身系统服务）、修复 0 Fork 息屏判定、补全三星/欧加/联发科电池健康度与全品牌保护名单\n• 强化 Pro 授权与更新安全：补齐 /api/order/status 设备绑定校验、APK 安装包头校验及关于页应用内直下更新",
+  "downloadUrl": "https://freezerx.liancan.top/downloads/FreezerX-v1.6.0-release.apk"
 }

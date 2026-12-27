@@ -551,7 +551,11 @@ fun AppRoot(
             }
 
             // Soft top status-bar gradient scrim so scrolled content fades cleanly under the clock & icons
-            val scrimColor = if (dark) Color(0xFF0E1014) else wallpaperPreset.lightPalette.first()
+            val scrimColor = if (dark) {
+                if (wallpaperPreset == WallpaperPreset.CLASSIC_SOLID) Color(0xFF000000) else Color(0xFF0E1014)
+            } else {
+                wallpaperPreset.lightPalette.first()
+            }
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)

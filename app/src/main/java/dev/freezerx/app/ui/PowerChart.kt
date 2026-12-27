@@ -7,6 +7,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,9 +74,10 @@ fun PowerTimelineChart(
     slices: List<AppUsageSlice>,
     modifier: Modifier = Modifier,
 ) {
-    var selectedIdx by remember(samples) { mutableStateOf<Int?>(null) }
-    var targetReveal by remember(samples.size) { mutableStateOf(0f) }
-    LaunchedEffect(samples.size) { targetReveal = 1f }
+    var selectedIdx by remember { mutableStateOf<Int?>(null) }
+    val safeSelectedIdx = selectedIdx?.takeIf { it in samples.indices }
+    var targetReveal by remember { mutableStateOf(0f) }
+    LaunchedEffect(Unit) { targetReveal = 1f }
     val reveal by animateFloatAsState(
         targetValue = targetReveal,
         animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
@@ -93,7 +96,7 @@ fun PowerTimelineChart(
 
     Column(modifier = modifier) {
         // Scrubbing tooltip header
-        val activeSample = selectedIdx?.let { samples.getOrNull(it) } ?: samples.lastOrNull()
+        val activeSample = safeSelectedIdx?.let { samples.getOrNull(it) } ?: samples.lastOrNull()
         if (activeSample != null) {
             val fgName = activeSample.foregroundPackage?.let { AppVisualCache.labelOf(pm, it) }
             Surface(
@@ -420,7 +423,9 @@ private fun AppIconTimelineStrip(
             .take(6)
             .sortedBy { it.second }
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

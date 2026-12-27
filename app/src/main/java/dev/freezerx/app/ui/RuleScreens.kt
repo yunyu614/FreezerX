@@ -170,15 +170,23 @@ fun SettingsScreen(
         }
     }
 
+    var localBackupMsg by remember { mutableStateOf<String?>(null) }
+
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
+        if (uri == null) {
+            localBackupMsg = "已取消导出"
+            return@rememberLauncherForActivityResult
+        }
         val text = channel.exportConfig()
-        val saved = uri != null && context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } != null
-        message = if (saved) "配置已导出" else "导出取消"
+        val saved = runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } != null
+        }.getOrDefault(false)
+        localBackupMsg = if (saved) "配置已导出至本地 JSON" else "导出失败：无法写入目标文件"
     }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         val text = runCatching { context.contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() } }.getOrNull()
-        message = if (text == null) "无法读取文件" else channel.importConfig(text).fold({ "配置已导入并生效" }, { "导入失败：${it.message}" })
+        localBackupMsg = if (text == null) "无法读取文件" else channel.importConfig(text).fold({ "配置已导入并生效" }, { "导入失败：${it.message}" })
     }
 
     // ---- Dedicated Sheets ----
@@ -678,7 +686,7 @@ fun SettingsScreen(
                     valueMs = global.backgroundDelayMs,
                     minMs = 1_000L,
                     maxMs = 15_000L,
-                    stepMs = 1_000L,
+                    stepMs = 500L,
                     defaultMs = 3_000L,
                 ) { v ->
                     if (!licenseState.hasProAccess) activeSheet = SettingsSheetTarget.ACTIVATION
@@ -721,10 +729,15 @@ fun SettingsScreen(
 
     LaunchedEffect(activeSheet, licenseState.isPro) {
         if (activeSheet == SettingsSheetTarget.BACKUP_RESTORE && licenseState.isPro) {
-            licenseManager.listCloudBackups().onSuccess {
-                cloudBackups = it
-                backupsLoaded = true
-            }
+            licenseManager.listCloudBackups()
+                .onSuccess {
+                    cloudBackups = it
+                    backupsLoaded = true
+                }
+                .onFailure { err ->
+                    message = err.message ?: "获取云备份列表失败"
+                    backupsLoaded = true
+                }
         }
     }
 
@@ -767,6 +780,7 @@ fun SettingsScreen(
         onDismiss = {
             activeSheet = SettingsSheetTarget.NONE
             message = null
+            localBackupMsg = null
         },
     ) {
         item {
@@ -794,8 +808,8 @@ fun SettingsScreen(
                 HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
                 GlassSwitchLine(
                     title = "每日自动云备份",
-                    subtitle = if (autoCloudBackup) "已开启 · Pro 每日静默备份 1 次托管规则" else "已关闭 · 仅在你手动点击时上传",
-                    checked = autoCloudBackup,
+                    subtitle = if (autoCloudBackup && licenseState.isPro) "已开启 · Pro 每日静默备份 1 次托管规则" else if (!licenseState.isPro) "需激活 Pro 授权后开启" else "已关闭 · 仅在你手动点击时上传",
+                    checked = autoCloudBackup && licenseState.isPro,
                     onCheckedChange = { on ->
                         if (on && !licenseState.isPro) {
                             activeSheet = SettingsSheetTarget.ACTIVATION
@@ -982,6 +996,10 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f),
                     ) { Text("导入 JSON", fontSize = 14.sp, maxLines = 1, fontWeight = FontWeight.SemiBold) }
                 }
+                localBackupMsg?.let {
+                    Spacer(Modifier.height(10.dp))
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = palette.accent)
+                }
             }
         }
     }
@@ -1070,7 +1088,7 @@ fun SettingsScreen(
                 SettingsNavLine(
                     icon = Icons.Rounded.ChatBubbleOutline,
                     title = "微信 / QQ 保通知专项",
-                    subtitle = socialSub,
+                    subtitle = if (licenseState.hasProAccess) socialSub else "Pro 功能 · 保留推送通道同时冻结小程序与冗余进程",
                     showDivider = true,
                     onClick = { activeSheet = SettingsSheetTarget.SOCIAL_PUSH },
                 )

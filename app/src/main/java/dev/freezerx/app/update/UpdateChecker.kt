@@ -181,7 +181,7 @@ object UpdateChecker {
                 instanceFollowRedirects = true
                 connectTimeout = 10_000
                 readTimeout = 20_000
-                setRequestProperty("User-Agent", "FreezerX-Updater/1.5.2")
+                setRequestProperty("User-Agent", "FreezerX-Updater/1.6.0")
             }
             try {
                 if (conn.responseCode !in 200..299) {
@@ -189,18 +189,31 @@ object UpdateChecker {
                 }
                 val total = conn.contentLengthLong
                 var downloaded = 0L
+                var checkedMagic = false
+                var lastProgressAt = 0L
                 conn.inputStream.use { input ->
                     tmpFile.outputStream().use { output ->
                         val buf = ByteArray(16 * 1024)
                         while (true) {
                             val n = input.read(buf)
                             if (n <= 0) break
+                            if (!checkedMagic) {
+                                checkedMagic = true
+                                if (n < 2 || buf[0] != 0x50.toByte() || buf[1] != 0x4B.toByte()) {
+                                    throw IllegalStateException("下载内容不是有效的 APK 安装包，请检查网络或稍后重试")
+                                }
+                            }
                             output.write(buf, 0, n)
                             downloaded += n
-                            onProgress(downloaded, total)
+                            val now = System.currentTimeMillis()
+                            if (now - lastProgressAt >= 150L) {
+                                lastProgressAt = now
+                                onProgress(downloaded, total)
+                            }
                         }
                     }
                 }
+                onProgress(downloaded, total)
                 if (downloaded < 200_000L) {
                     tmpFile.delete()
                     throw IllegalStateException("安装包体积异常，请稍后重试")

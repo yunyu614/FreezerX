@@ -36,6 +36,10 @@ struct {
 } frozen_pids SEC(".maps");
 
 struct binder_txn_ctx {
+    __u16 common_type;
+    __u8  common_flags;
+    __u8  common_preempt_count;
+    __s32 common_pid;
     __u32 debug_id;
     __u32 target_node;
     __u32 to_proc;

@@ -391,7 +391,7 @@ fun KyantGlassPill(
     val surfaceTint = if (dark) Color(0xFF1F222A).copy(alpha = 0.42f) else Color.White.copy(alpha = 0.42f)
     val rimColor = Color.White.copy(alpha = if (dark) 0.22f else 0.72f)
 
-    if (backdrop != null) {
+    if (backdrop != null && android.os.Build.VERSION.SDK_INT >= 33) {
         Box(
             modifier = modifier
                 .drawBackdrop(

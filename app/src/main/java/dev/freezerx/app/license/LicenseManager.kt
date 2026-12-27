@@ -90,9 +90,30 @@ class LicenseManager private constructor(private val context: Context) {
         val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
         if (prefs.getString(KEY_LAST_AUTO_BACKUP_DATE, null) == today) return
         val json = runCatching { configJsonProvider() }.getOrNull().orEmpty()
-        if (json.isBlank() || json.length > 131_072) return
+        if (json.isBlank() || json.toByteArray().size > 131_072) return
         saveCloudBackup(json).onSuccess {
             prefs.edit().putString(KEY_LAST_AUTO_BACKUP_DATE, today).apply()
+        }
+    }
+
+    private fun postJson(path: String, body: JSONObject): Pair<Int, String> {
+        val conn = (URL("$ACTIVATION_API_URL$path").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 8_000
+            readTimeout = 8_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "FreezerX-Client/1.6.0")
+        }
+        return try {
+            conn.outputStream.use { it.write(body.toString().toByteArray()) }
+            val status = conn.responseCode
+            val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.use { it.readText() }.orEmpty()
+            status to respText
+        } finally {
+            conn.disconnect()
         }
     }
 
@@ -123,24 +144,12 @@ class LicenseManager private constructor(private val context: Context) {
             return@withContext Result.failure(IllegalStateException("尚未配置在线激活服务器地址（可先使用 FX1 离线激活码）"))
         }
         runCatching {
-            val conn = (URL("$ACTIVATION_API_URL/api/activate").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 8_000
-                readTimeout = 8_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.4.0")
-            }
             val body = JSONObject().apply {
                 put("code", trimmed.uppercase())
                 put("deviceCode", deviceCode)
                 put("legacyDeviceCode", legacyDeviceCode)
-            }.toString()
-            conn.outputStream.use { it.write(body.toByteArray()) }
-            val status = conn.responseCode
-            val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader()?.readText().orEmpty()
+            }
+            val (status, respText) = postJson("/api/activate", body)
             val json = parseJsonSafe(respText)
             if (status !in 200..299 || json == null) {
                 throw IllegalArgumentException(friendlyHttpError(status, respText, json, "激活失败"))
@@ -176,23 +185,11 @@ class LicenseManager private constructor(private val context: Context) {
         if (isTampered) return@withContext Result.success(null)
         if (ACTIVATION_API_URL.isBlank()) return@withContext Result.success(null)
         runCatching {
-            val conn = (URL("$ACTIVATION_API_URL/api/restore").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 8_000
-                readTimeout = 8_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.4.0")
-            }
             val body = JSONObject().apply {
                 put("deviceCode", deviceCode)
                 put("legacyDeviceCode", legacyDeviceCode)
-            }.toString()
-            conn.outputStream.use { it.write(body.toByteArray()) }
-            val status = conn.responseCode
-            val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader()?.readText().orEmpty()
+            }
+            val (status, respText) = postJson("/api/restore", body)
             val json = parseJsonSafe(respText)
             if (status !in 200..299 || json == null) {
                 throw IllegalStateException(friendlyHttpError(status, respText, json, "云端校验失败"))
@@ -257,25 +254,13 @@ class LicenseManager private constructor(private val context: Context) {
             return@withContext Result.failure(IllegalArgumentException("请填写有效的订单号或付款备注"))
         }
         runCatching {
-            val conn = (URL("$ACTIVATION_API_URL/api/order/submit").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 8_000
-                readTimeout = 8_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.4.0")
-            }
             val body = JSONObject().apply {
                 put("deviceCode", deviceCode)
                 put("legacyDeviceCode", legacyDeviceCode)
                 put("orderRef", cleanRef)
                 put("contact", contact.trim())
-            }.toString()
-            conn.outputStream.use { it.write(body.toByteArray()) }
-            val status = conn.responseCode
-            val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader()?.readText().orEmpty()
+            }
+            val (status, respText) = postJson("/api/order/submit", body)
             val json = parseJsonSafe(respText)
             if (status !in 200..299 || json == null) {
                 throw IllegalArgumentException(friendlyHttpError(status, respText, json, "提交失败"))
@@ -300,23 +285,11 @@ class LicenseManager private constructor(private val context: Context) {
      */
     suspend fun checkOrderStatus(): Result<OrderStatusResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val conn = (URL("$ACTIVATION_API_URL/api/order/status").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 8_000
-                readTimeout = 8_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.4.0")
-            }
             val body = JSONObject().apply {
                 put("deviceCode", deviceCode)
                 put("legacyDeviceCode", legacyDeviceCode)
-            }.toString()
-            conn.outputStream.use { it.write(body.toByteArray()) }
-            val status = conn.responseCode
-            val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader()?.readText().orEmpty()
+            }
+            val (status, respText) = postJson("/api/order/status", body)
             val json = parseJsonSafe(respText)
             if (status !in 200..299 || json == null) {
                 throw IllegalStateException(friendlyHttpError(status, respText, json, "查询失败"))
@@ -356,25 +329,14 @@ class LicenseManager private constructor(private val context: Context) {
             return@withContext Result.failure(IllegalStateException("云备份仅限已激活的 Pro 授权使用"))
         }
         runCatching {
-            val conn = (URL("$ACTIVATION_API_URL/api/backup/save").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 8_000
-                readTimeout = 8_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.4.0")
-            }
             val body = JSONObject().apply {
                 put("code", cur.licenseId)
                 put("deviceCode", deviceCode)
                 put("legacyDeviceCode", legacyDeviceCode)
                 put("tokenDeviceCode", currentTokenDeviceCode())
                 put("configJson", configJson)
-            }.toString()
-            conn.outputStream.use { it.write(body.toByteArray()) }
-            val status = conn.responseCode
-            val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader()?.readText().orEmpty()
+            }
+            val (status, respText) = postJson("/api/backup/save", body)
             val json = parseJsonSafe(respText)
             if (status !in 200..299 || json == null) {
                 throw IllegalStateException(friendlyHttpError(status, respText, json, "云备份失败"))
@@ -393,24 +355,13 @@ class LicenseManager private constructor(private val context: Context) {
             return@withContext Result.success(emptyList())
         }
         runCatching {
-            val conn = (URL("$ACTIVATION_API_URL/api/backup/list").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 8_000
-                readTimeout = 8_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.4.0")
-            }
             val body = JSONObject().apply {
                 put("code", cur.licenseId)
                 put("deviceCode", deviceCode)
                 put("legacyDeviceCode", legacyDeviceCode)
                 put("tokenDeviceCode", currentTokenDeviceCode())
-            }.toString()
-            conn.outputStream.use { it.write(body.toByteArray()) }
-            val status = conn.responseCode
-            val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader()?.readText().orEmpty()
+            }
+            val (status, respText) = postJson("/api/backup/list", body)
             val json = parseJsonSafe(respText)
             if (status !in 200..299 || json == null) {
                 throw IllegalStateException(friendlyHttpError(status, respText, json, "获取云备份列表失败"))
@@ -443,25 +394,14 @@ class LicenseManager private constructor(private val context: Context) {
             return@withContext Result.failure(IllegalStateException("云恢复仅限已激活的 Pro 授权使用"))
         }
         runCatching {
-            val conn = (URL("$ACTIVATION_API_URL/api/backup/load").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 8_000
-                readTimeout = 8_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.4.0")
-            }
             val body = JSONObject().apply {
                 put("code", cur.licenseId)
                 put("deviceCode", deviceCode)
                 put("legacyDeviceCode", legacyDeviceCode)
                 put("tokenDeviceCode", currentTokenDeviceCode())
                 if (backupDate.isNotBlank()) put("backupDate", backupDate)
-            }.toString()
-            conn.outputStream.use { it.write(body.toByteArray()) }
-            val status = conn.responseCode
-            val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader()?.readText().orEmpty()
+            }
+            val (status, respText) = postJson("/api/backup/load", body)
             val json = parseJsonSafe(respText)
             if (status !in 200..299 || json == null) {
                 throw IllegalStateException(friendlyHttpError(status, respText, json, "云恢复失败"))
@@ -481,26 +421,14 @@ class LicenseManager private constructor(private val context: Context) {
             return@withContext Result.failure(IllegalStateException("仅限已激活的 Pro 授权管理云备份"))
         }
         runCatching {
-            val conn = (URL("$ACTIVATION_API_URL/api/backup/delete").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 8_000
-                readTimeout = 8_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.4.0")
-            }
             val body = JSONObject().apply {
                 put("code", cur.licenseId)
                 put("deviceCode", deviceCode)
                 put("legacyDeviceCode", legacyDeviceCode)
                 put("tokenDeviceCode", currentTokenDeviceCode())
                 if (backupDate.isNotBlank()) put("backupDate", backupDate)
-            }.toString()
-            conn.outputStream.use { it.write(body.toByteArray()) }
-            val status = conn.responseCode
-            val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader()?.readText().orEmpty()
+            }
+            val (status, respText) = postJson("/api/backup/delete", body)
             val json = parseJsonSafe(respText)
             if (status !in 200..299 || json == null) {
                 throw IllegalStateException(friendlyHttpError(status, respText, json, "删除云备份失败"))
@@ -523,24 +451,13 @@ class LicenseManager private constructor(private val context: Context) {
             return@withContext Result.failure(IllegalStateException("当前未激活在线授权"))
         }
         runCatching {
-            val conn = (URL("$ACTIVATION_API_URL/api/unbind").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 8_000
-                readTimeout = 8_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "FreezerX-Client/1.4.0")
-            }
             val body = JSONObject().apply {
                 put("code", cur.licenseId)
                 put("deviceCode", deviceCode)
                 put("legacyDeviceCode", legacyDeviceCode)
                 put("tokenDeviceCode", currentTokenDeviceCode())
-            }.toString()
-            conn.outputStream.use { it.write(body.toByteArray()) }
-            val status = conn.responseCode
-            val respText = (if (status in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader()?.readText().orEmpty()
+            }
+            val (status, respText) = postJson("/api/unbind", body)
             val json = parseJsonSafe(respText)
             if (status !in 200..299 || json == null) {
                 throw IllegalArgumentException(friendlyHttpError(status, respText, json, "解绑失败"))

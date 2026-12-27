@@ -23,20 +23,23 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 
-#define BASE_DIR        "/data/adb/freezerx"
-#define BPF_OBJ_PATH    BASE_DIR "/freezerx_binder.bpf.o"
-#define CFG_PATH        BASE_DIR "/daemon_config.txt"
-#define UIDS_PATH       BASE_DIR "/managed_uids.txt"
-#define CMD_PATH        BASE_DIR "/cmd.txt"
-#define STATUS_TMP_PATH BASE_DIR "/status.json.tmp"
-#define STATUS_PATH     BASE_DIR "/status.json"
-#define POWER_LOG_PATH  BASE_DIR "/power_samples.csv"
+#define BASE_DIR          "/data/adb/freezerx"
+#define BPF_OBJ_PATH      BASE_DIR "/freezerx_binder.bpf.o"
+#define CFG_PATH          BASE_DIR "/daemon_config.txt"
+#define UIDS_PATH         BASE_DIR "/managed_uids.txt"
+#define CMD_PATH          BASE_DIR "/cmd.txt"
+#define SCREEN_STATE_PATH BASE_DIR "/screen_state"
+#define STATUS_TMP_PATH   BASE_DIR "/status.json.tmp"
+#define STATUS_PATH       BASE_DIR "/status.json"
+#define POWER_LOG_PATH    BASE_DIR "/power_samples.csv"
 
 #define HARD_MIN_OOM_ADJ 200
 #define MAX_MANAGED      1024
@@ -130,6 +133,13 @@ static int64_t now_ms(void)
 {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
+static int64_t mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
 }
 
@@ -242,14 +252,78 @@ static bool is_charging(void)
 
 static bool g_cached_screen_on = true;
 static int64_t g_last_wakefulness_check = 0;
+static int64_t g_last_dumpsys_check = 0;
+
+static bool check_sysfs_backlight(bool *out_on)
+{
+    char buf[32];
+    bool saw_any = false, any_on = false;
+    DIR *bd = opendir("/sys/class/backlight");
+    if (bd) {
+        struct dirent *be;
+        while ((be = readdir(bd)) != NULL) {
+            if (be->d_name[0] == '.') continue;
+            char p[256];
+            snprintf(p, sizeof(p), "/sys/class/backlight/%.180s/brightness", be->d_name);
+            if (read_file_str(p, buf, sizeof(buf))) {
+                saw_any = true;
+                if (atoi(buf) > 0) { any_on = true; break; }
+            }
+        }
+        closedir(bd);
+    }
+    if (!saw_any) {
+        DIR *ld = opendir("/sys/class/leds");
+        if (ld) {
+            struct dirent *le;
+            while ((le = readdir(ld)) != NULL) {
+                if (le->d_name[0] == '.') continue;
+                if (!strstr(le->d_name, "backlight") && !strstr(le->d_name, "lcd")) continue;
+                char p[256];
+                snprintf(p, sizeof(p), "/sys/class/leds/%.180s/brightness", le->d_name);
+                if (read_file_str(p, buf, sizeof(buf))) {
+                    saw_any = true;
+                    if (atoi(buf) > 0) { any_on = true; break; }
+                }
+            }
+            closedir(ld);
+        }
+    }
+    if (saw_any) *out_on = any_on;
+    return saw_any;
+}
 
 static bool is_screen_on(void)
 {
-    int64_t now = now_ms();
-    int check_interval = g_cached_screen_on ? 3000 : 6000;
-    if (now - g_last_wakefulness_check >= check_interval) {
-        g_last_wakefulness_check = now;
-        /* Authoritative AOSP PowerManager state across ALL OEMs (Qualcomm, MTK 9500, vivo, ColorOS, HyperOS, AOD) */
+    int64_t now = mono_ms();
+    int check_interval = g_cached_screen_on ? 1500 : 4000;
+    if (now - g_last_wakefulness_check < check_interval) {
+        return g_cached_screen_on;
+    }
+    g_last_wakefulness_check = now;
+
+    /* 1. Zero-fork fast path: read authoritative screen state written by PowerMonitorService
+     *    format: "<0|1> <app_pid>". Valid whenever the writer PID is still alive. */
+    char sbuf[64];
+    if (read_file_str(SCREEN_STATE_PATH, sbuf, sizeof(sbuf))) {
+        int st = -1, writer_pid = -1;
+        if (sscanf(sbuf, "%d %d", &st, &writer_pid) == 2 &&
+            (st == 0 || st == 1) && writer_pid > 1 && kill(writer_pid, 0) == 0) {
+            g_cached_screen_on = (st == 1);
+            return g_cached_screen_on;
+        }
+    }
+
+    /* 2. Zero-fork sysfs backlight/leds fallback when app service is not running */
+    bool sysfs_on = false;
+    if (check_sysfs_backlight(&sysfs_on)) {
+        g_cached_screen_on = sysfs_on;
+        return g_cached_screen_on;
+    }
+
+    /* 3. Rate-limited (<= once per 30s) dumpsys power fallback only if both above unavailable */
+    if (now - g_last_dumpsys_check >= 30000) {
+        g_last_dumpsys_check = now;
         FILE *fp = popen("dumpsys power 2>/dev/null | grep -m1 'mWakefulness='", "r");
         if (fp) {
             char line[256] = {0};
@@ -265,27 +339,6 @@ static bool is_screen_on(void)
                 }
             } else {
                 pclose(fp);
-            }
-        }
-        /* Fallback to sysfs backlight only if dumpsys power is unavailable */
-        char buf[32];
-        DIR *bd = opendir("/sys/class/backlight");
-        if (bd) {
-            struct dirent *be;
-            bool saw_any = false, any_on = false;
-            while ((be = readdir(bd)) != NULL) {
-                if (be->d_name[0] == '.') continue;
-                char p[256];
-                snprintf(p, sizeof(p), "/sys/class/backlight/%.180s/brightness", be->d_name);
-                if (read_file_str(p, buf, sizeof(buf))) {
-                    saw_any = true;
-                    if (atoi(buf) > 0) { any_on = true; break; }
-                }
-            }
-            closedir(bd);
-            if (saw_any) {
-                g_cached_screen_on = any_on;
-                return any_on;
             }
         }
     }
@@ -328,7 +381,9 @@ static int detect_top_app_uid(void)
 {
     static const char *paths[] = {
         "/dev/cpuset/top-app/cgroup.procs",
+        "/sys/fs/cgroup/cpuset/top-app/cgroup.procs",
         "/sys/fs/cgroup/top-app/cgroup.procs",
+        "/dev/cpuctl/top-app/cgroup.procs",
         "/dev/stune/top-app/cgroup.procs",
     };
     for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
@@ -342,8 +397,8 @@ static int detect_top_app_uid(void)
             int uid = read_proc_uid(pid);
             if (uid >= 10000) {
                 int adj = read_proc_oom_adj(pid);
-                if (adj <= 0) {
-                    /* Keep updating so the most recently added foreground app overrides launcher */
+                /* Exact FOREGROUND_APP_ADJ (0) so SystemUI (-800) or persistent services never hijack fg_uid */
+                if (adj == 0) {
                     found = uid;
                 }
             }
@@ -370,7 +425,7 @@ static bool try_reclaim_cgroup_cold_pages(const char *freeze_path)
 
     int fd = open(reclaim_path, O_WRONLY | O_CLOEXEC);
     if (fd < 0) {
-        if (errno == ENOENT || errno == EACCES || errno == ENOTSUP) {
+        if (errno == ENOENT || errno == EACCES || errno == ENOTSUP || errno == EINVAL) {
             if (g_reclaim_supported == -1) g_reclaim_supported = 0;
         }
         return false;
@@ -378,12 +433,16 @@ static bool try_reclaim_cgroup_cold_pages(const char *freeze_path)
     /* Gentle 32 MB cold-page reclaim into ZRAM to avoid stalls */
     const char *amt = "33554432";
     ssize_t n = write(fd, amt, strlen(amt));
+    int werr = errno;
     close(fd);
-    if (n > 0) {
+    if (n > 0 || (n < 0 && werr == EAGAIN)) {
+        /* EAGAIN means kernel supports memory.reclaim and performed a partial reclaim */
         g_reclaim_supported = 1;
         return true;
     }
-    if (g_reclaim_supported == -1) g_reclaim_supported = 0;
+    if (werr == ENOENT || werr == EACCES || werr == ENOTSUP || werr == EINVAL) {
+        if (g_reclaim_supported == -1) g_reclaim_supported = 0;
+    }
     return false;
 }
 
@@ -393,33 +452,35 @@ static int on_ebpf_event(void *ctx, void *data, size_t size)
     if (size < sizeof(struct binder_wake_event)) return 0;
     const struct binder_wake_event *ev = (const struct binder_wake_event *)data;
     struct managed_uid *m = find_managed((int)ev->target_uid);
+    int from_uid = read_proc_uid((int)ev->from_pid);
 
-    if (ev->oneway) {
-        if (g_cfg.block_chain_wake) {
+    /* Safety rules:
+     * 1. ALWAYS thaw calls from system UIDs (< 10000, e.g. system_server / surfaceflinger), even if oneway.
+     * 2. ALWAYS thaw synchronous (non-oneway) Binder calls so callers never deadlock/ANR.
+     * 3. Only block oneway (async) wakeups from background third-party apps (from_uid >= 10000). */
+    if (ev->oneway && g_cfg.block_chain_wake &&
+        from_uid >= 10000 && from_uid != (int)ev->target_uid && from_uid != g_fg_uid) {
+        int from_adj = read_proc_oom_adj((int)ev->from_pid);
+        if (from_adj >= HARD_MIN_OOM_ADJ) {
             g_blocked_total++;
             if (m) m->blocked_count++;
             return 0;
         }
     }
 
-    int from_uid = read_proc_uid((int)ev->from_pid);
-    /* Block background third-party chain-wake (e.g. family-app cross-launch) on AGGRESSIVE/ISOLATED,
-     * while ALWAYS allowing foreground callers (from_uid == g_fg_uid or oom_adj < 200) and system UIDs. */
-    if (g_cfg.block_chain_wake && m && m->profile >= 2 && m->profile != 4 &&
-        from_uid >= 10000 && from_uid != (int)ev->target_uid && from_uid != g_fg_uid) {
-        int from_adj = read_proc_oom_adj((int)ev->from_pid);
-        if (from_adj >= HARD_MIN_OOM_ADJ) {
-            g_blocked_total++;
-            m->blocked_count++;
-            return 0;
+    thaw_pid_direct((int)ev->target_pid);
+    update_bpf_frozen((int)ev->target_pid, (int)ev->target_uid, false);
+    /* Also thaw sibling processes of the target UID so multi-process apps resume cleanly */
+    for (int i = 0; i < g_proc_count; i++) {
+        if (g_procs[i].uid == (int)ev->target_uid && g_procs[i].frozen) {
+            write_cgroup_freeze(g_procs[i].cg_path, false);
+            g_procs[i].frozen = false;
+            update_bpf_frozen(g_procs[i].pid, g_procs[i].uid, false);
         }
     }
 
-    thaw_pid_direct((int)ev->target_pid);
-    update_bpf_frozen((int)ev->target_pid, (int)ev->target_uid, false);
-
     if (m) {
-        m->temp_thaw_until_ms = now_ms() + g_cfg.temp_thaw_ms;
+        m->temp_thaw_until_ms = mono_ms() + g_cfg.temp_thaw_ms;
         m->frozen_since_ms = 0;
         m->reclaimed_this_freeze = false;
         m->wake_count++;
@@ -430,6 +491,9 @@ static int on_ebpf_event(void *ctx, void *data, size_t size)
 
 static void init_ebpf(void)
 {
+    struct rlimit rl = { RLIM_INFINITY, RLIM_INFINITY };
+    setrlimit(RLIMIT_MEMLOCK, &rl);
+
     libbpf_set_print(NULL);
     g_bpf_obj = bpf_object__open_file(BPF_OBJ_PATH, NULL);
     if (!g_bpf_obj) return;
@@ -439,17 +503,26 @@ static void init_ebpf(void)
         return;
     }
     struct bpf_program *prog = bpf_object__find_program_by_name(g_bpf_obj, "handle_binder_transaction");
-    if (!prog) return;
+    if (!prog) goto fail;
     g_bpf_link = bpf_program__attach(prog);
-    if (!g_bpf_link) return;
+    if (!g_bpf_link) goto fail;
     g_frozen_map_fd = bpf_object__find_map_fd_by_name(g_bpf_obj, "frozen_pids");
     int rb_fd = bpf_object__find_map_fd_by_name(g_bpf_obj, "wake_events");
-    if (rb_fd >= 0) g_rb = ring_buffer__new(rb_fd, on_ebpf_event, NULL, NULL);
-    g_ebpf_attached = (g_bpf_link != NULL && g_frozen_map_fd >= 0 && g_rb != NULL);
-    if (g_ebpf_attached) {
-        fprintf(stderr, "[freezerx-daemon] eBPF attached\n");
-        fflush(stderr);
-    }
+    if (g_frozen_map_fd < 0 || rb_fd < 0) goto fail;
+    g_rb = ring_buffer__new(rb_fd, on_ebpf_event, NULL, NULL);
+    if (!g_rb) goto fail;
+
+    g_ebpf_attached = true;
+    fprintf(stderr, "[freezerx-daemon] eBPF attached\n");
+    fflush(stderr);
+    return;
+
+fail:
+    if (g_rb) { ring_buffer__free(g_rb); g_rb = NULL; }
+    if (g_bpf_link) { bpf_link__destroy(g_bpf_link); g_bpf_link = NULL; }
+    if (g_bpf_obj) { bpf_object__close(g_bpf_obj); g_bpf_obj = NULL; }
+    g_frozen_map_fd = -1;
+    g_ebpf_attached = false;
 }
 
 static void load_config(void)
@@ -515,19 +588,65 @@ static void load_managed_uids(void)
     }
     fclose(f);
     if (count > 1) qsort(next, (size_t)count, sizeof(struct managed_uid), cmp_managed_uid);
+
+    /* Thaw any UIDs that were removed from managed_uids.txt before replacing g_uids */
+    for (int i = 0; i < g_uid_count; i++) {
+        int old_uid = g_uids[i].uid;
+        bool still_present = false;
+        int lo = 0, hi = count - 1;
+        while (lo <= hi) {
+            int mid = lo + (hi - lo) / 2;
+            if (next[mid].uid == old_uid) { still_present = true; break; }
+            if (next[mid].uid < old_uid) lo = mid + 1;
+            else hi = mid - 1;
+        }
+        if (!still_present) {
+            for (int j = 0; j < g_proc_count; j++) {
+                if (g_procs[j].uid == old_uid) {
+                    if (g_procs[j].frozen) {
+                        write_cgroup_freeze(g_procs[j].cg_path, false);
+                        g_procs[j].frozen = false;
+                    }
+                    update_bpf_frozen(g_procs[j].pid, old_uid, false);
+                }
+            }
+        }
+    }
+
     memcpy(g_uids, next, (size_t)count * sizeof(struct managed_uid));
     g_uid_count = count;
 }
 
-static void scan_cgroup_procs(void)
+static bool has_scanned_pid(int pid)
 {
-    g_proc_count = 0;
-    const char *root = "/sys/fs/cgroup/apps";
-    DIR *d = opendir(root);
-    if (!d) {
-        root = "/sys/fs/cgroup";
-        d = opendir(root);
+    for (int i = 0; i < g_proc_count; i++) {
+        if (g_procs[i].pid == pid) return true;
     }
+    return false;
+}
+
+static void prune_dead_bpf_pids(void)
+{
+    if (g_frozen_map_fd < 0) return;
+    uint32_t key = 0, next_key = 0;
+    uint32_t dead_keys[64];
+    int dead_cnt = 0;
+    bool first = true;
+    while (bpf_map_get_next_key(g_frozen_map_fd, first ? NULL : &key, &next_key) == 0) {
+        first = false;
+        key = next_key;
+        if (kill((pid_t)key, 0) != 0 && errno == ESRCH) {
+            if (dead_cnt < 64) dead_keys[dead_cnt++] = key;
+        }
+    }
+    for (int i = 0; i < dead_cnt; i++) {
+        bpf_map_delete_elem(g_frozen_map_fd, &dead_keys[i]);
+    }
+}
+
+static void scan_cgroup_root(const char *root)
+{
+    DIR *d = opendir(root);
     if (!d) return;
 
     struct dirent *ue;
@@ -547,7 +666,7 @@ static void scan_cgroup_procs(void)
         while ((pe = readdir(pd)) != NULL && g_proc_count < MAX_PROCS) {
             if (strncmp(pe->d_name, "pid_", 4) != 0) continue;
             int pid = atoi(pe->d_name + 4);
-            if (pid <= 0) continue;
+            if (pid <= 0 || has_scanned_pid(pid)) continue;
 
             char cg_file[320], frz_buf[8];
             snprintf(cg_file, sizeof(cg_file), "%.240s/%.48s/cgroup.freeze", uid_dir, pe->d_name);
@@ -574,6 +693,14 @@ static void scan_cgroup_procs(void)
     closedir(d);
 }
 
+static void scan_cgroup_procs(void)
+{
+    g_proc_count = 0;
+    scan_cgroup_root("/sys/fs/cgroup/apps");
+    scan_cgroup_root("/sys/fs/cgroup");
+    prune_dead_bpf_pids();
+}
+
 static void thaw_all_managed(void)
 {
     scan_cgroup_procs();
@@ -584,9 +711,10 @@ static void thaw_all_managed(void)
         }
         update_bpf_frozen(g_procs[i].pid, g_procs[i].uid, false);
     }
-    int64_t grace_until = now_ms() + 60000;
+    int64_t grace_until = mono_ms() + 60000;
     for (int i = 0; i < g_uid_count; i++) {
         g_uids[i].frozen_since_ms = 0;
+        g_uids[i].reclaimed_this_freeze = false;
         g_uids[i].temp_thaw_until_ms = grace_until;
     }
 }
@@ -595,6 +723,7 @@ static void process_commands(void)
 {
     FILE *f = fopen(CMD_PATH, "r");
     if (!f) return;
+    if (g_proc_count == 0) scan_cgroup_procs();
     char line[128];
     while (fgets(line, sizeof(line), f)) {
         int uid = 0;
@@ -602,10 +731,15 @@ static void process_commands(void)
             thaw_all_managed();
         } else if (sscanf(line, "THAW %d", &uid) == 1) {
             struct managed_uid *m = find_managed(uid);
-            if (m) m->temp_thaw_until_ms = now_ms() + 60000;
+            if (m) {
+                m->temp_thaw_until_ms = mono_ms() + 60000;
+                m->frozen_since_ms = 0;
+                m->reclaimed_this_freeze = false;
+            }
             for (int i = 0; i < g_proc_count; i++) {
                 if (g_procs[i].uid == uid) {
                     write_cgroup_freeze(g_procs[i].cg_path, false);
+                    g_procs[i].frozen = false;
                     update_bpf_frozen(g_procs[i].pid, uid, false);
                 }
             }
@@ -613,15 +747,18 @@ static void process_commands(void)
             struct managed_uid *m = find_managed(uid);
             if (m && m->profile != 0) {
                 m->temp_thaw_until_ms = 0;
+                bool any_frozen = false;
                 for (int i = 0; i < g_proc_count; i++) {
                     if (g_procs[i].uid == uid && !g_procs[i].keep_push_alive &&
                         g_procs[i].oom_adj >= HARD_MIN_OOM_ADJ) {
                         if (!g_cfg.dry_run && write_cgroup_freeze(g_procs[i].cg_path, true)) {
                             g_procs[i].frozen = true;
                             update_bpf_frozen(g_procs[i].pid, uid, true);
+                            any_frozen = true;
                         }
                     }
                 }
+                if (any_frozen && m->frozen_since_ms == 0) m->frozen_since_ms = mono_ms();
             }
         }
     }
@@ -702,23 +839,47 @@ static bool is_app_process_alive(const char *pkg_name)
     return alive;
 }
 
+static int64_t g_last_watchdog_launch = 0;
+
 static void check_service_watchdog(void)
 {
     if (!g_cfg.keep_service_alive) return;
-    /* Zero-fork /proc check; only invoke am if the UI app process was actually killed */
+    int64_t now = mono_ms();
+    if (now - g_last_watchdog_launch < 60000) return;
+    /* Zero-fork /proc check; only invoke am asynchronously if the UI app process was actually killed */
     if (!is_app_process_alive("dev.freezerx.app")) {
-        int rc = system("am start-foreground-service -n dev.freezerx.app/.power.PowerMonitorService >/dev/null 2>&1");
-        (void)rc;
+        g_last_watchdog_launch = now;
+        pid_t p1 = fork();
+        if (p1 == 0) {
+            pid_t p2 = fork();
+            if (p2 == 0) {
+                int devnull = open("/dev/null", O_RDWR);
+                if (devnull >= 0) {
+                    dup2(devnull, STDIN_FILENO);
+                    dup2(devnull, STDOUT_FILENO);
+                    dup2(devnull, STDERR_FILENO);
+                    if (devnull > 2) close(devnull);
+                }
+                execl("/system/bin/sh", "sh", "-c",
+                      "am start-foreground-service -n dev.freezerx.app/.power.PowerMonitorService",
+                      (char *)NULL);
+                _exit(127);
+            }
+            _exit(0);
+        } else if (p1 > 0) {
+            waitpid(p1, NULL, 0);
+        }
     }
 }
 
-static int read_first_int(const char **paths, size_t n, int fallback)
+static int read_first_int(const char **paths, size_t n, int fallback, bool allow_zero)
 {
     char buf[64];
     for (size_t i = 0; i < n; i++) {
         if (read_file_str(paths[i], buf, sizeof(buf))) {
-            int v = atoi(buf);
-            if (v > 0) return v;
+            char *end = NULL;
+            long v = strtol(buf, &end, 10);
+            if (end != buf && (allow_zero ? v >= 0 : v > 0)) return (int)v;
         }
     }
     return fallback;
@@ -726,17 +887,21 @@ static int read_first_int(const char **paths, size_t n, int fallback)
 
 static void evaluate_and_write_status(bool screen_on, bool charging)
 {
-    int64_t now = now_ms();
+    int64_t wall_now = now_ms();
+    int64_t now = mono_ms();
     int delay_ms = screen_on ? g_cfg.bg_delay_ms : g_cfg.screen_off_delay_ms;
     bool pause_by_charge = (charging && g_cfg.charging_relax);
 
     static const char *cycle_paths[] = {
         "/sys/class/power_supply/battery/cycle_count",
         "/sys/class/power_supply/bms/cycle_count",
+        "/sys/class/power_supply/battery/battery_cycle",
+        "/sys/class/power_supply/mtk-gauge/cycle_count",
     };
     static const char *full_paths[] = {
         "/sys/class/power_supply/battery/charge_full",
         "/sys/class/power_supply/bms/charge_full",
+        "/sys/class/power_supply/battery/fg_fullcapnom",
         "/sys/class/power_supply/battery/battery_fcc",
         "/sys/class/power_supply/bms/charge_full_raw",
     };
@@ -750,12 +915,19 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
         "/sys/class/power_supply/bms/soh",
         "/sys/class/power_supply/battery/fg_soh",
         "/sys/class/power_supply/battery/battery_health_percentage",
+        "/sys/class/oplus_chg/battery/battery_soh",
     };
-    int cycle_count = read_first_int(cycle_paths, sizeof(cycle_paths) / sizeof(cycle_paths[0]), -1);
-    int charge_full = read_first_int(full_paths, sizeof(full_paths) / sizeof(full_paths[0]), -1);
-    int charge_design = read_first_int(design_paths, sizeof(design_paths) / sizeof(design_paths[0]), -1);
-    int soh_pct = read_first_int(soh_paths, sizeof(soh_paths) / sizeof(soh_paths[0]), -1);
-    if (charge_full <= 0 && soh_pct >= 1 && soh_pct <= 105) {
+    int cycle_count = read_first_int(cycle_paths, sizeof(cycle_paths) / sizeof(cycle_paths[0]), -1, true);
+    int charge_full = read_first_int(full_paths, sizeof(full_paths) / sizeof(full_paths[0]), -1, false);
+    int charge_design = read_first_int(design_paths, sizeof(design_paths) / sizeof(design_paths[0]), -1, false);
+    int soh_pct = read_first_int(soh_paths, sizeof(soh_paths) / sizeof(soh_paths[0]), -1, false);
+
+    /* Normalize uAh vs mAh mismatch (e.g. battery_fcc in mAh vs charge_full_design in uAh) */
+    if (charge_full > 0 && charge_design > 0) {
+        if (charge_full < 100000 && charge_design >= 100000) charge_design /= 1000;
+        else if (charge_full >= 100000 && charge_design < 100000) charge_full /= 1000;
+    }
+    if ((charge_full <= 0 || charge_design <= 0) && soh_pct >= 1 && soh_pct <= 105) {
         /* Synthesize proportional values when OEM only exposes direct SOH % (vivo/MTK/OPPO) */
         charge_full = soh_pct * 50;
         charge_design = 5000;
@@ -764,14 +936,14 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
     FILE *out = fopen(STATUS_TMP_PATH, "w");
     if (!out) return;
 
-    int fg = detect_top_app_uid();
-    if (fg >= 10000) g_fg_uid = fg;
+    int fg = screen_on ? detect_top_app_uid() : -1;
+    g_fg_uid = fg;
     g_has_pending_freeze = false;
 
     fprintf(out, "{\"ts\":%lld,\"ebpf\":%s,\"dryRun\":%s,\"enabled\":%s,\"screenOn\":%s,\"charging\":%s,"
                  "\"cycleCount\":%d,\"chargeFull\":%d,\"chargeDesign\":%d,"
                  "\"fgUid\":%d,\"blockedWakes\":%llu,\"reclaimSupported\":%s,\"apps\":[",
-            (long long)now,
+            (long long)wall_now,
             g_ebpf_attached ? "true" : "false",
             g_cfg.dry_run ? "true" : "false",
             g_cfg.enabled ? "true" : "false",
@@ -868,10 +1040,21 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
                 frozen_cnt = newly_frozen;
                 if (eligible == 0) {
                     m->bg_since_ms = 0;
+                    m->frozen_since_ms = 0;
                     state = "ACTIVE";
                 } else if (newly_frozen > 0) {
+                    if (m->frozen_since_ms == 0) m->frozen_since_ms = now;
                     state = "FROZEN";
                     frozen_apps_total++;
+                    if (g_cfg.zram_reclaim && !m->reclaimed_this_freeze &&
+                        total_rss >= 153600L && (now - m->frozen_since_ms) >= 30000LL) {
+                        for (int j = 0; j < g_proc_count; j++) {
+                            if (g_procs[j].uid == m->uid && g_procs[j].frozen && g_procs[j].rss_kb >= 65536L) {
+                                try_reclaim_cgroup_cold_pages(g_procs[j].cg_path);
+                            }
+                        }
+                        m->reclaimed_this_freeze = true;
+                    }
                 } else {
                     state = "PENDING_FREEZE";
                 }
@@ -955,6 +1138,7 @@ int main(void)
 {
     signal(SIGTERM, on_sig);
     signal(SIGINT, on_sig);
+    signal(SIGPIPE, SIG_IGN);
     mkdir(BASE_DIR, 0755);
 
     init_ebpf();
@@ -972,7 +1156,7 @@ int main(void)
 
         process_commands();
 
-        int64_t now = now_ms();
+        int64_t now = mono_ms();
         bool screen_on = is_screen_on();
         bool charging = is_charging();
         bool screen_changed = (screen_on != prev_screen_on);

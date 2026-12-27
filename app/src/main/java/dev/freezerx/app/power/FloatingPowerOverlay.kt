@@ -152,7 +152,13 @@ object FloatingPowerOverlay {
             val tv = view ?: return
             val ctx = appContext ?: return
             val cfg = loadConfig(ctx)
-            val isLandscape = ctx.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            val isLandscape = if (Build.VERSION.SDK_INT >= 30) {
+                val b = wm?.currentWindowMetrics?.bounds
+                if (b != null) b.width() > b.height()
+                else ctx.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            } else {
+                ctx.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            }
             if (cfg.hideInLandscape && isLandscape) {
                 if (tv.visibility != View.GONE) tv.visibility = View.GONE
                 handler.postDelayed(this, 2_000L)
@@ -190,8 +196,12 @@ object FloatingPowerOverlay {
 
     fun show(context: Context): Boolean {
         if (!Settings.canDrawOverlays(context)) return false
-        if (view != null) return true
         val ctx = context.applicationContext
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { show(ctx) }
+            return true
+        }
+        if (view != null) return true
         appContext = ctx
         val manager = ctx.getSystemService(WindowManager::class.java) ?: return false
         wm = manager
@@ -211,18 +221,25 @@ object FloatingPowerOverlay {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             x = (cfg.offsetX * density).roundToInt()
             y = (cfg.offsetY * density).roundToInt()
-            if (Build.VERSION.SDK_INT >= 28) {
+            // Stay below Android 12+ InputManager.getMaximumObscuringOpacityForTouch() (0.8f)
+            // so untrusted-touch protection NEVER blocks clicks on underlying apps or dialogs.
+            alpha = 0.78f
+            if (Build.VERSION.SDK_INT >= 30) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else if (Build.VERSION.SDK_INT >= 28) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
         layoutParams = lp
 
+        val padH = (4f * density).roundToInt().coerceAtLeast(6)
+        val padV = (1f * density).roundToInt().coerceAtLeast(2)
         val tv = TextView(ctx).apply {
             text = "--W·--°·❄-"
             setTextColor(Color.argb(242, 248, 250, 252))
             setTextSize(TypedValue.COMPLEX_UNIT_DIP, cfg.fontSizeDp)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            setPadding(12, 3, 12, 3)
+            setPadding(padH, padV, padH, padV)
             background = buildBackground(cfg.alphaPct)
         }
         view = tv
@@ -238,6 +255,10 @@ object FloatingPowerOverlay {
     }
 
     fun hide() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { hide() }
+            return
+        }
         handler.removeCallbacks(updater)
         val tv = view ?: return
         runCatching { wm?.removeView(tv) }
