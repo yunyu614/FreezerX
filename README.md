@@ -15,7 +15,7 @@
     &nbsp;&nbsp;|&nbsp;&nbsp;
     <a href="https://freezerx.liancan.top/downloads/FreezerX-v1.5.1-release.apk"><strong>⚡ 国内直链下载 (v1.5.1)</strong></a>
     &nbsp;&nbsp;|&nbsp;&nbsp;
-    <a href="https://wwbko.lanzoup.com/iXakR4kv83pc"><strong>☁️ 蓝奏云下载（提取码 aq6y）</strong></a>
+    <a href="https://wwbko.lanzn.com/iSPTR4kxkqod"><strong>☁️ 蓝奏云下载（提取码 b8fn）</strong></a>
     &nbsp;&nbsp;|&nbsp;&nbsp;
     <a href="https://github.com/yunyu614/FreezerX/releases/latest"><strong>📦 GitHub Releases</strong></a>
     &nbsp;&nbsp;|&nbsp;&nbsp;
