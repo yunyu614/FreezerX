@@ -115,7 +115,7 @@ const val AUTHOR_QQ = "13928487"
 const val GITHUB_URL = "https://github.com/yunyu614/FreezerX"
 const val AFDIAN_URL = "https://afdian.com/a/liancan"
 const val BACKDROP_URL = "https://github.com/Kyant0/AndroidLiquidGlass"
-const val APP_VERSION = "2.0.0-beta.3"
+const val APP_VERSION = "2.0.0-beta.1"
 private const val SITE_HOME_URL = "https://liancan.top"
 private const val SITE_PROJECT_URL = "https://freezerx.liancan.top"
 private const val COOLAPK_URL = "https://www.coolapk.com/u/39429613"
@@ -850,8 +850,8 @@ fun TutorialBottomSheet(visible: Boolean, onDismiss: () -> Unit) {
                 "• 唤醒榜溯源：在能效页「唤醒榜」点开任意应用，可查看是谁唤醒了它几次，并支持一键设为「严格隔离」。\n" +
                 "• 7 日趋势与历史周期：7 日趋势点选每天柱子可查看亮/息屏均耗对比；历史周期保留所有周期汇总（应用明细保留 30 天、逐点曲线保留 48 小时），点开可查看该周期全部耗电应用。"),
             "free_vs_pro" to ("免费版和 Pro 有什么区别？" to
-                "• 永久免费：原生 eBPF 冻结引擎、一键推荐托管预设、双开独立策略、全家桶互拉拦截/息屏低耗/ZRAM 冷页回写、高温与流量自动省电、均衡/极致/消息优先三大方案、微胶囊 2.0 悬浮窗、实时功耗图表与唤醒溯源、本地 JSON 导入导出。\n" +
-                "• Pro 专属（新设备 7 天免费试用）：微信/QQ 保通知专项、高级微调延迟参数、低电量/夜间自动切极致、Pro 云端 3 日快照备份（仅正式 Pro）。"),
+                "• 永久免费：原生 eBPF 冻结引擎、双开/分身独立策略、互拉拦截/息屏低耗/ZRAM 冷页回写、高温自动控温、均衡/极致/消息优先三大方案、基础微胶囊悬浮窗、实时功耗图表、最近 3 天历史周期复盘、本地 JSON 导入导出。\n" +
+                "• Pro 专属（新设备 7 天免费试用）：微信/QQ 保通知专项、云端一键推荐托管配置、高级微调、低电量/夜间/流量自动切极致、唤醒溯源明细、7 日续航趋势、完整 30 天历史周期、微胶囊 2.0 进阶定制与全套 6 款液态玻璃壁纸；Pro 云端 3 日快照备份为正式 Pro 专属。"),
             "activate" to ("怎么开通 Pro？刷机或重装需要重新输码吗？" to
                 "• 支付宝打赏（通道一）：先复制本机设备码并保存收款码，付款备注务必粘贴设备码，再回软件提交订单号后 6 位；核实通过后切回激活页即可自动解锁并下发专属激活码。\n" +
                 "• 刷机/重装免输码：已采用硬件级设备码（刷机不变）+ 云端自动恢复，重装后授权 Root 并联网即可自动恢复，也可在激活页点「刷机恢复授权」。"),
@@ -1034,7 +1034,7 @@ fun ActivationSheet(
                     if (licenseState.isPro) {
                         "已激活一机一码永久授权，全功能无限制使用。"
                     } else {
-                        "新设备免费畅享 7 天 Pro 试用（含微信/QQ专项、高级微调、低电量/夜间自动极致）；云端 3 日快照备份为正式 Pro 专属，微胶囊、极致续航与本地备份永久免费。"
+                        "新设备免费畅享 7 天 Pro 试用（含微信/QQ专项、云端一键推荐、高级微调、低电量/夜间/流量联动、唤醒溯源、7日趋势、30天历史周期、微胶囊进阶定制与全套流光壁纸）；云端 3 日快照备份为正式 Pro 专属，核心冻结、双开独立策略、基础微胶囊、3天历史周期与本地备份永久免费。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryContent,

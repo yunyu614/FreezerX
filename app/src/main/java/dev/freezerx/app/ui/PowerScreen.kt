@@ -82,8 +82,10 @@ fun PowerScreen(
     monitor: PowerMonitor,
     wakeLeaderboard: List<WakeLeaderboardItem> = emptyList(),
     blockedWakesToday: Long = 0L,
+    hasProAccess: Boolean = false,
     scrollToTopEpoch: Int = 0,
     bottomPadding: Dp = 112.dp,
+    onOpenActivation: () -> Unit = {},
     onSetIsolatedPackage: (String) -> Unit = {},
 ) {
     val palette = LocalFreezerPalette.current
@@ -382,22 +384,52 @@ fun PowerScreen(
                     item { EmptyPowerHint("暂无 eBPF 同步 Binder 唤醒记录，应用被冻结并触发唤醒后将显示。") }
                 } else {
                     items(wakeLeaderboard.take(20), key = { "wake:${it.packageName}" }) { item ->
-                        WakeLeaderboardRow(item, onSetIsolated = { onSetIsolatedPackage(item.packageName) })
+                        WakeLeaderboardRow(
+                            item = item,
+                            hasProAccess = hasProAccess,
+                            onOpenActivation = onOpenActivation,
+                            onSetIsolated = { onSetIsolatedPackage(item.packageName) },
+                        )
                     }
                 }
             }
             PowerSubTab.TREND -> {
-                if (power.dailyTrends.isEmpty()) {
+                if (!hasProAccess) {
+                    item {
+                        LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                            Text("7 日续航均耗趋势对比 · Pro", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = palette.content)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "可视化对比最近 7 天亮屏与息屏待机均耗变化，精准检验冻结策略省电收益（新设备免费试用 7 天）。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondaryContent,
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            LiquidActionButton(
+                                compact = true,
+                                prominent = true,
+                                onClick = onOpenActivation,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("解锁 Pro 授权", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                        }
+                    }
+                } else if (power.dailyTrends.isEmpty()) {
                     item { EmptyPowerHint("完成首个充放电周期后，将在此生成 7 日续航趋势对比柱状图。") }
                 } else {
                     item { DailyTrendCard(power.dailyTrends) }
                 }
             }
             PowerSubTab.CYCLES -> {
-                if (power.historyCycles.isEmpty()) {
+                val threeDaysAgo = now - 3L * 86_400_000L
+                val visibleCycles = if (hasProAccess) {
+                    power.historyCycles
+                } else {
+                    power.historyCycles.filter { it.endTs >= threeDaysAgo }
+                }
+                if (visibleCycles.isEmpty()) {
                     item { EmptyPowerHint("拔掉充电器后会自动开始记录本次充放电周期。") }
                 } else {
-                    items(power.historyCycles, key = { it.id }) { cycle ->
+                    items(visibleCycles, key = { it.id }) { cycle ->
                         LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp, onClick = { inspectedCycle = cycle }) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
@@ -416,6 +448,21 @@ fun PowerScreen(
                                     )
                                 }
                                 Icon(Icons.Rounded.ChevronRight, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    if (!hasProAccess) {
+                        item {
+                            LiquidGlassCard(radius = 20.dp, contentPadding = 14.dp, onClick = onOpenActivation) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "免费版可复盘最近 3 天 · Pro 解锁完整 30 天历史周期",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = palette.accent,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Icon(Icons.Rounded.ChevronRight, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                     }
@@ -598,6 +645,8 @@ private fun DailyTrendCard(trends: List<DailyPowerTrend>) {
 @Composable
 private fun WakeLeaderboardRow(
     item: WakeLeaderboardItem,
+    hasProAccess: Boolean = false,
+    onOpenActivation: () -> Unit = {},
     onSetIsolated: () -> Unit = {},
 ) {
     val palette = LocalFreezerPalette.current
@@ -610,7 +659,9 @@ private fun WakeLeaderboardRow(
     LiquidGlassCard(
         radius = 22.dp,
         contentPadding = 14.dp,
-        onClick = { expanded = !expanded },
+        onClick = {
+            if (hasProAccess) expanded = !expanded else onOpenActivation()
+        },
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AppIconBadge(item.packageName, name, size = 36.dp)
@@ -618,7 +669,9 @@ private fun WakeLeaderboardRow(
             Column(Modifier.weight(1f)) {
                 Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium, color = palette.content, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    fromName?.let { "最近唤醒源：$it · 点开详情" } ?: "内核同步 Binder 唤醒 · 点开详情",
+                    fromName?.let {
+                        if (hasProAccess) "最近唤醒源：$it · 点开溯源" else "最近唤醒源：$it · Pro 看完整溯源"
+                    } ?: if (hasProAccess) "内核同步 Binder 唤醒 · 点开详情" else "内核同步 Binder 唤醒 · Pro 看溯源",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryContent,
                 )

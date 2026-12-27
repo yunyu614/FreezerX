@@ -82,6 +82,7 @@ import dev.freezerx.common.runtime.EngineState
 import dev.freezerx.common.runtime.RuntimeSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -201,6 +202,7 @@ fun OverviewScreen(
     power: PowerLiveState,
     rootEnv: dev.freezerx.app.root.RootEnvInfo = dev.freezerx.app.root.RootEnvInfo(),
     wakeLeaderboard: List<dev.freezerx.app.root.WakeLeaderboardItem> = emptyList(),
+    isActive: Boolean = true,
     chargingRelax: Boolean = false,
     dryRun: Boolean = false,
     availableUpdate: dev.freezerx.app.update.UpdateInfo? = null,
@@ -228,10 +230,11 @@ fun OverviewScreen(
 
     var memInfo by remember { mutableStateOf(MemorySnapshot()) }
     var showMemTopSheet by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isActive) {
+        if (!isActive) return@LaunchedEffect
         while (true) {
             memInfo = withContext(Dispatchers.IO) { readProcMemInfo() }
-            delay(2_500L)
+            delay(4_000L)
         }
     }
 
@@ -701,6 +704,7 @@ fun AppsScreen(
     scrollToTopEpoch: Int = 0,
     bottomPadding: Dp = 112.dp,
     onReloadApps: () -> Unit = {},
+    onOpenActivation: () -> Unit = {},
     onToggleSocialPush: (String, Boolean) -> Unit = { _, _ -> },
     onApplySmartPreset: (Map<String, AppRule>) -> Unit = {},
     update: ((ModuleConfig) -> ModuleConfig) -> Boolean,
@@ -721,6 +725,8 @@ fun AppsScreen(
     var selectedPkgs by remember { mutableStateOf(emptySet<String>()) }
     var inspectedApp by remember { mutableStateOf<InstalledApp?>(null) }
     var smartPresetPreview by remember { mutableStateOf<dev.freezerx.app.root.SmartPresetCatalog.PresetMatchSummary?>(null) }
+    var presetLoading by remember { mutableStateOf(false) }
+    val appsScope = androidx.compose.runtime.rememberCoroutineScope()
     val appsListState = rememberLazyListState()
 
     fun ruleKeyOf(app: InstalledApp): String =
@@ -827,16 +833,18 @@ fun AppsScreen(
     smartPresetPreview?.let { summary ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { smartPresetPreview = null },
-            title = { Text("一键套用推荐托管方案", fontWeight = FontWeight.Bold) },
+            title = { Text("一键套用云端推荐配置", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
                     if (summary.totalMatched == 0) {
-                        "本机暂未匹配到可优化的常见第三方应用。"
+                        "本机暂未匹配到可优化的常见第三方应用（${summary.sourceLabel}）。"
                     } else {
-                        "已匹配 ${summary.totalMatched} 个应用：\n" +
+                        "数据来源：${summary.sourceLabel}\n\n" +
+                            "已为本机匹配 ${summary.totalMatched} 个应用：\n" +
                             "• 强力省电：${summary.aggressiveCount} 个\n" +
                             "• 智能托管：${summary.smartCount} 个\n" +
-                            "• 自由运行：${summary.freeCount} 个（含短信、银联、输入法、GKD 等）"
+                            "• 自由运行：${summary.freeCount} 个（含短信、银联、输入法、GKD 等）" +
+                            if (summary.isolatedCount > 0) "\n• 严格隔离：${summary.isolatedCount} 个" else ""
                     },
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -1264,11 +1272,20 @@ fun AppsScreen(
                         modifier = Modifier.weight(1f),
                     )
                     IosPillChip(
-                        label = "一键推荐",
+                        label = if (presetLoading) "拉取中…" else if (hasProAccess) "云端推荐" else "云端推荐 · Pro",
                         selected = false,
                         accent = palette.accent,
                         onClick = {
-                            smartPresetPreview = dev.freezerx.app.root.SmartPresetCatalog.buildForDevice(appsCtx.packageManager)
+                            if (presetLoading) return@IosPillChip
+                            if (!hasProAccess) {
+                                onOpenActivation()
+                                return@IosPillChip
+                            }
+                            presetLoading = true
+                            appsScope.launch {
+                                smartPresetPreview = dev.freezerx.app.root.SmartPresetCatalog.fetchAndBuildForDevice(appsCtx)
+                                presetLoading = false
+                            }
                         },
                     )
                     Spacer(Modifier.width(6.dp))

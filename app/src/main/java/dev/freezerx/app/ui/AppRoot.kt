@@ -309,6 +309,7 @@ fun AppRoot(
     var confirmThawAll by remember { mutableStateOf(false) }
     var scrollToTopEpochs by remember { mutableStateOf<Map<Page, Int>>(emptyMap()) }
     var appsFilterSignal by remember { mutableStateOf<Pair<Int, AppCategoryFilter?>>(0 to null) }
+    var openActivationEpoch by remember { mutableIntStateOf(0) }
     var lastBackPressTs by remember { mutableLongStateOf(0L) }
 
     // Preload installed apps asynchronously on Dispatchers.IO and auto-reload after onboarding or returning from system permission settings
@@ -336,8 +337,11 @@ fun AppRoot(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                rootController.uiForeground = true
                 val total = cachedAppsByProfile.values.sumOf { it.size }
                 if (total <= 5) appReloadEpoch++
+            } else if (event == Lifecycle.Event.ON_PAUSE) {
+                rootController.uiForeground = false
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -425,14 +429,15 @@ fun AppRoot(
     // Single lightweight Kyant0 LayerBackdrop recording the opaque wallpaper + scrolled pages
     val pageBackdrop = rememberLayerBackdrop()
     val bottomContentPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 98.dp
+    val effectiveBackdrop = if (wallpaperPreset == WallpaperPreset.CLASSIC_SOLID) null else pageBackdrop
 
-    CompositionLocalProvider(LocalPageBackdrop provides pageBackdrop) {
+    CompositionLocalProvider(LocalPageBackdrop provides effectiveBackdrop) {
         Box(Modifier.fillMaxSize()) {
-            // Recorded layer: opaque wallpaper + retained 4 tabs -> NEVER transparent black!
+            // Recorded layer: skip offscreen recording in CLASSIC_SOLID mode to save GPU power
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .layerBackdrop(pageBackdrop),
+                    .then(if (effectiveBackdrop != null) Modifier.layerBackdrop(effectiveBackdrop) else Modifier),
             ) {
                 FreezerWallpaperCanvas(preset = wallpaperPreset, dark = dark)
 
@@ -456,6 +461,7 @@ fun AppRoot(
                                     power = power,
                                     rootEnv = rootEnv,
                                     wakeLeaderboard = wakeLeaderboard,
+                                    isActive = active,
                                     chargingRelax = chargingRelax,
                                     dryRun = dryRun,
                                     availableUpdate = availableUpdate,
@@ -495,8 +501,13 @@ fun AppRoot(
                                     monitor = monitor,
                                     wakeLeaderboard = wakeLeaderboard,
                                     blockedWakesToday = blockedWakesToday,
+                                    hasProAccess = licenseState.hasProAccess,
                                     scrollToTopEpoch = scrollToTopEpochs[Page.Power] ?: 0,
                                     bottomPadding = bottomContentPadding,
+                                    onOpenActivation = {
+                                        openActivationEpoch++
+                                        selectPage(Page.Settings)
+                                    },
                                     onSetIsolatedPackage = { pkg ->
                                         channel.updateConfig { cur ->
                                             val next = cur.rules.toMutableMap()
@@ -526,6 +537,10 @@ fun AppRoot(
                                     scrollToTopEpoch = scrollToTopEpochs[Page.Apps] ?: 0,
                                     bottomPadding = bottomContentPadding,
                                     onReloadApps = { appReloadEpoch++ },
+                                    onOpenActivation = {
+                                        openActivationEpoch++
+                                        selectPage(Page.Settings)
+                                    },
                                     onToggleSocialPush = { pkgKey, on -> rootController.setSocialPushMode(pkgKey, on) },
                                     onApplySmartPreset = { rulesMap ->
                                         channel.updateConfig { cur ->
@@ -559,6 +574,7 @@ fun AppRoot(
                                     chargingRelax = chargingRelax,
                                     dryRun = dryRun,
                                     socialPushPackages = socialPushPackages,
+                                    openActivationEpoch = openActivationEpoch,
                                     scrollToTopEpoch = scrollToTopEpochs[Page.Settings] ?: 0,
                                     bottomPadding = bottomContentPadding,
                                     onSelectPreset = { preset ->
@@ -615,11 +631,11 @@ fun AppRoot(
                     link = link,
                     active = config.global.masterEnabled,
                     ebpf = snapshot?.kernel?.connected == true,
-                    backdrop = pageBackdrop,
+                    backdrop = effectiveBackdrop,
                     onClick = { if (link != LinkState.CONNECTED) rootController.requestRootAndStart() },
                 )
                 KyantGlassPill(
-                    backdrop = pageBackdrop,
+                    backdrop = effectiveBackdrop,
                     shape = CircleShape,
                     modifier = Modifier.size(40.dp),
                     onClick = {
@@ -641,7 +657,7 @@ fun AppRoot(
                 selected = page,
                 titleOf = { it.title },
                 iconOf = ::pageIcon,
-                backdrop = pageBackdrop,
+                backdrop = effectiveBackdrop,
                 onSelect = ::selectPage,
                 onReselect = ::reselectPage,
                 modifier = Modifier
@@ -772,7 +788,7 @@ private fun LiveStatusPill(
     link: LinkState,
     active: Boolean,
     ebpf: Boolean,
-    backdrop: Backdrop,
+    backdrop: Backdrop?,
     onClick: () -> Unit,
 ) {
     val palette = LocalFreezerPalette.current
@@ -782,13 +798,6 @@ private fun LiveStatusPill(
         link == LinkState.CONNECTED -> palette.warning to "已暂停"
         else -> palette.accent to "授权 Root"
     }
-    val pulse = rememberInfiniteTransition(label = "pulse")
-    val alpha by pulse.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(950), RepeatMode.Reverse),
-        label = "dotAlpha",
-    )
     KyantGlassPill(
         backdrop = backdrop,
         shape = CircleShape,
@@ -801,7 +810,6 @@ private fun LiveStatusPill(
             Box(
                 Modifier
                     .size(7.dp)
-                    .alpha(if (link == LinkState.CONNECTED && active) alpha else 1f)
                     .clip(CircleShape)
                     .background(color),
             )

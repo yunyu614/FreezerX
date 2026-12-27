@@ -80,6 +80,9 @@ class RootFreezerController private constructor(private val context: Context) {
         private set
 
     @Volatile
+    var uiForeground: Boolean = true
+
+    @Volatile
     private var optimisticThawUntilMs: Long = 0L
 
     private val _chargingRelax = MutableStateFlow(prefs.getBoolean(KEY_CHARGING_RELAX, false))
@@ -450,7 +453,7 @@ class RootFreezerController private constructor(private val context: Context) {
                 addLog(LogLevel.WARN, "daemon", "状态同步异常: ${t.message}")
             }
             try {
-                Thread.sleep(2_000L)
+                Thread.sleep(if (uiForeground) 3_000L else 10_000L)
             } catch (_: InterruptedException) {
                 break
             }
@@ -896,8 +899,8 @@ class RootFreezerController private constructor(private val context: Context) {
         var tempThawTotal = 0
         val currentStates = HashMap<String, EngineState>()
         var fgPkgCached: String? = if (screenOn) lastFgPkg else null
-        var fgPkgQueried = false
-        if (screenOn && nowMs - lastFgPollAt >= 10_000L) {
+        var fgPkgQueried = daemonFgUid >= 10_000
+        if (screenOn && !fgPkgQueried && nowMs - lastFgPollAt >= 30_000L) {
             lastFgPollAt = nowMs
             fgPkgQueried = true
             fgPkgCached = detectForegroundPackage()

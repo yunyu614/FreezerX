@@ -133,6 +133,7 @@ fun SettingsScreen(
     chargingRelax: Boolean,
     dryRun: Boolean,
     socialPushPackages: Set<String> = emptySet(),
+    openActivationEpoch: Int = 0,
     scrollToTopEpoch: Int = 0,
     bottomPadding: Dp = 112.dp,
     onSelectPreset: (GlobalPreset) -> Unit = {},
@@ -148,6 +149,9 @@ fun SettingsScreen(
     val global = config.global
 
     var activeSheet by remember { mutableStateOf(SettingsSheetTarget.NONE) }
+    LaunchedEffect(openActivationEpoch) {
+        if (openActivationEpoch > 0) activeSheet = SettingsSheetTarget.ACTIVATION
+    }
     var message by remember { mutableStateOf<String?>(null) }
     var minLevel by rememberSaveable { mutableStateOf(LogLevel.INFO) }
     var overlayOn by remember { mutableStateOf(FloatingPowerOverlay.isShowing || power.overlayEnabled) }
@@ -293,10 +297,15 @@ fun SettingsScreen(
                 ) {
                     for (preset in WallpaperPreset.entries) {
                         val selected = preset == wallpaperPreset
+                        val isFreePreset = preset == WallpaperPreset.SILK_SAND || preset == WallpaperPreset.CLASSIC_SOLID
+                        val locked = !isFreePreset && !licenseState.hasProAccess
                         val shape = ContinuousRoundedRectangle(16.dp)
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.clickable { appearanceStore.setWallpaper(preset) },
+                            modifier = Modifier.clickable {
+                                if (locked) activeSheet = SettingsSheetTarget.ACTIVATION
+                                else appearanceStore.setWallpaper(preset)
+                            },
                         ) {
                             Surface(
                                 shape = shape,
@@ -310,7 +319,7 @@ fun SettingsScreen(
                             }
                             Spacer(Modifier.height(5.dp))
                             Text(
-                                preset.label,
+                                if (locked) "${preset.label}·Pro" else preset.label,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (selected) palette.accent else palette.secondaryContent,
@@ -461,17 +470,27 @@ fun SettingsScreen(
         }
         item {
             var capCfg by remember { mutableStateOf(FloatingPowerOverlay.loadConfig(context)) }
-            fun updateCap(next: CapsuleConfig) {
+            fun updateCap(next: CapsuleConfig, requirePro: Boolean = true) {
+                if (requirePro && !licenseState.hasProAccess) {
+                    activeSheet = SettingsSheetTarget.ACTIVATION
+                    return
+                }
                 capCfg = next
                 FloatingPowerOverlay.saveAndApplyConfig(context, next)
             }
             LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text("微胶囊自定义", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content, modifier = Modifier.weight(1f))
+                    Text("微胶囊 2.0 进阶定制", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content, modifier = Modifier.weight(1f))
+                    if (!licenseState.hasProAccess) {
+                        Surface(shape = CircleShape, color = palette.accent.copy(alpha = 0.14f)) {
+                            Text("Pro", style = MaterialTheme.typography.labelSmall, color = palette.accent, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                    }
                     IosPillChip(
                         label = "恢复默认",
                         selected = false,
-                        onClick = { updateCap(CapsuleConfig()) },
+                        onClick = { updateCap(CapsuleConfig(), requirePro = false) },
                     )
                 }
                 Spacer(Modifier.height(10.dp))
@@ -508,9 +527,9 @@ fun SettingsScreen(
                 Spacer(Modifier.height(8.dp))
                 GlassSwitchLine(
                     title = "横屏时自动隐藏",
-                    subtitle = "看视频、玩横屏游戏时自动隐藏胶囊不遮挡画面",
+                    subtitle = "看视频、玩横屏游戏时自动隐藏胶囊不遮挡画面（免费）",
                     checked = capCfg.hideInLandscape,
-                    onCheckedChange = { updateCap(capCfg.copy(hideInLandscape = it)) },
+                    onCheckedChange = { updateCap(capCfg.copy(hideInLandscape = it), requirePro = false) },
                 )
                 HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
                 Text("水平偏移：${capCfg.offsetX} dp", style = MaterialTheme.typography.labelMedium, color = palette.secondaryContent)
@@ -606,9 +625,16 @@ fun SettingsScreen(
                 HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
                 GlassSwitchLine(
                     title = "移动数据自动收紧后台",
-                    subtitle = "切换 4G/5G 流量且未充电时自动切极致，连回 Wi-Fi 自动还原",
-                    checked = power.mobileDataAutoTighten,
-                    onCheckedChange = { monitor.setMobileDataAutoTighten(it) },
+                    subtitle = if (licenseState.hasProAccess) {
+                        "切换 4G/5G 流量且未充电时自动切极致，连回 Wi-Fi 自动还原"
+                    } else {
+                        "Pro 功能 · 4G/5G 流量期间自动收紧后台（点击前往激活）"
+                    },
+                    checked = power.mobileDataAutoTighten && licenseState.hasProAccess,
+                    onCheckedChange = { on ->
+                        if (on && !licenseState.hasProAccess) activeSheet = SettingsSheetTarget.ACTIVATION
+                        else monitor.setMobileDataAutoTighten(on)
+                    },
                 )
                 HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
                 GlassSwitchLine(

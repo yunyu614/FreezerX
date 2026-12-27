@@ -110,6 +110,9 @@ class PowerMonitor private constructor(private val context: Context) {
     private var highStandbySince = 0L
     private var lastPruneTs = 0L
     private var lastSceneCheckTs = 0L
+    private var lastCyclesQueryTs = 0L
+    private var cachedCycles: List<ChargeCycleRecord> = emptyList()
+    private var cachedTrends: List<DailyPowerTrend> = emptyList()
 
     private val workerExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "freezerx-power-io").apply { isDaemon = true }
@@ -372,10 +375,14 @@ class PowerMonitor private constructor(private val context: Context) {
         if (cycleChanged && cycle != null) {
             currentCycle = cycle
             val cycles = db.queryCycles(30)
+            val trends = buildDailyTrends(cycles)
+            cachedCycles = cycles
+            cachedTrends = trends
+            lastCyclesQueryTs = System.currentTimeMillis()
             _state.value = _state.value.copy(
                 activeCycle = currentCycle,
                 historyCycles = cycles,
-                dailyTrends = buildDailyTrends(cycles),
+                dailyTrends = trends,
             )
         }
         if (maxTs > lastIngested) {
@@ -442,7 +449,7 @@ class PowerMonitor private constructor(private val context: Context) {
         val lowBattNow = hasPro && st.lowBatteryAutoExtreme && !charging && level in 1..st.lowBatteryThreshold
         val highTempNow = st.highTempAutoExtreme && tempC >= 40.0
         val highTempStillHot = st.highTempAutoExtreme && tempC > 36.5
-        val cellularNow = st.mobileDataAutoTighten && !charging && isOnCellularData()
+        val cellularNow = hasPro && st.mobileDataAutoTighten && !charging && isOnCellularData()
 
         val shouldActivate = nightNow || lowBattNow || highTempNow || cellularNow
         val activeReason = when {
@@ -599,9 +606,16 @@ class PowerMonitor private constructor(private val context: Context) {
         }
 
         val windowStart = now - 6L * 3_600_000L
-        val cycles = db.queryCycles(30)
+        // Cache history cycles & 7-day trends (refresh at most every 5m instead of every 3s!)
+        if (cachedCycles.isEmpty() || now - lastCyclesQueryTs >= 300_000L) {
+            lastCyclesQueryTs = now
+            cachedCycles = db.queryCycles(30)
+            cachedTrends = buildDailyTrends(cachedCycles)
+        }
         val liveW = powerMw / 1000.0
         val nextPeakCharge = if (charging) maxOf(_state.value.peakChargeW, abs(liveW)) else 0.0
+        val nextSamples = if (screenOn) db.querySamples(windowStart, now, 240) else _state.value.recentSamples
+        val nextSlices = if (screenOn) db.querySlices(windowStart, now) else _state.value.recentSlices
         _state.value = _state.value.copy(
             powerW = liveW,
             peakChargeW = nextPeakCharge,
@@ -612,10 +626,10 @@ class PowerMonitor private constructor(private val context: Context) {
             charging = charging,
             screenOn = screenOn,
             activeCycle = currentCycle,
-            recentSamples = db.querySamples(windowStart, now, 240),
-            recentSlices = db.querySlices(windowStart, now),
-            historyCycles = cycles,
-            dailyTrends = buildDailyTrends(cycles),
+            recentSamples = nextSamples,
+            recentSlices = nextSlices,
+            historyCycles = cachedCycles,
+            dailyTrends = cachedTrends,
         )
         return sample
     }
@@ -670,6 +684,7 @@ class PowerMonitor private constructor(private val context: Context) {
         )
         val id = db.saveCycle(fresh)
         currentCycle = fresh.copy(id = id)
+        lastCyclesQueryTs = 0L
     }
 
     private fun updateCycle(now: Long, level: Int, powerMw: Int, tempDeciC: Int, screenOn: Boolean, charging: Boolean, deltaMs: Long) {
