@@ -299,6 +299,8 @@ fun AppRoot(
     val power by monitor.state.collectAsStateWithLifecycle()
     val wakeLeaderboard by rootController.wakeLeaderboard.collectAsStateWithLifecycle()
     val blockedWakesToday by rootController.blockedWakesToday.collectAsStateWithLifecycle()
+    val rootEnv by rootController.rootEnv.collectAsStateWithLifecycle()
+    val dualUserApps by rootController.dualUserApps.collectAsStateWithLifecycle()
     val chargingRelax by rootController.chargingRelax.collectAsStateWithLifecycle()
     val dryRun by rootController.dryRun.collectAsStateWithLifecycle()
     val socialPushPackages by rootController.socialPushPackages.collectAsStateWithLifecycle()
@@ -452,7 +454,10 @@ fun AppRoot(
                                     link = link,
                                     config = config,
                                     power = power,
+                                    rootEnv = rootEnv,
+                                    blockedWakesToday = blockedWakesToday,
                                     chargingRelax = chargingRelax,
+                                    dryRun = dryRun,
                                     availableUpdate = availableUpdate,
                                     scrollToTopEpoch = scrollToTopEpochs[Page.Overview] ?: 0,
                                     bottomPadding = bottomContentPadding,
@@ -471,9 +476,19 @@ fun AppRoot(
                                         rootController.freezePackageNow(pkg)
                                         Toast.makeText(context, "已设为强力省电并立即冻结", Toast.LENGTH_SHORT).show()
                                     },
+                                    onApplySmartPreset = { rulesMap ->
+                                        channel.updateConfig { cur ->
+                                            val merged = cur.rules.toMutableMap()
+                                            merged.putAll(rulesMap)
+                                            cur.copy(rules = merged)
+                                        }
+                                        rootController.syncConfigNow()
+                                        Toast.makeText(context, "已套用推荐托管方案（${rulesMap.size} 个应用）", Toast.LENGTH_SHORT).show()
+                                    },
                                     onOpenUpdate = { showUpdateDialog = true },
                                     onOpenPower = { selectPage(Page.Power) },
                                     onOpenApps = { selectPage(Page.Apps) },
+                                    onOpenSettings = { selectPage(Page.Settings) },
                                     onOpenFrozenApps = {
                                         appsFilterSignal = (appsFilterSignal.first + 1) to AppCategoryFilter.FROZEN
                                         selectPage(Page.Apps)
@@ -504,10 +519,24 @@ fun AppRoot(
                                     cachedAppsByProfile = cachedAppsByProfile,
                                     snapshot = snapshot,
                                     config = config,
+                                    wakeLeaderboard = wakeLeaderboard,
+                                    dualUserApps = dualUserApps,
+                                    socialPushPackages = socialPushPackages,
+                                    hasProAccess = licenseState.hasProAccess,
                                     externalFilterSignal = appsFilterSignal,
                                     scrollToTopEpoch = scrollToTopEpochs[Page.Apps] ?: 0,
                                     bottomPadding = bottomContentPadding,
                                     onReloadApps = { appReloadEpoch++ },
+                                    onToggleSocialPush = { pkgKey, on -> rootController.setSocialPushMode(pkgKey, on) },
+                                    onApplySmartPreset = { rulesMap ->
+                                        channel.updateConfig { cur ->
+                                            val merged = cur.rules.toMutableMap()
+                                            merged.putAll(rulesMap)
+                                            cur.copy(rules = merged)
+                                        }
+                                        rootController.syncConfigNow()
+                                        Toast.makeText(context, "已套用推荐托管方案（${rulesMap.size} 个应用）", Toast.LENGTH_SHORT).show()
+                                    },
                                     update = { transform -> channel.updateConfig(transform) },
                                     send = { cmd -> channel.send(cmd) },
                                 )

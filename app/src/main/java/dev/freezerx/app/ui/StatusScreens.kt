@@ -199,7 +199,10 @@ fun OverviewScreen(
     link: LinkState,
     config: ModuleConfig,
     power: PowerLiveState,
+    rootEnv: dev.freezerx.app.root.RootEnvInfo = dev.freezerx.app.root.RootEnvInfo(),
+    blockedWakesToday: Long = 0L,
     chargingRelax: Boolean = false,
+    dryRun: Boolean = false,
     availableUpdate: dev.freezerx.app.update.UpdateInfo? = null,
     scrollToTopEpoch: Int = 0,
     bottomPadding: Dp = 112.dp,
@@ -208,9 +211,11 @@ fun OverviewScreen(
     onThawAll: () -> Unit,
     onFreezePackage: (String) -> Unit = {},
     onSetStrictPackage: (String) -> Unit = {},
+    onApplySmartPreset: (Map<String, dev.freezerx.common.config.AppRule>) -> Unit = {},
     onOpenUpdate: () -> Unit = {},
     onOpenPower: () -> Unit,
     onOpenApps: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     onOpenFrozenApps: () -> Unit = onOpenApps,
 ) {
     val palette = LocalFreezerPalette.current
@@ -242,6 +247,42 @@ fun OverviewScreen(
     }
 
     val overviewCtx = androidx.compose.ui.platform.LocalContext.current
+    var smartPresetPreview by remember { mutableStateOf<dev.freezerx.app.root.SmartPresetCatalog.PresetMatchSummary?>(null) }
+
+    smartPresetPreview?.let { summary ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { smartPresetPreview = null },
+            title = { Text("一键套用推荐托管方案", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    if (summary.totalMatched == 0) {
+                        "本机暂未匹配到可优化的常见第三方应用。"
+                    } else {
+                        "已为本机匹配到 ${summary.totalMatched} 个常见应用（基于真实用户高频配置）：\n\n" +
+                            "• 强力省电：${summary.aggressiveCount} 个（购物、短视频、信息流与非核心预装）\n" +
+                            "• 智能托管：${summary.smartCount} 个（支付、地图、打车、会议与社交）\n" +
+                            "• 自由运行：${summary.freeCount} 个（短信、银联 NFC、输入法、GKD/HMA 等工具）\n\n" +
+                            "套用后你仍可随时对单个应用微调。"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                if (summary.totalMatched > 0) {
+                    androidx.compose.material3.Button(
+                        onClick = {
+                            onApplySmartPreset(summary.rules)
+                            smartPresetPreview = null
+                        },
+                    ) { Text("立即套用") }
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { smartPresetPreview = null }) { Text("取消") }
+            },
+        )
+    }
+
     FreezerModalSheet(
         visible = showMemTopSheet,
         title = "内存占用 Top 10",
@@ -350,41 +391,95 @@ fun OverviewScreen(
             }
         }
 
-        // 1. Hero Status Card
+        // 1. Information-First System & Engine Telemetry Hero Card
         item(key = "overview-hero") {
+            val stats = snapshot?.stats
+            val trackedCnt = stats?.tracked ?: 0
+            val exemptedCnt = stats?.exempted ?: 0
+            val activeCnt = (trackedCnt - (stats?.frozen ?: 0) - exemptedCnt).coerceAtLeast(0)
             LiquidGlassCard(radius = 30.dp, contentPadding = 20.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.weight(1f)) {
                         Text(
                             text = when {
+                                !isConnected -> "等待 Root 授权"
+                                dryRun -> "演练模式（仅观察）"
                                 isRunning && power.charging && chargingRelax -> "充电暂缓冻结中"
                                 isRunning -> "智冻守护中"
-                                isConnected -> "后台冻结已暂停"
-                                else -> "等待 Root 授权"
+                                else -> "后台冻结已暂停"
                             },
                             fontSize = 21.sp,
                             fontWeight = FontWeight.Bold,
                             color = palette.content,
                         )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = when {
-                                isRunning -> "内核 cgroup v2 实时守护后台进程"
-                                isConnected -> "打开右侧总开关即可恢复后台压制"
-                                else -> "点击下方按钮请求 Root 权限"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.secondaryContent,
-                        )
+                        Spacer(Modifier.height(6.dp))
+                        // Root provider & kernel capability badges
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val rootBadgeText = if (isConnected) {
+                                buildString {
+                                    append(rootEnv.rootProvider.ifBlank { "Root" })
+                                    val shortVer = rootEnv.rootVersion.substringBefore(' ').take(12)
+                                    if (shortVer.isNotBlank() && !shortVer.equals(rootEnv.rootProvider, ignoreCase = true)) {
+                                        append(" ").append(shortVer)
+                                    }
+                                }
+                            } else {
+                                "Root 未就绪"
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = (if (isConnected) palette.success else palette.warning).copy(alpha = 0.16f),
+                            ) {
+                                Text(
+                                    text = rootBadgeText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isConnected) palette.success else palette.warning,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                            if (isConnected) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = palette.accent.copy(alpha = 0.15f),
+                                ) {
+                                    Text(
+                                        text = if (snapshot?.kernel?.connected == true || rootEnv.ebpfAttached) "eBPF 挂载" else "cgroup v2",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.accent,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                                if (rootEnv.reclaimSupported) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = palette.secondaryContent.copy(alpha = 0.12f),
+                                    ) {
+                                        Text(
+                                            text = "ZRAM 冷页",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = palette.secondaryContent,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(10.dp))
                     FreezerSwitch(
                         checked = config.global.masterEnabled,
                         onCheckedChange = onToggleMaster,
                     )
                 }
 
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
 
                 if (!isConnected) {
                     LiquidActionButton(
@@ -395,23 +490,50 @@ fun OverviewScreen(
                         Text("立即授权 Root 并启动", fontWeight = FontWeight.SemiBold)
                     }
                 } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    // 4-tile live telemetry matrix
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         GlassMetricPill("已冻结", "$frozenAnim", Modifier.weight(1f), onOpenFrozenApps)
+                        GlassMetricPill("今日拦截", "$blockedWakesToday", Modifier.weight(1f), onOpenPower)
                         GlassMetricPill("省内存", savedMemMb, Modifier.weight(1f), onOpenApps)
                         GlassMetricPill(
-                            if (power.charging) "充电功率" else "实时功耗",
+                            if (power.charging) "充电" else "功耗",
                             String.format(Locale.US, "%s%.1fW", if (power.charging) "+" else "", abs(power.powerW)),
                             Modifier.weight(1f),
                             onOpenPower,
                         )
                     }
-                    if (frozenAnim > 0) {
-                        Spacer(Modifier.height(14.dp))
+
+                    Spacer(Modifier.height(10.dp))
+                    // Compact kernel & runtime detail strip
+                    val kernelShort = rootEnv.kernelRelease.ifBlank { "Linux" }.take(24)
+                    Text(
+                        text = "内核 $kernelShort · Android ${android.os.Build.VERSION.RELEASE} · 托管 $trackedCnt · 活跃 $activeCnt · 豁免 $exemptedCnt",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.secondaryContent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+
+                    Spacer(Modifier.height(12.dp))
+                    // Secondary compact action bar (incidental controls, not dominant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (frozenAnim > 0) {
+                            LiquidActionButton(
+                                compact = true,
+                                onClick = onThawAll,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("全部解冻", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                         LiquidActionButton(
-                            onClick = onThawAll,
-                            modifier = Modifier.fillMaxWidth(),
+                            compact = true,
+                            onClick = {
+                                smartPresetPreview = dev.freezerx.app.root.SmartPresetCatalog.buildForDevice(overviewCtx.packageManager)
+                            },
+                            modifier = Modifier.weight(1f),
                         ) {
-                            Text("一键全部解冻", fontWeight = FontWeight.SemiBold)
+                            Text("一键推荐配置", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -423,13 +545,20 @@ fun OverviewScreen(
             MemoryOverviewCard(mem = memInfo, onClick = { showMemTopSheet = true })
         }
 
-        // 3. Live Power Card
+        // 3. Live Power, Standby & Battery Health Card
         item(key = "overview-power") {
             val cycle = power.activeCycle
+            val healthText = buildString {
+                power.healthPercent?.let { append("健康度 $it%") }
+                if (power.cycleCount >= 0) {
+                    if (isNotEmpty()) append(" · ")
+                    append("循环 ${power.cycleCount} 次")
+                }
+            }
             LiquidGlassCard(radius = 28.dp, contentPadding = 18.dp, onClick = onOpenPower) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.weight(1f)) {
-                        Text("实时功耗与续航", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
+                        Text("能效与电池状态", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = String.format(
@@ -443,6 +572,10 @@ fun OverviewScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.secondaryContent,
                         )
+                        if (healthText.isNotEmpty()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(healthText, style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent)
+                        }
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
@@ -461,17 +594,47 @@ fun OverviewScreen(
                 Spacer(Modifier.height(12.dp))
                 MiniPowerSparkline(
                     samples = power.recentSamples,
-                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
                 )
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "查看完整功耗曲线与历史周期",
+                        "查看完整功耗曲线、唤醒溯源与历史周期",
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.accent,
                         modifier = Modifier.weight(1f),
                     )
                     Icon(Icons.Rounded.ChevronRight, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+
+        // 4. Compact Environment & Auxiliary Status Summary (incidental status strip)
+        if (isConnected) {
+            item(key = "overview-env-strip") {
+                val activePresetLabel = remember(config.global) {
+                    dev.freezerx.common.config.GlobalPreset.entries.firstOrNull { preset ->
+                        val a = preset.applyTo(config.global)
+                        a.backgroundDelayMs == config.global.backgroundDelayMs &&
+                            a.screenOffDelayMs == config.global.screenOffDelayMs &&
+                            a.tempThawMs == config.global.tempThawMs
+                    }?.label ?: "自定义微调"
+                }
+                LiquidGlassCard(radius = 24.dp, contentPadding = 16.dp, onClick = onOpenSettings) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.weight(1f)) {
+                            Text("守护环境与方案", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content)
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                "方案：$activePresetLabel · 防掉模块：${if (rootEnv.helperInstalled) "已安装" else "未安装"} · 微胶囊：${if (power.overlayEnabled) "已开启" else "未开启"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryContent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(Icons.Rounded.ChevronRight, null, tint = palette.secondaryContent, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
         }
@@ -659,29 +822,49 @@ enum class AppCategoryFilter(val label: String) {
 /**
  * Tab 3 — Apps & 4-Tier Hosting Profiles (preloaded IO app list, 0-lag switching).
  */
+private enum class AppSortMode(val label: String) {
+    DEFAULT("默认排序"),
+    MEMORY("内存占用"),
+    WAKES("今日唤醒"),
+}
+
 @Composable
 fun AppsScreen(
     profiles: List<UserHandle>,
     cachedAppsByProfile: Map<Int, List<InstalledApp>>,
     snapshot: RuntimeSnapshot?,
     config: ModuleConfig,
+    wakeLeaderboard: List<dev.freezerx.app.root.WakeLeaderboardItem> = emptyList(),
+    dualUserApps: List<Pair<Int, String>> = emptyList(),
+    socialPushPackages: Set<String> = emptySet(),
+    hasProAccess: Boolean = false,
     externalFilterSignal: Pair<Int, AppCategoryFilter?> = 0 to null,
     scrollToTopEpoch: Int = 0,
     bottomPadding: Dp = 112.dp,
     onReloadApps: () -> Unit = {},
+    onToggleSocialPush: (String, Boolean) -> Unit = { _, _ -> },
+    onApplySmartPreset: (Map<String, AppRule>) -> Unit = {},
     update: ((ModuleConfig) -> ModuleConfig) -> Boolean,
     send: (ControlCommand) -> Unit,
 ) {
     val palette = LocalFreezerPalette.current
     val dark = LocalFreezerDark.current
+    val appsCtx = androidx.compose.ui.platform.LocalContext.current
     var mode by rememberSaveable { mutableStateOf(AppTabMode.ALL_APPS) }
     var filter by rememberSaveable { mutableStateOf(AppCategoryFilter.ALL) }
+    var sortMode by rememberSaveable { mutableStateOf(AppSortMode.DEFAULT) }
     var strategyFilter by remember { mutableStateOf<HostingProfile?>(null) }
     var strategyMenuOpen by remember { mutableStateOf(false) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var batchMode by remember { mutableStateOf(false) }
     var selectedPkgs by remember { mutableStateOf(emptySet<String>()) }
+    var inspectedApp by remember { mutableStateOf<InstalledApp?>(null) }
+    var smartPresetPreview by remember { mutableStateOf<dev.freezerx.app.root.SmartPresetCatalog.PresetMatchSummary?>(null) }
     val appsListState = rememberLazyListState()
+
+    fun ruleKeyOf(app: InstalledApp): String =
+        if (app.userId > 0) "${app.packageName}@${app.userId}" else app.packageName
 
     LaunchedEffect(externalFilterSignal.first) {
         val target = externalFilterSignal.second
@@ -698,27 +881,53 @@ fun AppsScreen(
     var profileIndex by rememberSaveable { mutableStateOf(0) }
     val profile = profiles.getOrNull(profileIndex) ?: return
     val profileUid = remember(profile) { userIdOf(profile) }
-    val safeInstalled = cachedAppsByProfile[profileUid].orEmpty()
+    val baseInstalled = cachedAppsByProfile[profileUid].orEmpty()
+    // Append independent dual-app entries (e.g. user 999 WeChat/QQ) on primary profile so users can set separate rules!
+    val safeInstalled = remember(baseInstalled, dualUserApps, profileUid) {
+        if (profileUid != 0 || dualUserApps.isEmpty()) {
+            baseInstalled
+        } else {
+            val baseByPkg = baseInstalled.associateBy { it.packageName }
+            val dualExtras = dualUserApps.mapNotNull { (uid, pkg) ->
+                val userId = uid / 100_000
+                if (userId <= 0) return@mapNotNull null
+                val baseApp = baseByPkg[pkg] ?: return@mapNotNull null
+                baseApp.copy(
+                    label = "${baseApp.label} · 分身",
+                    userId = userId,
+                )
+            }.distinctBy { "${it.userId}:${it.packageName}" }
+            baseInstalled + dualExtras
+        }
+    }
     LaunchedEffect(profiles.size) { if (profiles.size <= profileIndex) profileIndex = 0 }
 
-    val runtimeByPkg = remember(snapshot) {
-        snapshot?.apps?.associateBy { it.packageName }.orEmpty()
+    val runtimeByKey = remember(snapshot) {
+        val map = HashMap<String, AppRuntime>()
+        snapshot?.apps?.forEach { rt ->
+            val key = if (rt.userId > 0) "${rt.packageName}@${rt.userId}" else rt.packageName
+            map[key] = rt
+        }
+        map
     }
+    val wakeByPkg = remember(wakeLeaderboard) { wakeLeaderboard.associateBy { it.packageName } }
     val needle = query.trim().lowercase()
 
-    val displayed = remember(mode, filter, strategyFilter, needle, safeInstalled, runtimeByPkg, config.rules) {
+    val displayed = remember(mode, filter, strategyFilter, sortMode, needle, safeInstalled, runtimeByKey, wakeByPkg, config.rules) {
         val base = if (mode == AppTabMode.RUNNING) {
-            safeInstalled.filter { it.packageName in runtimeByPkg }
+            safeInstalled.filter { ruleKeyOf(it) in runtimeByKey }
         } else {
             safeInstalled
         }
-        base.filter { app ->
-            val rt = runtimeByPkg[app.packageName]
+        val filtered = base.filter { app ->
+            val rKey = ruleKeyOf(app)
+            val rt = runtimeByKey[rKey]
             val isSysOrOem = dev.freezerx.app.root.RootFreezerController.isOemOrSystemPackage(app.packageName, app.isSystem)
-            val hp = if (isSysOrOem && app.packageName !in config.rules) {
-                HostingProfile.FREE
-            } else {
-                config.ruleFor(app.packageName).toHostingProfile()
+            val hp = when {
+                rKey in config.rules -> config.ruleFor(rKey).toHostingProfile()
+                app.packageName in config.rules -> config.ruleFor(app.packageName).toHostingProfile()
+                isSysOrOem -> HostingProfile.FREE
+                else -> config.ruleFor(app.packageName).toHostingProfile()
             }
             val matchFilter = if (mode == AppTabMode.RUNNING) {
                 true
@@ -736,11 +945,201 @@ fun AppsScreen(
                 app.label.lowercase().contains(needle) ||
                 app.packageName.lowercase().contains(needle)
             matchFilter && matchQuery
-        }.sortedWith(
-            compareByDescending<InstalledApp> { runtimeByPkg[it.packageName]?.state == EngineState.FROZEN }
-                .thenByDescending { it.packageName in runtimeByPkg }
-                .thenBy { it.label.lowercase() },
+        }
+        when (sortMode) {
+            AppSortMode.MEMORY -> filtered.sortedWith(
+                compareByDescending<InstalledApp> { app ->
+                    runtimeByKey[ruleKeyOf(app)]?.processes?.sumOf { it.rssKb.coerceAtLeast(0L) } ?: -1L
+                }.thenBy { it.label.lowercase() },
+            )
+            AppSortMode.WAKES -> filtered.sortedWith(
+                compareByDescending<InstalledApp> { wakeByPkg[it.packageName]?.wakeCount ?: 0 }
+                    .thenBy { it.label.lowercase() },
+            )
+            AppSortMode.DEFAULT -> filtered.sortedWith(
+                compareByDescending<InstalledApp> { runtimeByKey[ruleKeyOf(it)]?.state == EngineState.FROZEN }
+                    .thenByDescending { ruleKeyOf(it) in runtimeByKey }
+                    .thenBy { it.label.lowercase() },
+            )
+        }
+    }
+
+    smartPresetPreview?.let { summary ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { smartPresetPreview = null },
+            title = { Text("一键套用推荐托管方案", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    if (summary.totalMatched == 0) {
+                        "本机暂未匹配到可优化的常见第三方应用。"
+                    } else {
+                        "已匹配 ${summary.totalMatched} 个应用：\n" +
+                            "• 强力省电：${summary.aggressiveCount} 个\n" +
+                            "• 智能托管：${summary.smartCount} 个\n" +
+                            "• 自由运行：${summary.freeCount} 个（含短信、银联、输入法、GKD 等）"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                if (summary.totalMatched > 0) {
+                    androidx.compose.material3.Button(
+                        onClick = {
+                            onApplySmartPreset(summary.rules)
+                            smartPresetPreview = null
+                        },
+                    ) { Text("立即套用") }
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { smartPresetPreview = null }) { Text("取消") }
+            },
         )
+    }
+
+    // One-stop Single-App Control Panel Sheet
+    val detailApp = inspectedApp
+    FreezerModalSheet(
+        visible = detailApp != null,
+        title = detailApp?.label ?: "",
+        onDismiss = { inspectedApp = null },
+    ) {
+        val app = detailApp ?: return@FreezerModalSheet
+        val rKey = ruleKeyOf(app)
+        val rt = runtimeByKey[rKey]
+        val isSysOrOem = dev.freezerx.app.root.RootFreezerController.isOemOrSystemPackage(app.packageName, app.isSystem)
+        val curRule = when {
+            rKey in config.rules -> config.ruleFor(rKey)
+            app.packageName in config.rules -> config.ruleFor(app.packageName)
+            isSysOrOem -> HostingProfile.FREE.toAppRule(rKey)
+            else -> config.ruleFor(app.packageName)
+        }
+        val curProfile = curRule.toHostingProfile()
+        val rssKb = rt?.processes?.sumOf { it.rssKb.coerceAtLeast(0L) } ?: 0L
+        val wakeInfo = wakeByPkg[app.packageName]
+        val isSocialEligible = app.packageName == dev.freezerx.app.root.RootFreezerController.PKG_WECHAT ||
+            app.packageName == dev.freezerx.app.root.RootFreezerController.PKG_QQ
+        val socialOn = rKey in socialPushPackages || (app.userId == 0 && app.packageName in socialPushPackages)
+
+        item {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    AppIconBadge(app.packageName, app.label, size = 44.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(app.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
+                        Text(
+                            if (app.userId > 0) "${app.packageName} · 分身用户 ${app.userId}" else app.packageName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.secondaryContent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = (if (rt?.state == EngineState.FROZEN) palette.success else palette.accent).copy(alpha = 0.16f),
+                    ) {
+                        Text(
+                            rt?.let { stateLabel(it.state) } ?: "未运行",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (rt?.state == EngineState.FROZEN) palette.success else palette.accent,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    GlassMetricPill("进程数", "${rt?.processes?.size ?: 0}", Modifier.weight(1f)) {}
+                    GlassMetricPill("内存", if (rssKb > 0L) formatMemory(rssKb) else "—", Modifier.weight(1f)) {}
+                    GlassMetricPill("今日唤醒", "${wakeInfo?.wakeCount ?: 0} 次", Modifier.weight(1f)) {}
+                }
+                if (rt != null) {
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        LiquidActionButton(
+                            compact = true,
+                            prominent = rt.state != EngineState.FROZEN,
+                            onClick = {
+                                dev.freezerx.app.root.RootFreezerController.get(appsCtx).freezePackageNow(app.packageName)
+                                inspectedApp = null
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("立即冻结", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                        LiquidActionButton(
+                            compact = true,
+                            onClick = {
+                                dev.freezerx.app.root.RootFreezerController.get(appsCtx).thawPackage(app.packageName)
+                                inspectedApp = null
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("临时解冻", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                    }
+                }
+            }
+        }
+
+        item {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Text(
+                    if (app.userId > 0) "分身独立托管策略（互不影响主号）" else "托管策略",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.content,
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (hp in HostingProfile.entries) {
+                        IosPillChip(
+                            label = hp.label,
+                            selected = curProfile == hp,
+                            accent = profileColor(hp),
+                            onClick = {
+                                val nextRule = hp.toAppRule(rKey)
+                                update { cur ->
+                                    cur.copy(rules = cur.rules + (rKey to nextRule))
+                                }
+                            },
+                        )
+                    }
+                }
+                if (isSocialEligible) {
+                    HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 12.dp))
+                    GlassSwitchLine(
+                        title = "微信 / QQ 保通知专项",
+                        subtitle = if (hasProAccess) "保留 :push / :MSF 推送进程，冻结小程序与冗余进程" else "Pro 专属功能",
+                        checked = socialOn && hasProAccess,
+                        onCheckedChange = { on ->
+                            if (hasProAccess) onToggleSocialPush(rKey, on)
+                        },
+                    )
+                }
+            }
+        }
+
+        if (wakeInfo != null && wakeInfo.sources.isNotEmpty()) {
+            item {
+                LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                    Text("今日 eBPF 唤醒溯源", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content)
+                    Spacer(Modifier.height(8.dp))
+                    val pm = appsCtx.packageManager
+                    for ((src, cnt) in wakeInfo.sources) {
+                        val srcLabel = if (src.contains('.')) AppVisualCache.labelOf(pm, src) else src
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                        ) {
+                            Text("← $srcLabel", style = MaterialTheme.typography.bodySmall, color = palette.content, modifier = Modifier.weight(1f))
+                            Text("$cnt 次", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = palette.warning)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 62.dp
@@ -757,15 +1156,25 @@ fun AppsScreen(
             Box(Modifier.weight(1f)) {
                 PageLargeTitle("应用托管")
             }
-            IosPillChip(
-                label = if (batchMode) "完成批量" else "批量设置",
-                selected = batchMode,
-                accent = palette.warning,
-                onClick = {
-                    batchMode = !batchMode
-                    if (!batchMode) selectedPkgs = emptySet()
-                },
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                IosPillChip(
+                    label = "一键推荐",
+                    selected = false,
+                    accent = palette.accent,
+                    onClick = {
+                        smartPresetPreview = dev.freezerx.app.root.SmartPresetCatalog.buildForDevice(appsCtx.packageManager)
+                    },
+                )
+                IosPillChip(
+                    label = if (batchMode) "完成批量" else "批量",
+                    selected = batchMode,
+                    accent = palette.warning,
+                    onClick = {
+                        batchMode = !batchMode
+                        if (!batchMode) selectedPkgs = emptySet()
+                    },
+                )
+            }
         }
         Spacer(Modifier.height(10.dp))
 
@@ -773,7 +1182,7 @@ fun AppsScreen(
             items = AppTabMode.entries,
             selected = mode,
             labelOf = { item ->
-                val count = if (item == AppTabMode.RUNNING) runtimeByPkg.size else safeInstalled.size
+                val count = if (item == AppTabMode.RUNNING) runtimeByKey.size else safeInstalled.size
                 "${item.label} ($count)"
             },
             onSelect = { mode = it },
@@ -869,6 +1278,27 @@ fun AppsScreen(
                                 onClick = {
                                     strategyFilter = hp
                                     strategyMenuOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
+                Box {
+                    IosPillChip(
+                        label = if (sortMode == AppSortMode.DEFAULT) "排序 ▾" else "${sortMode.label} ▾",
+                        selected = sortMode != AppSortMode.DEFAULT,
+                        onClick = { sortMenuOpen = true },
+                    )
+                    androidx.compose.material3.DropdownMenu(
+                        expanded = sortMenuOpen,
+                        onDismissRequest = { sortMenuOpen = false },
+                    ) {
+                        for (sm in AppSortMode.entries) {
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text(sm.label, fontWeight = if (sortMode == sm) FontWeight.Bold else FontWeight.Normal) },
+                                onClick = {
+                                    sortMode = sm
+                                    sortMenuOpen = false
                                 },
                             )
                         }
@@ -983,38 +1413,43 @@ fun AppsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     items(displayed, key = { "${it.userId}:${it.packageName}" }) { app ->
+                        val rKey = ruleKeyOf(app)
                         val isSysOrOem = dev.freezerx.app.root.RootFreezerController.isOemOrSystemPackage(app.packageName, app.isSystem)
-                        val effectiveRule = if (isSysOrOem && app.packageName !in config.rules) {
-                            HostingProfile.FREE.toAppRule(app.packageName)
-                        } else {
-                            config.ruleFor(app.packageName)
+                        val effectiveRule = when {
+                            rKey in config.rules -> config.ruleFor(rKey)
+                            app.packageName in config.rules -> config.ruleFor(app.packageName)
+                            isSysOrOem -> HostingProfile.FREE.toAppRule(rKey)
+                            else -> config.ruleFor(app.packageName)
                         }
-                        UnifiedAppCard(
-                            app = app,
-                            runtime = runtimeByPkg[app.packageName],
-                            rule = effectiveRule,
-                            batchMode = batchMode,
-                            batchSelected = app.packageName in selectedPkgs,
-                            onToggleBatchSelect = {
-                                selectedPkgs = if (app.packageName in selectedPkgs) {
-                                    selectedPkgs - app.packageName
-                                } else {
-                                    selectedPkgs + app.packageName
-                                }
-                            },
-                            onUpdateRule = { newRule ->
-                                update { current ->
-                                    val defaultRule = if (isSysOrOem) HostingProfile.FREE.toAppRule(app.packageName) else AppRule(app.packageName)
-                                    val rules = if (newRule == defaultRule) {
-                                        current.rules - app.packageName
+                        Box(modifier = Modifier.clickable(enabled = !batchMode) { inspectedApp = app }) {
+                            UnifiedAppCard(
+                                app = app,
+                                runtime = runtimeByKey[rKey],
+                                rule = effectiveRule,
+                                batchMode = batchMode,
+                                batchSelected = rKey in selectedPkgs,
+                                onToggleBatchSelect = {
+                                    selectedPkgs = if (rKey in selectedPkgs) {
+                                        selectedPkgs - rKey
                                     } else {
-                                        current.rules + (app.packageName to newRule)
+                                        selectedPkgs + rKey
                                     }
-                                    current.copy(rules = rules)
-                                }
-                            },
-                            onCommand = send,
-                        )
+                                },
+                                onUpdateRule = { newRule ->
+                                    update { current ->
+                                        val ruleWithKey = newRule.copy(packageName = rKey)
+                                        val defaultRule = if (isSysOrOem) HostingProfile.FREE.toAppRule(rKey) else AppRule(rKey)
+                                        val rules = if (ruleWithKey == defaultRule) {
+                                            current.rules - rKey
+                                        } else {
+                                            current.rules + (rKey to ruleWithKey)
+                                        }
+                                        current.copy(rules = rules)
+                                    }
+                                },
+                                onCommand = send,
+                            )
+                        }
                     }
                 }
             }

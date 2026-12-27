@@ -32,6 +32,7 @@ data class CapsuleConfig(
     val showCurrent: Boolean = false,
     val showRamPct: Boolean = false,
     val hideInLandscape: Boolean = true,
+    val thermalColorAlert: Boolean = true,
 )
 
 /**
@@ -60,6 +61,7 @@ object FloatingPowerOverlay {
     private const val KEY_SHOW_CURRENT = "show_current"
     private const val KEY_SHOW_RAM = "show_ram"
     private const val KEY_HIDE_LANDSCAPE = "hide_landscape"
+    private const val KEY_THERMAL_ALERT = "thermal_color_alert"
 
     val isShowing: Boolean get() = view != null
 
@@ -77,6 +79,7 @@ object FloatingPowerOverlay {
             showCurrent = p.getBoolean(KEY_SHOW_CURRENT, false),
             showRamPct = p.getBoolean(KEY_SHOW_RAM, false),
             hideInLandscape = p.getBoolean(KEY_HIDE_LANDSCAPE, true),
+            thermalColorAlert = p.getBoolean(KEY_THERMAL_ALERT, true),
         ).also { cachedConfig = it }
     }
 
@@ -99,6 +102,7 @@ object FloatingPowerOverlay {
             .putBoolean(KEY_SHOW_CURRENT, clamped.showCurrent)
             .putBoolean(KEY_SHOW_RAM, clamped.showRamPct)
             .putBoolean(KEY_HIDE_LANDSCAPE, clamped.hideInLandscape)
+            .putBoolean(KEY_THERMAL_ALERT, clamped.thermalColorAlert)
             .apply()
 
         handler.post {
@@ -190,6 +194,16 @@ object FloatingPowerOverlay {
                 }
             }
             tv.text = parts.joinToString("·")
+            val textColor = if (cfg.thermalColorAlert) {
+                when {
+                    st.tempC >= 42.0 -> Color.argb(250, 255, 107, 107)
+                    !st.charging && abs(st.powerW) >= 6.0 -> Color.argb(250, 251, 191, 36)
+                    else -> Color.argb(242, 248, 250, 252)
+                }
+            } else {
+                Color.argb(242, 248, 250, 252)
+            }
+            tv.setTextColor(textColor)
             handler.postDelayed(this, 2_000L)
         }
     }

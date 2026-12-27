@@ -44,6 +44,7 @@
 #define HARD_MIN_OOM_ADJ 200
 #define MAX_MANAGED      1024
 #define MAX_PROCS        2048
+#define MAX_WAKE_SRC     4
 
 struct binder_wake_event {
     uint32_t target_pid;
@@ -65,6 +66,8 @@ struct managed_uid {
     uint32_t wake_count;
     uint32_t blocked_count;
     int last_wake_from_uid;
+    int wake_src_uids[MAX_WAKE_SRC];
+    uint32_t wake_src_cnt[MAX_WAKE_SRC];
     bool reclaimed_this_freeze;
 };
 
@@ -365,15 +368,15 @@ static struct managed_uid *find_managed(int uid)
     return NULL;
 }
 
-static void update_bpf_frozen(int pid, int uid, bool frozen)
+static bool update_bpf_frozen(int pid, int uid, bool frozen)
 {
-    if (g_frozen_map_fd < 0) return;
+    if (g_frozen_map_fd < 0) return true;
     uint32_t k = (uint32_t)pid;
     if (frozen) {
         uint32_t v = (uint32_t)uid;
-        bpf_map_update_elem(g_frozen_map_fd, &k, &v, BPF_ANY);
+        return bpf_map_update_elem(g_frozen_map_fd, &k, &v, BPF_ANY) == 0;
     } else {
-        bpf_map_delete_elem(g_frozen_map_fd, &k);
+        return bpf_map_delete_elem(g_frozen_map_fd, &k) == 0 || errno == ENOENT;
     }
 }
 
@@ -468,23 +471,49 @@ static int on_ebpf_event(void *ctx, void *data, size_t size)
         }
     }
 
-    thaw_pid_direct((int)ev->target_pid);
-    update_bpf_frozen((int)ev->target_pid, (int)ev->target_uid, false);
+    bool any_thawed = false;
+    bool target_thawed = thaw_pid_direct((int)ev->target_pid);
+    bool target_dead = (!target_thawed && kill((pid_t)ev->target_pid, 0) != 0 && errno == ESRCH);
+    if (target_thawed || target_dead) {
+        update_bpf_frozen((int)ev->target_pid, (int)ev->target_uid, false);
+        if (target_thawed) any_thawed = true;
+    }
     /* Also thaw sibling processes of the target UID so multi-process apps resume cleanly */
     for (int i = 0; i < g_proc_count; i++) {
         if (g_procs[i].uid == (int)ev->target_uid && g_procs[i].frozen) {
-            write_cgroup_freeze(g_procs[i].cg_path, false);
-            g_procs[i].frozen = false;
-            update_bpf_frozen(g_procs[i].pid, g_procs[i].uid, false);
+            bool ok = write_cgroup_freeze(g_procs[i].cg_path, false);
+            bool dead = (!ok && kill((pid_t)g_procs[i].pid, 0) != 0 && errno == ESRCH);
+            if (ok || dead) {
+                g_procs[i].frozen = false;
+                update_bpf_frozen(g_procs[i].pid, g_procs[i].uid, false);
+                if (ok) any_thawed = true;
+            }
         }
     }
 
-    if (m) {
+    if (m && any_thawed) {
         m->temp_thaw_until_ms = mono_ms() + g_cfg.temp_thaw_ms;
         m->frozen_since_ms = 0;
         m->reclaimed_this_freeze = false;
         m->wake_count++;
         m->last_wake_from_uid = from_uid;
+        if (from_uid >= 0) {
+            int slot = -1, min_slot = 0;
+            for (int k = 0; k < MAX_WAKE_SRC; k++) {
+                if (m->wake_src_cnt[k] > 0 && m->wake_src_uids[k] == from_uid) {
+                    slot = k;
+                    break;
+                }
+                if (m->wake_src_cnt[k] == 0 && slot == -1) slot = k;
+                if (m->wake_src_cnt[k] < m->wake_src_cnt[min_slot]) min_slot = k;
+            }
+            if (slot < 0) {
+                slot = min_slot;
+                m->wake_src_cnt[slot] = 0;
+            }
+            m->wake_src_uids[slot] = from_uid;
+            m->wake_src_cnt[slot]++;
+        }
     }
     return 0;
 }
@@ -582,6 +611,8 @@ static void load_managed_uids(void)
             next[count].wake_count = prev->wake_count;
             next[count].blocked_count = prev->blocked_count;
             next[count].last_wake_from_uid = prev->last_wake_from_uid;
+            memcpy(next[count].wake_src_uids, prev->wake_src_uids, sizeof(prev->wake_src_uids));
+            memcpy(next[count].wake_src_cnt, prev->wake_src_cnt, sizeof(prev->wake_src_cnt));
             next[count].reclaimed_this_freeze = prev->reclaimed_this_freeze;
         }
         count++;
@@ -683,6 +714,16 @@ static void scan_cgroup_root(const char *root)
             e->frozen = (frz_buf[0] == '1');
             snprintf(e->cg_path, sizeof(e->cg_path), "%s", cg_file);
 
+            /* Re-sync already-frozen managed PIDs into BPF map (recovers after abnormal daemon restart) */
+            if (e->frozen && g_frozen_map_fd >= 0) {
+                if (!update_bpf_frozen(pid, uid, true)) {
+                    /* Map full or update failed: thaw immediately so synchronous Binder cannot deadlock */
+                    if (write_cgroup_freeze(e->cg_path, false)) {
+                        e->frozen = false;
+                    }
+                }
+            }
+
             char cmd_path[64];
             snprintf(cmd_path, sizeof(cmd_path), "/proc/%d/cmdline", pid);
             if (!read_file_str(cmd_path, e->cmdline, sizeof(e->cmdline))) e->cmdline[0] = '\0';
@@ -744,14 +785,18 @@ static void process_commands(void)
                 }
             }
         } else if (sscanf(line, "FREEZE %d", &uid) == 1) {
+            scan_cgroup_procs();
+            int fg_now = detect_top_app_uid();
             struct managed_uid *m = find_managed(uid);
-            if (m && m->profile != 0) {
+            if (m && m->profile != 0 && uid != fg_now && !g_cfg.dry_run) {
                 m->temp_thaw_until_ms = 0;
                 bool any_frozen = false;
                 for (int i = 0; i < g_proc_count; i++) {
-                    if (g_procs[i].uid == uid && !g_procs[i].keep_push_alive &&
-                        g_procs[i].oom_adj >= HARD_MIN_OOM_ADJ) {
-                        if (!g_cfg.dry_run && write_cgroup_freeze(g_procs[i].cg_path, true)) {
+                    if (g_procs[i].uid == uid && !g_procs[i].keep_push_alive) {
+                        int live_adj = read_proc_oom_adj(g_procs[i].pid);
+                        if (live_adj >= HARD_MIN_OOM_ADJ &&
+                            write_cgroup_freeze(g_procs[i].cg_path, true)) {
+                            g_procs[i].oom_adj = live_adj;
                             g_procs[i].frozen = true;
                             update_bpf_frozen(g_procs[i].pid, uid, true);
                             any_frozen = true;
@@ -767,6 +812,7 @@ static void process_commands(void)
 }
 
 static int g_sysfs_cur_is_ua = -1; /* -1=auto, 1=uA, 0=mA (Oplus/ColorOS/Honor) */
+static int g_low_cur_streak = 0;
 
 static void record_power_sample(bool screen_on, bool charging)
 {
@@ -780,8 +826,12 @@ static void record_power_sample(bool screen_on, bool charging)
     long abs_cur = raw_cur < 0 ? -raw_cur : raw_cur;
     if (abs_cur >= 15000) {
         g_sysfs_cur_is_ua = 1;
-    } else if (g_sysfs_cur_is_ua == -1 && screen_on && abs_cur >= 80 && abs_cur < 15000) {
-        g_sysfs_cur_is_ua = 0;
+        g_low_cur_streak = 0;
+    } else if (g_sysfs_cur_is_ua == -1 && screen_on && abs_cur >= 80 && abs_cur <= 12000) {
+        g_low_cur_streak++;
+        if (g_low_cur_streak >= 3) {
+            g_sysfs_cur_is_ua = 0;
+        }
     }
     double ma = (g_sysfs_cur_is_ua == 0) ? (double)abs_cur : ((double)abs_cur / 1000.0);
     if (g_cfg.dual_cell) ma *= 2.0;
@@ -980,18 +1030,19 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
         const char *state = "ACTIVE";
         int eff_min_adj = (m->profile >= 2) ? HARD_MIN_OOM_ADJ : g_cfg.min_oom_adj;
 
-        if (!g_cfg.enabled || pause_by_charge || m->profile == 0) {
+        if (!g_cfg.enabled || g_cfg.dry_run || pause_by_charge || m->profile == 0) {
             for (int j = 0; j < g_proc_count; j++) {
                 if (g_procs[j].uid == m->uid && g_procs[j].frozen) {
-                    write_cgroup_freeze(g_procs[j].cg_path, false);
-                    g_procs[j].frozen = false;
-                    update_bpf_frozen(g_procs[j].pid, m->uid, false);
+                    if (write_cgroup_freeze(g_procs[j].cg_path, false)) {
+                        g_procs[j].frozen = false;
+                        update_bpf_frozen(g_procs[j].pid, m->uid, false);
+                    }
                 }
             }
             frozen_cnt = 0;
             m->bg_since_ms = 0;
             m->frozen_since_ms = 0;
-            state = (m->profile == 0) ? "EXEMPTED" : "ACTIVE";
+            state = (m->profile == 0) ? "EXEMPTED" : (g_cfg.dry_run && min_adj >= eff_min_adj ? "PENDING_FREEZE" : "ACTIVE");
         } else if (m->profile == 4) {
             /* Social Push-Preserving mode:
              * 1. Whenever the app is in foreground / active call / playing audio (min_adj < 200),
@@ -1122,9 +1173,17 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
         if (!first_app) fputc(',', out);
         first_app = false;
         fprintf(out, "{\"uid\":%d,\"pkg\":\"%s\",\"state\":\"%s\",\"procs\":%d,\"frozen\":%d,"
-                     "\"rssKb\":%ld,\"minAdj\":%d,\"wakes\":%u,\"blocked\":%u,\"wakeFromUid\":%d}",
+                     "\"rssKb\":%ld,\"minAdj\":%d,\"wakes\":%u,\"blocked\":%u,\"wakeFromUid\":%d,\"wakeSources\":[",
                 m->uid, m->pkg, state, p_count, frozen_cnt, total_rss, min_adj,
                 m->wake_count, m->blocked_count, m->last_wake_from_uid);
+        bool first_src = true;
+        for (int k = 0; k < MAX_WAKE_SRC; k++) {
+            if (m->wake_src_cnt[k] == 0) continue;
+            if (!first_src) fputc(',', out);
+            first_src = false;
+            fprintf(out, "{\"u\":%d,\"c\":%u}", m->wake_src_uids[k], m->wake_src_cnt[k]);
+        }
+        fprintf(out, "]}");
     }
 
     g_last_frozen_apps = frozen_apps_total;

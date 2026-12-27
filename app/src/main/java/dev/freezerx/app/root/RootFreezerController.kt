@@ -34,11 +34,23 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** One row in the eBPF background wake leaderboard. */
+/** One row in the eBPF background wake leaderboard (with per-caller breakdown). */
 data class WakeLeaderboardItem(
     val packageName: String,
     val wakeCount: Int,
     val lastFromPackage: String?,
+    val sources: List<Pair<String, Int>> = emptyList(),
+)
+
+/** Detected Root provider & kernel environment shown on the Overview dashboard. */
+data class RootEnvInfo(
+    val rootProvider: String = "未授权",
+    val rootVersion: String = "",
+    val kernelRelease: String = "",
+    val cgroupV2: Boolean = false,
+    val ebpfAttached: Boolean = false,
+    val reclaimSupported: Boolean = false,
+    val helperInstalled: Boolean = false,
 )
 
 /**
@@ -102,6 +114,12 @@ class RootFreezerController private constructor(private val context: Context) {
     private val _wakeLeaderboard = MutableStateFlow<List<WakeLeaderboardItem>>(emptyList())
     val wakeLeaderboard: StateFlow<List<WakeLeaderboardItem>> = _wakeLeaderboard.asStateFlow()
 
+    private val _rootEnv = MutableStateFlow(RootEnvInfo())
+    val rootEnv: StateFlow<RootEnvInfo> = _rootEnv.asStateFlow()
+
+    private val _dualUserApps = MutableStateFlow<List<Pair<Int, String>>>(emptyList())
+    val dualUserApps: StateFlow<List<Pair<Int, String>>> = _dualUserApps.asStateFlow()
+
     private var rootProcess: Process? = null
     private var rootIn: BufferedWriter? = null
     private var rootOut: BufferedReader? = null
@@ -117,6 +135,7 @@ class RootFreezerController private constructor(private val context: Context) {
     private var lastAppStates = HashMap<String, EngineState>()
     private val localWakeCounts = HashMap<String, Int>()
     private val localWakeSources = HashMap<String, String>()
+    private val wakeBreakdownByPkg = HashMap<String, MutableMap<String, Int>>()
     private val lastDaemonWakeRaw = HashMap<String, Int>()
     private var wakeDayKey: String = todayDayKey()
     private var lastWakePersistAt = 0L
@@ -398,6 +417,7 @@ class RootFreezerController private constructor(private val context: Context) {
         hasRoot = true
         _hasRootFlow.value = true
         addLog(LogLevel.INFO, "root", "Root 权限已就绪 (uid=0)")
+        detectRootEnvironment()
         deployAndStartDaemon()
         syncConfigAndManagedUids()
 
@@ -481,6 +501,56 @@ class RootFreezerController private constructor(private val context: Context) {
         }
     }
 
+    private fun detectRootEnvironment() {
+        runCatching {
+            val probe = execRoot(
+                """
+                KREL=$(uname -r 2>/dev/null)
+                CG2=$([ -f /sys/fs/cgroup/cgroup.controllers ] && echo 1 || echo 0)
+                HLP=$([ -f /data/adb/modules/freezerx_helper/module.prop ] && echo 1 || echo 0)
+                PROV="Root (su)"
+                VER=""
+                if [ -x /data/adb/ap/apd ]; then
+                  PROV="APatch"
+                  VER=$(/data/adb/ap/apd -V 2>/dev/null | head -n 1)
+                elif command -v ksud >/dev/null 2>&1 || [ -x /data/adb/ksud ]; then
+                  PROV="KernelSU"
+                  VER=$( (ksud -V 2>/dev/null || /data/adb/ksud -V 2>/dev/null) | head -n 1 )
+                elif command -v magisk >/dev/null 2>&1; then
+                  PROV="Magisk"
+                  VER=$(magisk -v 2>/dev/null | head -n 1)
+                else
+                  VER=$(su -v 2>/dev/null | head -n 1)
+                  case "${'$'}VER" in
+                    *MAGISK*|*Magisk*) PROV="Magisk" ;;
+                    *KernelSU*|*KSU*) PROV="KernelSU" ;;
+                    *APatch*) PROV="APatch" ;;
+                  esac
+                fi
+                printf 'PROV=%s\nVER=%s\nKREL=%s\nCG2=%s\nHLP=%s\n' "${'$'}PROV" "${'$'}VER" "${'$'}KREL" "${'$'}CG2" "${'$'}HLP"
+                """.trimIndent(),
+            )
+            val map = probe.lineSequence()
+                .filter { '=' in it }
+                .associate { it.substringBefore('=') to it.substringAfter('=').trim() }
+            var provider = map["PROV"].orEmpty().ifBlank { "Root (su)" }
+            if (provider == "KernelSU") {
+                val hasKsuNext = runCatching { pm.getPackageInfo("com.rifsxd.ksunext", 0) != null }.getOrDefault(false)
+                if (hasKsuNext) provider = "KernelSU Next"
+            }
+            val ver = map["VER"].orEmpty().take(32)
+            val krel = map["KREL"].orEmpty().substringBefore('-').ifBlank { map["KREL"].orEmpty() }
+            val krelFull = map["KREL"].orEmpty().take(36)
+            _rootEnv.value = _rootEnv.value.copy(
+                rootProvider = provider,
+                rootVersion = ver,
+                kernelRelease = krelFull.ifBlank { krel },
+                cgroupV2 = map["CG2"] == "1",
+                helperInstalled = map["HLP"] == "1",
+            )
+        }
+    }
+
     private fun deployAndStartDaemon() {
         try {
             val dir = File(context.filesDir, "ebpf").apply { mkdirs() }
@@ -493,7 +563,7 @@ class RootFreezerController private constructor(private val context: Context) {
                 """
                 mkdir -p /data/adb/freezerx
                 pkill -f '/data/adb/freezerx/freezerd$' 2>/dev/null || true
-                if ! pidof freezerx-daemon >/dev/null 2>&1 || ! cmp -s ${localBin.absolutePath} /data/adb/freezerx/freezerx-daemon; then
+                if ! pidof freezerx-daemon >/dev/null 2>&1 || ! cmp -s ${localBin.absolutePath} /data/adb/freezerx/freezerx-daemon || ! cmp -s ${localBpf.absolutePath} /data/adb/freezerx/freezerx_binder.bpf.o; then
                   pkill -x freezerx-daemon 2>/dev/null || true
                   sleep 0.3
                   cp -f ${localBin.absolutePath} /data/adb/freezerx/freezerx-daemon
@@ -671,14 +741,24 @@ class RootFreezerController private constructor(private val context: Context) {
                             }
                         }
                     }
+                    _dualUserApps.value = cachedDualUserApps
                 }
             }
             for ((uid, pkg) in cachedDualUserApps) {
                 if (!seenUids.add(uid)) continue
                 if (isCoreProtected(pkg) || isCriticalOemSystemApp(pkg) || pkg == context.packageName || pkg in protectedRoles) continue
-                // Safety: ONLY manage secondary UIDs whose package is verified safe in user-0 (pkgToProfileCode)
-                // or explicitly configured by the user. Never freeze unknown Work Profile / Dual Space system services!
-                val code = pkgToProfileCode[pkg] ?: when {
+                val userId = uid / 100_000
+                val dualKey = "$pkg@$userId"
+                // Independent dual-app rule takes priority over user-0 rule!
+                val code = when {
+                    dualKey in socialSet -> 4
+                    dualKey in config.rules -> when (config.ruleFor(dualKey).toHostingProfile()) {
+                        HostingProfile.FREE -> 0
+                        HostingProfile.SMART -> 1
+                        HostingProfile.AGGRESSIVE -> 2
+                        HostingProfile.ISOLATED -> 3
+                    }
+                    pkg in pkgToProfileCode -> pkgToProfileCode[pkg]!!
                     pkg in socialSet -> 4
                     pkg in config.rules && !isOemOrSystemPackage(pkg, false) -> when (config.ruleFor(pkg).toHostingProfile()) {
                         HostingProfile.FREE -> 0
@@ -695,8 +775,10 @@ class RootFreezerController private constructor(private val context: Context) {
         val tmpCfg = File(context.filesDir, "daemon_config.txt").apply { writeText(cfgText) }
         val tmpUids = File(context.filesDir, "managed_uids.txt").apply { writeText(uidsSb.toString()) }
         execRoot(
-            "cp -f ${tmpCfg.absolutePath} /data/adb/freezerx/daemon_config.txt && " +
-                "cp -f ${tmpUids.absolutePath} /data/adb/freezerx/managed_uids.txt",
+            "cp -f ${tmpCfg.absolutePath} /data/adb/freezerx/daemon_config.txt.tmp && " +
+                "mv -f /data/adb/freezerx/daemon_config.txt.tmp /data/adb/freezerx/daemon_config.txt && " +
+                "cp -f ${tmpUids.absolutePath} /data/adb/freezerx/managed_uids.txt.tmp && " +
+                "mv -f /data/adb/freezerx/managed_uids.txt.tmp /data/adb/freezerx/managed_uids.txt",
         )
     }
 
@@ -724,7 +806,13 @@ class RootFreezerController private constructor(private val context: Context) {
         val daemonFgUid = root.optInt("fgUid", -1)
         val daemonBlocked = root.optLong("blockedWakes", 0L).coerceAtLeast(0L)
         if (root.has("reclaimSupported")) {
-            _reclaimSupported.value = root.optBoolean("reclaimSupported", false)
+            val rec = root.optBoolean("reclaimSupported", false)
+            _reclaimSupported.value = rec
+            if (_rootEnv.value.reclaimSupported != rec || _rootEnv.value.ebpfAttached != ebpf) {
+                _rootEnv.value = _rootEnv.value.copy(ebpfAttached = ebpf, reclaimSupported = rec)
+            }
+        } else if (_rootEnv.value.ebpfAttached != ebpf) {
+            _rootEnv.value = _rootEnv.value.copy(ebpfAttached = ebpf)
         }
         val todayStr = todayDayKey()
         if (todayStr != wakeDayKey) {
@@ -887,6 +975,23 @@ class RootFreezerController private constructor(private val context: Context) {
                     frozenSince = if (state == EngineState.FROZEN) root.optLong("ts", 0L) else 0L,
                 )
 
+                val wakeSourcesArr = o.optJSONArray("wakeSources")
+                if (wakeSourcesArr != null && wakeSourcesArr.length() > 0) {
+                    val bd = wakeBreakdownByPkg.getOrPut(pkg) { LinkedHashMap() }
+                    for (k in 0 until wakeSourcesArr.length()) {
+                        val so = wakeSourcesArr.optJSONObject(k) ?: continue
+                        val sUid = so.optInt("u", -1)
+                        val sCnt = so.optInt("c", 0)
+                        if (sCnt <= 0) continue
+                        val sName = when {
+                            sUid >= 10_000 -> runCatching { pm.getPackagesForUid(sUid % 100_000)?.firstOrNull() }.getOrNull() ?: "UID $sUid"
+                            sUid == 1000 -> "系统框架"
+                            sUid >= 0 -> "系统服务 ($sUid)"
+                            else -> "未知来源"
+                        }
+                        bd[sName] = maxOf(bd[sName] ?: 0, sCnt)
+                    }
+                }
                 val daemonKey = "$uid:$pkg"
                 val prevRaw = lastDaemonWakeRaw[daemonKey]
                 lastDaemonWakeRaw[daemonKey] = daemonWakeCount
@@ -911,7 +1016,13 @@ class RootFreezerController private constructor(private val context: Context) {
         }
         for ((pkg, cnt) in localWakeCounts) {
             if (cnt > 0) {
-                wakes += WakeLeaderboardItem(pkg, cnt, localWakeSources[pkg])
+                val srcList = wakeBreakdownByPkg[pkg]
+                    ?.entries
+                    ?.sortedByDescending { it.value }
+                    ?.take(4)
+                    ?.map { it.key to it.value }
+                    .orEmpty()
+                wakes += WakeLeaderboardItem(pkg, cnt, localWakeSources[pkg], srcList)
             }
         }
         lastAppStates = currentStates
@@ -975,6 +1086,9 @@ class RootFreezerController private constructor(private val context: Context) {
             "com.android.settings",
             "com.android.phone",
             "com.android.telecom",
+            "com.android.mms",
+            "com.android.contacts",
+            "com.unionpay.tsmservice",
             "com.android.launcher3",
             "com.miui.home",
             "com.miui.securitycenter",

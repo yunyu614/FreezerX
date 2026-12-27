@@ -3,6 +3,8 @@ package dev.freezerx.app.ui
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -534,14 +536,20 @@ private fun WakeLeaderboardRow(item: WakeLeaderboardItem) {
     val fromName = remember(item.lastFromPackage) {
         item.lastFromPackage?.let { if (it.contains('.')) AppVisualCache.labelOf(pm, it) else it }
     }
-    LiquidGlassCard(radius = 22.dp, contentPadding = 14.dp) {
+    var expanded by remember(item.packageName) { mutableStateOf(false) }
+    val hasSources = item.sources.isNotEmpty()
+    LiquidGlassCard(
+        radius = 22.dp,
+        contentPadding = 14.dp,
+        onClick = if (hasSources) ({ expanded = !expanded }) else null,
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AppIconBadge(item.packageName, name, size = 36.dp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium, color = palette.content, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    fromName?.let { "最近唤醒源：$it" } ?: "内核同步 Binder 唤醒",
+                    fromName?.let { "最近唤醒源：$it${if (hasSources) " · 点开看明细" else ""}" } ?: "内核同步 Binder 唤醒",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryContent,
                 )
@@ -554,6 +562,25 @@ private fun WakeLeaderboardRow(item: WakeLeaderboardItem) {
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 )
+            }
+        }
+        if (expanded && hasSources) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for ((src, cnt) in item.sources) {
+                    val label = if (src.contains('.')) AppVisualCache.labelOf(pm, src) else src
+                    Surface(shape = CircleShape, color = palette.secondaryContent.copy(alpha = 0.12f)) {
+                        Text(
+                            "← $label ×$cnt",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.content,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
             }
         }
     }

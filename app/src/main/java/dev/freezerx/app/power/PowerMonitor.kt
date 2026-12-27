@@ -245,7 +245,7 @@ class PowerMonitor private constructor(private val context: Context) {
             sliceCount = 0
         }
 
-        runCatching {
+        val txOk = runCatching {
             db.runInTransaction {
                 for (line in lines) {
                     val p = line.split(',')
@@ -362,11 +362,13 @@ class PowerMonitor private constructor(private val context: Context) {
                     if (ts > maxTs) maxTs = ts
                 }
                 flushDaemonSlice()
-                if (cycleChanged && cycle != null) {
-                    db.saveCycle(cycle!!)
+                val committedCycle = cycle
+                if (cycleChanged && committedCycle != null) {
+                    db.saveCycle(committedCycle)
                 }
             }
-        }
+        }.isSuccess
+        if (!txOk) return
         if (cycleChanged && cycle != null) {
             currentCycle = cycle
             val cycles = db.queryCycles(30)

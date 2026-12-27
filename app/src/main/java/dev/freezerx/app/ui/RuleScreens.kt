@@ -488,6 +488,24 @@ fun SettingsScreen(
                     IosPillChip("冻结数", selected = capCfg.showFrozen, onClick = { updateCap(capCfg.copy(showFrozen = !capCfg.showFrozen)) })
                 }
                 Spacer(Modifier.height(10.dp))
+                Text("位置预设（一键贴合）", style = MaterialTheme.typography.labelMedium, color = palette.secondaryContent)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    IosPillChip("居中挖孔贴合", selected = capCfg.offsetX == 0 && capCfg.offsetY <= 10, onClick = { updateCap(capCfg.copy(offsetX = 0, offsetY = 6)) })
+                    IosPillChip("左上角", selected = capCfg.offsetX <= -90, onClick = { updateCap(capCfg.copy(offsetX = -115, offsetY = 6)) })
+                    IosPillChip("右上角", selected = capCfg.offsetX >= 90, onClick = { updateCap(capCfg.copy(offsetX = 115, offsetY = 6)) })
+                }
+                Spacer(Modifier.height(10.dp))
+                GlassSwitchLine(
+                    title = "高温 / 高耗动态变色预警",
+                    subtitle = "电池 ≥ 42°C 变红 · 放电 ≥ 6W 变橙提醒",
+                    checked = capCfg.thermalColorAlert,
+                    onCheckedChange = { updateCap(capCfg.copy(thermalColorAlert = it)) },
+                )
+                Spacer(Modifier.height(8.dp))
                 GlassSwitchLine(
                     title = "横屏时自动隐藏",
                     subtitle = "看视频、玩横屏游戏时自动隐藏胶囊不遮挡画面",
@@ -1065,6 +1083,52 @@ fun SettingsScreen(
     ) {
         item(key = "settings-title") {
             PageLargeTitle("偏好设置")
+        }
+
+        // Top Liquid Glass Pro Pass Card
+        item(key = "settings-pro-pass") {
+            val codeTail = licenseState.deviceCode.takeLast(6).ifBlank { "------" }
+            LiquidGlassCard(
+                radius = 26.dp,
+                contentPadding = 18.dp,
+                onClick = { activeSheet = SettingsSheetTarget.ACTIVATION },
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                if (licenseState.isPro) "FreezerX Pro 通行证" else "FreezerX 授权中心",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.content,
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = (if (licenseState.isPro) palette.success else palette.accent).copy(alpha = 0.16f),
+                            ) {
+                                Text(
+                                    licenseState.displayStatus,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (licenseState.isPro) palette.success else palette.accent,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            if (licenseState.isPro) {
+                                "硬件级绑定 · 设备尾号 $codeTail · 刷机自动恢复"
+                            } else {
+                                "设备尾号 $codeTail · 点此激活 Pro、查看订单或刷机恢复"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryContent,
+                        )
+                    }
+                    Icon(Icons.Rounded.ChevronRight, null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                }
+            }
         }
 
         // Group 1: Freezing Strategy
