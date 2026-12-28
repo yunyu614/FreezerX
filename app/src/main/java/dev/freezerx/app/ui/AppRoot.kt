@@ -1,6 +1,7 @@
 package dev.freezerx.app.ui
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherApps
@@ -306,6 +307,7 @@ fun AppRoot(
     val socialPushPackages by rootController.socialPushPackages.collectAsStateWithLifecycle()
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
+    var showHelperUpdatePrompt by remember { mutableStateOf(false) }
     var confirmThawAll by remember { mutableStateOf(false) }
     var scrollToTopEpochs by remember { mutableStateOf<Map<Page, Int>>(emptyMap()) }
     var appsFilterSignal by remember { mutableStateOf<Pair<Int, AppCategoryFilter?>>(0 to null) }
@@ -394,6 +396,18 @@ fun AppRoot(
     LaunchedEffect(appReloadEpoch) {
         UpdateChecker.check(context, force = false).onSuccess { info ->
             if (info != null) availableUpdate = info
+        }
+    }
+
+    LaunchedEffect(onboardingDone, rootEnv.rootProvider, rootEnv.helperVersionCode) {
+        if (!onboardingDone || rootEnv.rootProvider == "未授权") return@LaunchedEffect
+        val uiPrefs = context.getSharedPreferences("freezerx_ui_prefs", Context.MODE_PRIVATE)
+        val promptKey = "helper_module_update_prompted_v${RootFreezerController.BUNDLED_HELPER_VERSION_CODE}"
+        if (!uiPrefs.getBoolean(promptKey, false) &&
+            rootEnv.helperVersionCode < RootFreezerController.BUNDLED_HELPER_VERSION_CODE
+        ) {
+            uiPrefs.edit().putBoolean(promptKey, true).apply()
+            showHelperUpdatePrompt = true
         }
     }
 
@@ -666,6 +680,107 @@ fun AppRoot(
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 12.dp),
             )
+
+            // One-time v2.0.0 helper module update prompt (shown once after upgrading to v2.0.0)
+            if (showHelperUpdatePrompt) {
+                var updatingHelper by remember { mutableStateOf(false) }
+                var helperPromptMsg by remember { mutableStateOf<String?>(null) }
+                var helperPromptDone by remember { mutableStateOf(false) }
+                val helperPromptScope = rememberCoroutineScope()
+                val alreadyInstalled = rootEnv.helperInstalled
+
+                AlertDialog(
+                    onDismissRequest = { if (!updatingHelper) showHelperUpdatePrompt = false },
+                    title = {
+                        Text(
+                            if (alreadyInstalled) "v2.0.0 内置模块有更新" else "建议安装 v2.0.0 内置模块",
+                            fontWeight = FontWeight.Bold,
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                if (alreadyInstalled) {
+                                    "FreezerX v2.0.0 已重构内置防掉/开机自启模块（v${RootFreezerController.BUNDLED_HELPER_VERSION_NAME}），全面适配 Magisk / KernelSU / SukiSU / 杂鱼 KSU / KernelSU Next / APatch，建议立即更新模块并重启生效。"
+                                } else {
+                                    "FreezerX v2.0.0 内置防掉/开机自启模块已全面适配 Magisk / KernelSU / SukiSU / 杂鱼 KSU / APatch，一键安装后可实现开机自启守护进程与划掉后台自动恢复。"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                "此提醒仅弹出一次，后续也可随时在「偏好 → 开机自启与防掉模块」中更新或导出 ZIP 手动刷入。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondaryContent,
+                            )
+                            helperPromptMsg?.let { msg ->
+                                Text(
+                                    msg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (helperPromptDone) palette.success else Color(0xFFFF453A),
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            enabled = !updatingHelper,
+                            onClick = {
+                                if (helperPromptDone) {
+                                    showHelperUpdatePrompt = false
+                                } else {
+                                    updatingHelper = true
+                                    helperPromptMsg = null
+                                    helperPromptScope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            rootController.installBundledHelperModule()
+                                        }
+                                        res.onSuccess { msg ->
+                                            helperPromptDone = true
+                                            helperPromptMsg = msg
+                                        }.onFailure { err ->
+                                            helperPromptMsg = "自动刷入失败：${err.message ?: "请检查 Root 授权"}，可点下方导出 ZIP 手动刷入"
+                                        }
+                                        updatingHelper = false
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(
+                                when {
+                                    updatingHelper -> "正在刷入…"
+                                    helperPromptDone -> "完成"
+                                    alreadyInstalled -> "立即更新模块"
+                                    else -> "立即一键安装"
+                                },
+                            )
+                        }
+                    },
+                    dismissButton = {
+                        if (!updatingHelper && !helperPromptDone) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (helperPromptMsg != null) {
+                                    TextButton(onClick = {
+                                        updatingHelper = true
+                                        helperPromptScope.launch {
+                                            val exp = withContext(Dispatchers.IO) {
+                                                rootController.exportBundledHelperZipToDownloads()
+                                            }
+                                            exp.onSuccess { msg ->
+                                                helperPromptDone = true
+                                                helperPromptMsg = msg
+                                            }.onFailure { err ->
+                                                helperPromptMsg = "导出失败：${err.message}"
+                                            }
+                                            updatingHelper = false
+                                        }
+                                    }) { Text("导出 ZIP") }
+                                }
+                                TextButton(onClick = { showHelperUpdatePrompt = false }) { Text("稍后再说") }
+                            }
+                        }
+                    },
+                )
+            }
 
             // Confirmation dialog for "一键全部解冻"
             if (confirmThawAll) {

@@ -56,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -157,12 +158,15 @@ fun SettingsScreen(
     var overlayOn by remember { mutableStateOf(FloatingPowerOverlay.isShowing || power.overlayEnabled) }
 
     var helperInstalled by remember { mutableStateOf(false) }
+    var helperVersionCode by remember { mutableIntStateOf(0) }
     var helperInstalling by remember { mutableStateOf(false) }
     val helperScope = rememberCoroutineScope()
     LaunchedEffect(Unit) {
-        helperInstalled = withContext(Dispatchers.IO) {
-            rootController.isHelperModuleInstalled()
+        val ver = withContext(Dispatchers.IO) {
+            rootController.getInstalledHelperVersionCode()
         }
+        helperVersionCode = ver
+        helperInstalled = ver > 0
     }
 
     val requestNotifyPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -341,24 +345,35 @@ fun SettingsScreen(
             LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.weight(1f)) {
-                        Text("内置辅助模块", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
+                        Text("内置辅助模块 v${RootFreezerController.BUNDLED_HELPER_VERSION_NAME}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            if (helperInstalled) "已安装 · 开机自动拉起守护进程，划掉后台自动恢复监控与微胶囊"
-                            else "APK 已内置，无需外部下载 zip，一键刷入 KernelSU / Magisk / APatch",
+                            when {
+                                helperInstalled && helperVersionCode < RootFreezerController.BUNDLED_HELPER_VERSION_CODE ->
+                                    "检测到旧版模块 · 建议更新至 v${RootFreezerController.BUNDLED_HELPER_VERSION_NAME}（全面适配 Magisk / KernelSU / SukiSU / 杂鱼 KSU / APatch）"
+                                helperInstalled ->
+                                    "已安装最新 v${RootFreezerController.BUNDLED_HELPER_VERSION_NAME} · 开机自动拉起守护进程，划掉后台自动恢复监控与微胶囊"
+                                else ->
+                                    "APK 已内置，无需外部下载 zip，全面适配 Magisk / KernelSU / SukiSU / 杂鱼 KSU / APatch"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.secondaryContent,
                         )
                     }
+                    val needsHelperUpgrade = helperInstalled && helperVersionCode < RootFreezerController.BUNDLED_HELPER_VERSION_CODE
                     Surface(
                         shape = CircleShape,
-                        color = (if (helperInstalled) palette.success else palette.accent).copy(alpha = 0.16f),
+                        color = (if (helperInstalled && !needsHelperUpgrade) palette.success else palette.accent).copy(alpha = 0.16f),
                     ) {
                         Text(
-                            if (helperInstalled) "已安装" else "未安装",
+                            when {
+                                needsHelperUpgrade -> "可更新"
+                                helperInstalled -> "已就绪"
+                                else -> "未安装"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (helperInstalled) palette.success else palette.accent,
+                            color = if (helperInstalled && !needsHelperUpgrade) palette.success else palette.accent,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
@@ -373,6 +388,7 @@ fun SettingsScreen(
                             val res = withContext(Dispatchers.IO) { rootController.installBundledHelperModule() }
                             res.onSuccess { msg ->
                                 helperInstalled = true
+                                helperVersionCode = RootFreezerController.BUNDLED_HELPER_VERSION_CODE
                                 message = msg
                             }.onFailure { err ->
                                 message = "模块安装失败：${err.message ?: "请确认已授予 Root"}"
@@ -390,6 +406,23 @@ fun SettingsScreen(
                         },
                         fontWeight = FontWeight.SemiBold,
                     )
+                }
+                Spacer(Modifier.height(8.dp))
+                LiquidActionButton(
+                    enabled = !helperInstalling,
+                    compact = true,
+                    onClick = {
+                        helperInstalling = true
+                        helperScope.launch {
+                            val res = withContext(Dispatchers.IO) { rootController.exportBundledHelperZipToDownloads() }
+                            res.onSuccess { msg -> message = msg }
+                                .onFailure { err -> message = "导出失败：${err.message}" }
+                            helperInstalling = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("导出模块 ZIP 至 Download（手动刷入）", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
                 message?.let {
                     Spacer(Modifier.height(10.dp))

@@ -1,6 +1,6 @@
 {
-  "versionName": "1.6.0",
-  "versionCode": 160,
-  "changelog": "• 重构原生 eBPF Binder 探针：补齐 8 字节 trace_entry 头并修复系统调用/同步唤醒放行逻辑，实现真毫秒级唤醒与零死锁\n• 重构 Magisk/KernelSU/APatch 内置防掉模块：补全 META-INF 安装脚本与 0755 权限，解决 Magisk 刷入失败\n• 全面消除主线程卡顿与 ANR：功耗 SQLite 启用 WAL 与事务批量入库，3s 采样与广播全面迁至后台线程\n• 彻底修复微胶囊悬浮窗在 Android 12+ 偶发遮挡触控（alpha 0.78 规范穿透），并修复窄屏筛选与实时功耗曲线满 240 点冻住问题\n• 加固双开/工作资料多用户安全过滤（杜绝误冻分身系统服务）、修复 0 Fork 息屏判定、补全三星/欧加/联发科电池健康度与全品牌保护名单\n• 强化 Pro 授权与更新安全：补齐 /api/order/status 设备绑定校验、APK 安装包头校验及关于页应用内直下更新",
-  "downloadUrl": "https://freezerx.liancan.top/downloads/FreezerX-v1.6.0-release.apk"
+  "versionName": "2.0.0",
+  "versionCode": 200,
+  "changelog": "• 全主流 Root 分支深度适配：重构内置防掉/开机自启模块（v2.0.0），补齐 customize.sh 与无 nohup/unzip 依赖部署，全面适配 Magisk（官方/Alpha/Kitsune）、KernelSU（官方/Next/SukiSU/杂鱼 KSU/MKSU/RKSU）与 APatch（官方/Next）\n• 新增 v2.0.0 升级后一次性模块更新弹窗提醒，并支持在设置页一键导出模块 ZIP 至 Download 手动刷入\n• 全 ROM 跨厂商防护与 Root Shell 加固：兼容 su --mount-master/-mm 全局挂载命名空间、统一注入各家 busybox PATH，补全全主流 Root 管理器与 HyperOS/ColorOS/OriginOS/OneUI/MagicOS/Flyme 关键防误冻白名单\n• 2.0 正式版全新体验：三卡中枢总览、双开/分身独立策略、eBPF 唤醒源穿透排行、云端智能预设与零常驻动画超低自耗",
+  "downloadUrl": "https://freezerx.liancan.top/downloads/FreezerX-v2.0.0-release.apk"
 }

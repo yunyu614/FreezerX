@@ -33,6 +33,7 @@ import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipInputStream
 
 /** One row in the eBPF background wake leaderboard (with per-caller breakdown). */
 data class WakeLeaderboardItem(
@@ -51,6 +52,7 @@ data class RootEnvInfo(
     val ebpfAttached: Boolean = false,
     val reclaimSupported: Boolean = false,
     val helperInstalled: Boolean = false,
+    val helperVersionCode: Int = 0,
 )
 
 /**
@@ -292,48 +294,169 @@ class RootFreezerController private constructor(private val context: Context) {
         lastConfigSyncAt = 0L
     }
 
-    /** Checks whether the bundled FreezerX boot-helper module is installed in /data/adb/modules. */
-    fun isHelperModuleInstalled(): Boolean {
-        val out = execRoot("test -f /data/adb/modules/freezerx_helper/module.prop && echo 1 || echo 0")
-        return out.trim() == "1"
+    /** Returns installed helper module versionCode (0 if not installed), checking both active and pending update dirs. */
+    fun getInstalledHelperVersionCode(): Int {
+        val out = execRoot(
+            """
+            PROP=""
+            if [ -f /data/adb/modules_update/freezerx_helper/module.prop ]; then
+              PROP=/data/adb/modules_update/freezerx_helper/module.prop
+            elif [ -f /data/adb/modules/freezerx_helper/module.prop ] && [ ! -f /data/adb/modules/freezerx_helper/remove ]; then
+              PROP=/data/adb/modules/freezerx_helper/module.prop
+            fi
+            if [ -n "${'$'}PROP" ]; then
+              VC=$(grep '^versionCode=' "${'$'}PROP" 2>/dev/null | head -n 1 | cut -d= -f2 | tr -dc '0-9')
+              echo "${'$'}{VC:-1}"
+            else
+              echo 0
+            fi
+            """.trimIndent(),
+        )
+        return out.trim().toIntOrNull() ?: 0
     }
+
+    /** Checks whether the bundled FreezerX boot-helper module is installed in /data/adb/modules or modules_update. */
+    fun isHelperModuleInstalled(): Boolean = getInstalledHelperVersionCode() > 0
 
     /**
      * Installs the built-in assets/helper/FreezerX-helper.zip directly via Root (no external zip download).
-     * Automatically prefers ksud / apd / magisk CLI installers, falling back to direct module extraction.
+     * Supports all mainstream Root branches:
+     *  - KernelSU / KernelSU-Next / SukiSU / Zayu KSU / MKSU / RKSU
+     *  - APatch / APatch Next
+     *  - Magisk / Magisk Alpha / Kitsune Mask
+     * Falls back to zero-unzip direct module deployment (staged in Kotlin) if CLI is missing or blocked.
      */
     fun installBundledHelperModule(): Result<String> = runCatching {
         val tmpZip = File(context.cacheDir, "FreezerX-helper.zip")
         context.assets.open("helper/FreezerX-helper.zip").use { input ->
             tmpZip.outputStream().use { output -> input.copyTo(output) }
         }
-        val script = """
-            cp '${tmpZip.absolutePath}' /data/local/tmp/FreezerX-helper.zip && chmod 644 /data/local/tmp/FreezerX-helper.zip && {
-                if command -v ksud >/dev/null 2>&1; then
-                    ksud module install /data/local/tmp/FreezerX-helper.zip && echo "OK:KernelSU"
-                elif [ -x /data/adb/ksud ]; then
-                    /data/adb/ksud module install /data/local/tmp/FreezerX-helper.zip && echo "OK:KernelSU"
-                elif [ -x /data/adb/ap/apd ]; then
-                    /data/adb/ap/apd module install /data/local/tmp/FreezerX-helper.zip && echo "OK:APatch"
-                elif command -v magisk >/dev/null 2>&1; then
-                    magisk --install-module /data/local/tmp/FreezerX-helper.zip && echo "OK:Magisk"
-                else
-                    mkdir -p /data/adb/modules/freezerx_helper && unzip -o /data/local/tmp/FreezerX-helper.zip -d /data/adb/modules/freezerx_helper >/dev/null && chmod 755 /data/adb/modules/freezerx_helper/service.sh && echo "OK:Direct"
-                fi
+        // Pre-extract module files on the JVM side so direct fallback never requires an external `unzip` binary.
+        val stageDir = File(context.cacheDir, "freezerx_helper_stage").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        context.assets.open("helper/FreezerX-helper.zip").use { raw ->
+            ZipInputStream(raw).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    if (!entry.isDirectory && !entry.name.startsWith("META-INF/") && !entry.name.contains("..")) {
+                        val target = File(stageDir, entry.name)
+                        target.parentFile?.mkdirs()
+                        target.outputStream().use { out -> zis.copyTo(out) }
+                    }
+                    zis.closeEntry()
+                }
             }
-            rm -f /data/local/tmp/FreezerX-helper.zip
+        }
+
+        val script = """
+            ZIP=/data/local/tmp/FreezerX-helper.zip
+            STAGE='${stageDir.absolutePath}'
+            cp -f '${tmpZip.absolutePath}' "${'$'}ZIP" && chmod 644 "${'$'}ZIP"
+            INSTALLED=""
+            CLI_ERR=""
+
+            # 1. KernelSU family (Official / KSU-Next / SukiSU / Zayu KSU / MKSU / RKSU)
+            KSUD=""
+            for cand in "$(command -v ksud 2>/dev/null)" /data/adb/ksud /data/adb/ksu/bin/ksud /data/adb/ksu/ksud /sbin/ksud /debug_ramdisk/ksud; do
+              if [ -n "${'$'}cand" ] && [ -x "${'$'}cand" ]; then
+                KSUD="${'$'}cand"
+                break
+              fi
+            done
+            if [ -n "${'$'}KSUD" ]; then
+              if "${'$'}KSUD" module install "${'$'}ZIP" 2>&1; then
+                INSTALLED="KernelSU"
+              else
+                CLI_ERR="ksud"
+              fi
+            fi
+
+            # 2. APatch / APatch Next
+            if [ -z "${'$'}INSTALLED" ]; then
+              APD=""
+              for cand in "$(command -v apd 2>/dev/null)" /data/adb/apd /data/adb/ap/apd /data/adb/ap/bin/apd; do
+                if [ -n "${'$'}cand" ] && [ -x "${'$'}cand" ]; then
+                  APD="${'$'}cand"
+                  break
+                fi
+              done
+              if [ -n "${'$'}APD" ]; then
+                if "${'$'}APD" module install "${'$'}ZIP" 2>&1; then
+                  INSTALLED="APatch"
+                else
+                  CLI_ERR="apd"
+                fi
+              fi
+            fi
+
+            # 3. Magisk family (Official / Alpha / Kitsune / Delta)
+            if [ -z "${'$'}INSTALLED" ]; then
+              MAGISK=""
+              for cand in "$(command -v magisk 2>/dev/null)" /sbin/magisk /debug_ramdisk/magisk /system/bin/magisk; do
+                if [ -n "${'$'}cand" ] && [ -x "${'$'}cand" ]; then
+                  MAGISK="${'$'}cand"
+                  break
+                fi
+              done
+              if [ -n "${'$'}MAGISK" ]; then
+                if "${'$'}MAGISK" --install-module "${'$'}ZIP" 2>&1; then
+                  INSTALLED="Magisk"
+                else
+                  CLI_ERR="magisk"
+                fi
+              fi
+            fi
+
+            # 4. Zero-unzip direct fallback (works even on custom KSU forks with renamed CLI or missing unzip)
+            if [ -z "${'$'}INSTALLED" ]; then
+              MOD_DST="/data/adb/modules/freezerx_helper"
+              mkdir -p "${'$'}MOD_DST" && rm -f "${'$'}MOD_DST/remove" "${'$'}MOD_DST/disable" &&
+                cp -f "${'$'}STAGE/module.prop" "${'$'}MOD_DST/module.prop" &&
+                cp -f "${'$'}STAGE/service.sh" "${'$'}MOD_DST/service.sh" &&
+                ( [ ! -f "${'$'}STAGE/customize.sh" ] || cp -f "${'$'}STAGE/customize.sh" "${'$'}MOD_DST/customize.sh" ) &&
+                chmod 0755 "${'$'}MOD_DST" "${'$'}MOD_DST/service.sh" &&
+                chmod 0644 "${'$'}MOD_DST/module.prop" &&
+                (chcon -R u:object_r:adb_data_file:s0 "${'$'}MOD_DST" 2>/dev/null || true) &&
+                INSTALLED="Direct"
+            fi
+
+            rm -f "${'$'}ZIP"
+            if [ -n "${'$'}INSTALLED" ]; then
+              echo "OK:${'$'}INSTALLED"
+            fi
         """.trimIndent()
         val out = execRoot(script)
+        stageDir.deleteRecursively()
+        tmpZip.delete()
         if (out.isBlank()) error("Root 权限未就绪，请先在 Root 管理器中放行 FreezerX")
         val mode = out.lineSequence().lastOrNull { it.startsWith("OK:") }?.removePrefix("OK:")
             ?: error("安装未返回成功状态：$out")
-        tmpZip.delete()
+        _rootEnv.value = _rootEnv.value.copy(
+            helperInstalled = true,
+            helperVersionCode = BUNDLED_HELPER_VERSION_CODE,
+        )
         when (mode) {
-            "KernelSU" -> "已通过 KernelSU 安装开机自启辅助模块，重启后自动生效"
-            "APatch" -> "已通过 APatch 安装开机自启辅助模块，重启后自动生效"
-            "Magisk" -> "已通过 Magisk 安装开机自启辅助模块，重启后自动生效"
-            else -> "已直接写入 /data/adb/modules/freezerx_helper，重启后自动生效"
+            "KernelSU" -> "已通过 KernelSU 安装开机自启辅助模块 v$BUNDLED_HELPER_VERSION_NAME，重启后自动生效"
+            "APatch" -> "已通过 APatch 安装开机自启辅助模块 v$BUNDLED_HELPER_VERSION_NAME，重启后自动生效"
+            "Magisk" -> "已通过 Magisk 安装开机自启辅助模块 v$BUNDLED_HELPER_VERSION_NAME，重启后自动生效"
+            else -> "已直接写入 /data/adb/modules/freezerx_helper (v$BUNDLED_HELPER_VERSION_NAME)，重启后自动生效"
         }
+    }
+
+    /** Exports the bundled helper zip to /sdcard/Download so users on exotic Root managers can flash manually. */
+    fun exportBundledHelperZipToDownloads(): Result<String> = runCatching {
+        val fileName = "FreezerX-helper-v$BUNDLED_HELPER_VERSION_NAME.zip"
+        val tmpZip = File(context.cacheDir, fileName)
+        context.assets.open("helper/FreezerX-helper.zip").use { input ->
+            tmpZip.outputStream().use { output -> input.copyTo(output) }
+        }
+        val dst = "/sdcard/Download/$fileName"
+        val out = execRoot("mkdir -p /sdcard/Download && cp -f '${tmpZip.absolutePath}' '$dst' && chmod 644 '$dst' && echo OK")
+        tmpZip.delete()
+        if (!out.contains("OK")) error("无法写入 $dst，请确认已授予 Root 权限")
+        "已导出至 Download/$fileName，可在 Root 管理器中手动刷入"
     }
 
     private fun allUidsForPackage(packageName: String): List<Int> {
@@ -461,19 +584,31 @@ class RootFreezerController private constructor(private val context: Context) {
     }
 
     private fun openRootShell(): Boolean = synchronized(shellLock) {
-        try {
-            closeRootShellUnlocked()
-            val proc = ProcessBuilder("su").redirectErrorStream(true).start()
-            rootProcess = proc
-            rootIn = BufferedWriter(OutputStreamWriter(proc.outputStream))
-            rootOut = BufferedReader(InputStreamReader(proc.inputStream))
-            val ok = execRootUnlocked("id").contains("uid=0")
-            if (!ok) closeRootShellUnlocked()
-            ok
-        } catch (_: Throwable) {
-            closeRootShellUnlocked()
-            false
+        val candidates = listOf(
+            listOf("su", "-mm"),
+            listOf("su", "--mount-master"),
+            listOf("su"),
+        )
+        for (cmd in candidates) {
+            try {
+                closeRootShellUnlocked()
+                val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+                rootProcess = proc
+                rootIn = BufferedWriter(OutputStreamWriter(proc.outputStream))
+                rootOut = BufferedReader(InputStreamReader(proc.inputStream))
+                val ok = execRootUnlocked("id").contains("uid=0")
+                if (ok) {
+                    execRootUnlocked(
+                        "export PATH=\"/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:/sbin:/debug_ramdisk:/system/bin:/system/xbin:/vendor/bin:\$PATH\"",
+                    )
+                    return true
+                }
+                closeRootShellUnlocked()
+            } catch (_: Throwable) {
+                closeRootShellUnlocked()
+            }
         }
+        false
     }
 
     private fun execRoot(cmd: String): String = synchronized(shellLock) {
@@ -528,38 +663,83 @@ class RootFreezerController private constructor(private val context: Context) {
                 """
                 KREL=$(uname -r 2>/dev/null)
                 CG2=$([ -f /sys/fs/cgroup/cgroup.controllers ] && echo 1 || echo 0)
-                HLP=$([ -f /data/adb/modules/freezerx_helper/module.prop ] && echo 1 || echo 0)
+                PROP=""
+                if [ -f /data/adb/modules_update/freezerx_helper/module.prop ]; then
+                  PROP=/data/adb/modules_update/freezerx_helper/module.prop
+                elif [ -f /data/adb/modules/freezerx_helper/module.prop ] && [ ! -f /data/adb/modules/freezerx_helper/remove ]; then
+                  PROP=/data/adb/modules/freezerx_helper/module.prop
+                fi
+                if [ -n "${'$'}PROP" ]; then
+                  HLP=1
+                  HLP_VER=$(grep '^versionCode=' "${'$'}PROP" 2>/dev/null | head -n 1 | cut -d= -f2 | tr -dc '0-9')
+                  [ -z "${'$'}HLP_VER" ] && HLP_VER=1
+                else
+                  HLP=0
+                  HLP_VER=0
+                fi
                 PROV="Root (su)"
                 VER=""
-                if [ -x /data/adb/ap/apd ]; then
+                APD=""
+                for c in /data/adb/ap/apd /data/adb/apd /data/adb/ap/bin/apd "$(command -v apd 2>/dev/null)"; do
+                  [ -n "${'$'}c" ] && [ -x "${'$'}c" ] && APD="${'$'}c" && break
+                done
+                KSUD=""
+                for c in "$(command -v ksud 2>/dev/null)" /data/adb/ksud /data/adb/ksu/bin/ksud /data/adb/ksu/ksud /sbin/ksud /debug_ramdisk/ksud; do
+                  [ -n "${'$'}c" ] && [ -x "${'$'}c" ] && KSUD="${'$'}c" && break
+                done
+                MAGISK=""
+                for c in "$(command -v magisk 2>/dev/null)" /sbin/magisk /debug_ramdisk/magisk /system/bin/magisk; do
+                  [ -n "${'$'}c" ] && [ -x "${'$'}c" ] && MAGISK="${'$'}c" && break
+                done
+                if [ -n "${'$'}APD" ]; then
                   PROV="APatch"
-                  VER=$(/data/adb/ap/apd -V 2>/dev/null | head -n 1)
-                elif command -v ksud >/dev/null 2>&1 || [ -x /data/adb/ksud ]; then
+                  VER=$("${'$'}APD" -V 2>/dev/null | head -n 1)
+                elif [ -n "${'$'}KSUD" ]; then
                   PROV="KernelSU"
-                  VER=$( (ksud -V 2>/dev/null || /data/adb/ksud -V 2>/dev/null) | head -n 1 )
-                elif command -v magisk >/dev/null 2>&1; then
+                  VER=$("${'$'}KSUD" -V 2>/dev/null | head -n 1)
+                elif [ -n "${'$'}MAGISK" ]; then
                   PROV="Magisk"
-                  VER=$(magisk -v 2>/dev/null | head -n 1)
+                  VER=$("${'$'}MAGISK" -v 2>/dev/null | head -n 1)
                 else
                   VER=$(su -v 2>/dev/null | head -n 1)
                   case "${'$'}VER" in
                     *MAGISK*|*Magisk*) PROV="Magisk" ;;
-                    *KernelSU*|*KSU*) PROV="KernelSU" ;;
+                    *KernelSU*|*KSU*|*SukiSU*|*Zayu*|*MKSU*|*RKSU*) PROV="KernelSU" ;;
                     *APatch*) PROV="APatch" ;;
                   esac
                 fi
-                printf 'PROV=%s\nVER=%s\nKREL=%s\nCG2=%s\nHLP=%s\n' "${'$'}PROV" "${'$'}VER" "${'$'}KREL" "${'$'}CG2" "${'$'}HLP"
+                printf 'PROV=%s\nVER=%s\nKREL=%s\nCG2=%s\nHLP=%s\nHLP_VER=%s\n' "${'$'}PROV" "${'$'}VER" "${'$'}KREL" "${'$'}CG2" "${'$'}HLP" "${'$'}HLP_VER"
                 """.trimIndent(),
             )
             val map = probe.lineSequence()
                 .filter { '=' in it }
                 .associate { it.substringBefore('=') to it.substringAfter('=').trim() }
             var provider = map["PROV"].orEmpty().ifBlank { "Root (su)" }
-            if (provider == "KernelSU") {
-                val hasKsuNext = runCatching { pm.getPackageInfo("com.rifsxd.ksunext", 0) != null }.getOrDefault(false)
-                if (hasKsuNext) provider = "KernelSU Next"
+            val ver = map["VER"].orEmpty().take(36)
+            val verLower = ver.lowercase()
+            fun hasPkg(pkg: String): Boolean = runCatching { pm.getPackageInfo(pkg, 0) != null }.getOrDefault(false)
+            when (provider) {
+                "KernelSU" -> {
+                    provider = when {
+                        hasPkg("com.sukisu.ultra") || hasPkg("com.shirkneko.ksu") || verLower.contains("sukisu") -> "SukiSU Ultra"
+                        hasPkg("com.zayu.kernelsu") || hasPkg("me.weishu.kernelsu.zayu") || verLower.contains("zayu") || ver.contains("杂鱼") -> "杂鱼 KSU"
+                        hasPkg("com.rifsxd.ksunext") || verLower.contains("next") -> "KernelSU Next"
+                        verLower.contains("mksu") -> "MKSU"
+                        verLower.contains("rksu") -> "RKSU"
+                        else -> "KernelSU"
+                    }
+                }
+                "APatch" -> {
+                    if (hasPkg("me.garfieldhan.apatch.next") || verLower.contains("next")) provider = "APatch Next"
+                }
+                "Magisk" -> {
+                    provider = when {
+                        hasPkg("io.github.huskydg.magisk") || verLower.contains("kitsune") || verLower.contains("delta") -> "Kitsune Mask"
+                        hasPkg("io.github.vvb2060.magisk") || verLower.contains("alpha") -> "Magisk Alpha"
+                        else -> "Magisk"
+                    }
+                }
             }
-            val ver = map["VER"].orEmpty().take(32)
             val krel = map["KREL"].orEmpty().substringBefore('-').ifBlank { map["KREL"].orEmpty() }
             val krelFull = map["KREL"].orEmpty().take(36)
             _rootEnv.value = _rootEnv.value.copy(
@@ -568,6 +748,7 @@ class RootFreezerController private constructor(private val context: Context) {
                 kernelRelease = krelFull.ifBlank { krel },
                 cgroupV2 = map["CG2"] == "1",
                 helperInstalled = map["HLP"] == "1",
+                helperVersionCode = map["HLP_VER"]?.toIntOrNull() ?: 0,
             )
         }
     }
@@ -584,13 +765,51 @@ class RootFreezerController private constructor(private val context: Context) {
                 """
                 mkdir -p /data/adb/freezerx
                 pkill -f '/data/adb/freezerx/freezerd$' 2>/dev/null || true
-                if ! pidof freezerx-daemon >/dev/null 2>&1 || ! cmp -s ${localBin.absolutePath} /data/adb/freezerx/freezerx-daemon || ! cmp -s ${localBpf.absolutePath} /data/adb/freezerx/freezerx_binder.bpf.o; then
-                  pkill -x freezerx-daemon 2>/dev/null || true
+                is_running() {
+                  if command -v pidof >/dev/null 2>&1; then
+                    pidof freezerx-daemon >/dev/null 2>&1 && return 0
+                  fi
+                  for p in /proc/[0-9]*/comm; do
+                    [ -r "${'$'}p" ] || continue
+                    [ "$(cat "${'$'}p" 2>/dev/null)" = "freezerx-daemon" ] && return 0
+                  done
+                  return 1
+                }
+                same_file() {
+                  [ -f "${'$'}1" ] && [ -f "${'$'}2" ] || return 1
+                  if command -v cmp >/dev/null 2>&1; then
+                    cmp -s "${'$'}1" "${'$'}2" && return 0
+                    return 1
+                  fi
+                  if command -v sha256sum >/dev/null 2>&1; then
+                    [ "$(sha256sum "${'$'}1" | cut -d' ' -f1)" = "$(sha256sum "${'$'}2" | cut -d' ' -f1)" ] && return 0
+                    return 1
+                  fi
+                  return 1
+                }
+                if ! is_running || ! same_file '${localBin.absolutePath}' /data/adb/freezerx/freezerx-daemon || ! same_file '${localBpf.absolutePath}' /data/adb/freezerx/freezerx_binder.bpf.o; then
+                  if command -v pkill >/dev/null 2>&1; then
+                    pkill -x freezerx-daemon 2>/dev/null || pkill -f freezerx-daemon 2>/dev/null || true
+                  else
+                    for p in /proc/[0-9]*/comm; do
+                      [ -r "${'$'}p" ] || continue
+                      if [ "$(cat "${'$'}p" 2>/dev/null)" = "freezerx-daemon" ]; then
+                        pid="${'$'}p"; pid="${'$'}{pid#/proc/}"; pid="${'$'}{pid%/comm}"
+                        kill "${'$'}pid" 2>/dev/null || true
+                      fi
+                    done
+                  fi
                   sleep 0.3
-                  cp -f ${localBin.absolutePath} /data/adb/freezerx/freezerx-daemon
-                  cp -f ${localBpf.absolutePath} /data/adb/freezerx/freezerx_binder.bpf.o
+                  cp -f '${localBin.absolutePath}' /data/adb/freezerx/freezerx-daemon
+                  cp -f '${localBpf.absolutePath}' /data/adb/freezerx/freezerx_binder.bpf.o
                   chmod 0755 /data/adb/freezerx/freezerx-daemon
-                  nohup /data/adb/freezerx/freezerx-daemon >/data/adb/freezerx/daemon.log 2>&1 &
+                  if command -v setsid >/dev/null 2>&1; then
+                    setsid /data/adb/freezerx/freezerx-daemon </dev/null >/data/adb/freezerx/daemon.log 2>&1 &
+                  elif command -v nohup >/dev/null 2>&1; then
+                    nohup /data/adb/freezerx/freezerx-daemon </dev/null >/data/adb/freezerx/daemon.log 2>&1 &
+                  else
+                    /data/adb/freezerx/freezerx-daemon </dev/null >/data/adb/freezerx/daemon.log 2>&1 &
+                  fi
                   sleep 1
                 fi
                 cat /data/adb/freezerx/daemon.log 2>/dev/null | tail -n 3
@@ -804,7 +1023,7 @@ class RootFreezerController private constructor(private val context: Context) {
     }
 
     private fun detectForegroundPackage(): String? {
-        val out = execRoot("dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity=|mResumedActivity:' | head -n 1")
+        val out = execRoot("dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity=|mResumedActivity:|ResumedActivity:' | head -n 1")
         return Regex("""u\d+\s+([a-zA-Z0-9_.]+)/""").find(out)?.groupValues?.getOrNull(1)
     }
 
@@ -1095,6 +1314,9 @@ class RootFreezerController private constructor(private val context: Context) {
     }
 
     companion object {
+        const val BUNDLED_HELPER_VERSION_CODE = 200
+        const val BUNDLED_HELPER_VERSION_NAME = "2.0.0"
+
         private const val KEY_CHARGING_RELAX = "charging_relax_v2"
         private const val KEY_DRY_RUN = "dry_run_mode"
         private const val KEY_SOCIAL_PUSH = "social_push_packages"
@@ -1107,38 +1329,58 @@ class RootFreezerController private constructor(private val context: Context) {
             "com.android.settings",
             "com.android.phone",
             "com.android.telecom",
+            "com.android.dialer",
+            "com.google.android.dialer",
             "com.android.mms",
+            "com.android.messaging",
+            "com.google.android.apps.messaging",
             "com.android.contacts",
             "com.unionpay.tsmservice",
             "com.android.launcher3",
+            "com.google.android.apps.nexuslauncher",
             "com.miui.home",
             "com.miui.securitycenter",
             "com.miui.powerkeeper",
             "com.miui.daemon",
             "com.miui.core",
+            "com.miui.notification",
             "com.xiaomi.xmsf",
+            "com.xiaomi.misettings",
             "com.google.android.gms",
             "com.google.android.gsf",
             "com.android.vending",
             "com.android.packageinstaller",
             "com.miui.packageinstaller",
+            // All mainstream Root & Xposed managers (never freeze to avoid losing su prompt / daemon control)
             "me.weishu.kernelsu",
             "com.rifsxd.ksunext",
+            "com.sukisu.ultra",
+            "com.shirkneko.ksu",
+            "com.zayu.kernelsu",
+            "me.weishu.kernelsu.zayu",
+            "com.monetcarlos.monetsu",
             "me.bmax.apatch",
+            "me.garfieldhan.apatch.next",
             "com.topjohnwu.magisk",
+            "io.github.vvb2060.magisk",
+            "io.github.huskydg.magisk",
+            "org.lsposed.manager",
+            "io.github.lsposed.manager",
             // OPPO / OnePlus / Realme (ColorOS / OxygenOS / RealmeUI) critical system & clock apps
             "com.coloros.alarmclock",
             "com.oneplus.deskclock",
             "com.oplus.battery",
             "com.oplus.athena",
+            "com.oplus.exsystemservice",
             "com.oplus.notificationmanager",
             "com.oplus.securitypermission",
             "com.oplus.safecenter",
+            "com.coloros.phonemanager",
             "com.heytap.mcs",
             "com.coloros.mcs",
             "com.oppo.launcher",
             "com.android.launcher",
-            // Other major OEM system clocks, push channels & managers (vivo/iQOO, Huawei/Honor, Samsung, Meizu)
+            // Other major OEM system clocks, push channels & managers (vivo/iQOO, Huawei/Honor, Samsung, Meizu, Nothing, Moto)
             "com.android.deskclock",
             "com.google.android.deskclock",
             "com.sec.android.app.clockpackage",
@@ -1146,21 +1388,29 @@ class RootFreezerController private constructor(private val context: Context) {
             "com.vivo.pushservice",
             "com.vivo.abe",
             "com.vivo.pem",
+            "com.vivo.daemonService",
+            "com.vivo.upslide",
             "com.iqoo.secure",
             "com.huawei.deskclock",
             "com.huawei.android.pushagent",
             "com.huawei.systemmanager",
+            "com.huawei.powergenie",
             "com.hihonor.deskclock",
             "com.hihonor.android.pushagent",
             "com.hihonor.systemmanager",
+            "com.hihonor.powergenie",
             "com.samsung.android.lool",
             "com.samsung.android.incallui",
             "com.sec.spp.push",
             "com.meizu.flyme.alarmclock",
+            "com.meizu.safe",
+            "com.meizu.flyme.launcher",
             "com.bbk.launcher2",
             "com.sec.android.app.launcher",
             "com.huawei.android.launcher",
             "com.hihonor.android.launcher",
+            "com.nothing.launcher",
+            "com.motorola.launcher3",
         )
 
         /**
