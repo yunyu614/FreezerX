@@ -26,7 +26,7 @@
 ---
 
 > [!TIP]
-> **零门槛即装即用**：无需 LSPosed、无需刷第三方 ReKernel 内核、无需重启；仅需 Root 权限（KernelSU / APatch / Magisk）即可 1 秒激活原生 eBPF 守护进程。
+> **零门槛即装即用**：无需 LSPosed、无需刷第三方 ReKernel 内核、无需重启；仅需 Root 权限（Magisk / KernelSU / SukiSU / 杂鱼 KSU / KernelSU Next / APatch 全适配）即可 1 秒激活原生 eBPF 守护进程。本仓库为**源码可见专有许可（Source-Available，非开源）**，详见 [LICENSE](LICENSE)。
 
 ## ✨ 核心特性
 
