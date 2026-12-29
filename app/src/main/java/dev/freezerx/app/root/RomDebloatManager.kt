@@ -133,6 +133,9 @@ object RomDebloatManager {
     private const val KEY_SELECTED_PKGS = "selected_debloat_pkgs"
     private const val KEY_DISABLE_VENDOR_FREEZER = "disable_vendor_freezer"
     private const val KEY_DISCLAIMER_ACCEPTED = "beta_disclaimer_accepted_v21"
+    private const val KEY_LAST_REPORT_SIG = "last_report_sig"
+    private const val KEY_LAST_REPORT_TS = "last_report_ts"
+    private const val REPORT_COOLDOWN_MS = 24L * 3_600_000L
     private const val CACHE_TTL_MS = 12 * 3600_000L
 
     fun hasAcceptedDisclaimer(context: Context): Boolean =
@@ -142,6 +145,25 @@ object RomDebloatManager {
     fun setAcceptedDisclaimer(context: Context) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_DISCLAIMER_ACCEPTED, true)
+            .apply()
+    }
+
+    private fun reportSignature(romKey: String, unknownPackages: List<String>): String =
+        "$romKey:${unknownPackages.sorted().joinToString(",").hashCode()}:${unknownPackages.size}"
+
+    fun isAlreadyReported(context: Context, romKey: String, unknownPackages: List<String>): Boolean {
+        if (unknownPackages.isEmpty()) return false
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val savedSig = prefs.getString(KEY_LAST_REPORT_SIG, null) ?: return false
+        val savedTs = prefs.getLong(KEY_LAST_REPORT_TS, 0L)
+        return savedSig == reportSignature(romKey, unknownPackages) &&
+            (System.currentTimeMillis() - savedTs) in 0L until REPORT_COOLDOWN_MS
+    }
+
+    fun markReported(context: Context, romKey: String, unknownPackages: List<String>) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_LAST_REPORT_SIG, reportSignature(romKey, unknownPackages))
+            .putLong(KEY_LAST_REPORT_TS, System.currentTimeMillis())
             .apply()
     }
 
@@ -274,7 +296,7 @@ object RomDebloatManager {
                 val conn = (URL(CLOUD_RULES_URL).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 5_000
                     readTimeout = 6_000
-                    setRequestProperty("User-Agent", "FreezerX-Debloat/2.1.0-beta.1")
+                    setRequestProperty("User-Agent", "FreezerX-Debloat/2.1.0")
                 }
                 try {
                     if (conn.responseCode == 200) {
@@ -702,8 +724,8 @@ object RomDebloatManager {
         val moduleProp = """
             id=freezerx_debloat
             name=FreezerX ROM Debloat & Guard
-            version=2.1.0-beta.1
-            versionCode=205
+            version=2.1.0
+            versionCode=210
             author=yunyu614
             description=Systemless ROM debloat (${safeItems.size} items) + anti-conflict vendor freezer tweak with 3-bootloop auto-rollback watchdog.
         """.trimIndent() + "\n"

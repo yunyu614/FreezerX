@@ -224,7 +224,7 @@ object UpdateChecker {
                 instanceFollowRedirects = true
                 connectTimeout = 10_000
                 readTimeout = 20_000
-                setRequestProperty("User-Agent", "FreezerX-Updater/2.1.0-beta.1")
+                setRequestProperty("User-Agent", "FreezerX-Updater/2.1.0")
             }
             try {
                 if (conn.responseCode !in 200..299) {

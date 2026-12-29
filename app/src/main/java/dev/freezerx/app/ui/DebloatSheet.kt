@@ -63,6 +63,7 @@ fun RomDebloatModalSheet(
     var statusError by remember { mutableStateOf(false) }
     var showDisclaimerDialog by remember { mutableStateOf(false) }
     var disclaimerChecked by remember { mutableStateOf(false) }
+    var alreadyReported by remember { mutableStateOf(false) }
 
     fun executeApply(current: RomDebloatManager.ScanResult) {
         busy = true
@@ -112,6 +113,7 @@ fun RomDebloatModalSheet(
             }
             disableVendorFreezer = RomDebloatManager.getSavedDisableVendorFreezer(context) ||
                 (res.rom.hasVendorFreezerTweak && !res.rom.vendorFreezerActive && res.moduleInstalled)
+            alreadyReported = RomDebloatManager.isAlreadyReported(context, res.rom.key, res.unknownSystemPackages)
             loading = false
         }
     }
@@ -231,7 +233,7 @@ fun RomDebloatModalSheet(
                     }
                     LiquidActionButton(
                         compact = true,
-                        enabled = !busy && current.unknownSystemPackages.isNotEmpty(),
+                        enabled = !busy && !alreadyReported && current.unknownSystemPackages.isNotEmpty(),
                         onClick = {
                             busy = true
                             statusMsg = null
@@ -240,6 +242,8 @@ fun RomDebloatModalSheet(
                                     RomDebloatManager.reportUnknownPackages(current.rom, current.unknownSystemPackages)
                                 }
                                 res.onSuccess { msg ->
+                                    RomDebloatManager.markReported(context, current.rom.key, current.unknownSystemPackages)
+                                    alreadyReported = true
                                     statusError = false
                                     statusMsg = msg
                                 }.onFailure { err ->
@@ -252,7 +256,11 @@ fun RomDebloatModalSheet(
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(
-                            "上报未知系统包 (${current.unknownSystemPackages.size})",
+                            if (alreadyReported) {
+                                "已上报 (${current.unknownSystemPackages.size}) ✓"
+                            } else {
+                                "上报未知系统包 (${current.unknownSystemPackages.size})"
+                            },
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                         )
