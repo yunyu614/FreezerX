@@ -267,9 +267,16 @@ static bool is_push_keeper_cmdline(const char *cmd)
 static bool is_charging(void)
 {
     char buf[32];
-    if (!read_file_str("/sys/class/power_supply/battery/status", buf, sizeof(buf)))
-        return false;
-    return (strcasecmp(buf, "Charging") == 0 || strcasecmp(buf, "Full") == 0);
+    if (read_file_str("/sys/class/power_supply/battery/status", buf, sizeof(buf))) {
+        if (strcasecmp(buf, "Charging") == 0 || strcasecmp(buf, "Full") == 0) return true;
+        if (strcasecmp(buf, "Not charging") == 0) {
+            char online[16];
+            if (read_file_str("/sys/class/power_supply/usb/online", online, sizeof(online)) && atoi(online) == 1) {
+                return true; /* 80% charge-limit / bypass charging */
+            }
+        }
+    }
+    return false;
 }
 
 static bool g_cached_screen_on = true;
@@ -804,6 +811,10 @@ static void scan_cgroup_procs(void)
 {
     g_proc_count = 0;
     scan_cgroup_root("/sys/fs/cgroup/apps");
+    scan_cgroup_root("/sys/fs/cgroup/background");
+    scan_cgroup_root("/sys/fs/cgroup/restricted");
+    scan_cgroup_root("/sys/fs/cgroup/foreground");
+    scan_cgroup_root("/sys/fs/cgroup/top-app");
     scan_cgroup_root("/sys/fs/cgroup");
     prune_dead_bpf_pids();
 }
@@ -1053,6 +1064,10 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
         "/sys/class/power_supply/battery/cycle_count",
         "/sys/class/power_supply/bms/cycle_count",
         "/sys/class/power_supply/battery/battery_cycle",
+        "/sys/class/power_supply/battery/batt_cycle",
+        "/sys/class/oplus_chg/battery/battery_cc",
+        "/sys/class/oplus_chg/battery/cycle_count",
+        "/sys/class/cms_class/battery_cycle",
         "/sys/class/power_supply/mtk-gauge/cycle_count",
     };
     static const char *full_paths[] = {
@@ -1060,6 +1075,7 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
         "/sys/class/power_supply/bms/charge_full",
         "/sys/class/power_supply/battery/fg_fullcapnom",
         "/sys/class/power_supply/battery/battery_fcc",
+        "/sys/class/oplus_chg/battery/battery_fcc",
         "/sys/class/power_supply/bms/charge_full_raw",
     };
     static const char *design_paths[] = {
@@ -1073,6 +1089,7 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
         "/sys/class/power_supply/battery/fg_soh",
         "/sys/class/power_supply/battery/battery_health_percentage",
         "/sys/class/oplus_chg/battery/battery_soh",
+        "/sys/class/cms_class/battery_soh",
     };
     int cycle_count = read_first_int(cycle_paths, sizeof(cycle_paths) / sizeof(cycle_paths[0]), -1, true);
     int charge_full = read_first_int(full_paths, sizeof(full_paths) / sizeof(full_paths[0]), -1, false);

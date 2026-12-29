@@ -11,11 +11,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,6 +61,34 @@ fun RomDebloatModalSheet(
     var expandedCats by remember { mutableStateOf(setOf("ads_telemetry", "bloat_stubs", "quickapp")) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
+    var showDisclaimerDialog by remember { mutableStateOf(false) }
+    var disclaimerChecked by remember { mutableStateOf(false) }
+
+    fun executeApply(current: RomDebloatManager.ScanResult) {
+        busy = true
+        statusMsg = null
+        val chosen = current.items.filter { it.packageName in selectedPkgs && it.lockedReason == null }
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                RomDebloatManager.applyDebloatModule(
+                    context = context,
+                    root = rootController,
+                    rom = current.rom,
+                    selectedItems = chosen,
+                    disableVendorFreezer = disableVendorFreezer,
+                )
+            }
+            res.onSuccess { msg ->
+                statusError = false
+                statusMsg = msg
+                scan = current.copy(moduleInstalled = true, rolledBackNotice = false)
+            }.onFailure { err ->
+                statusError = true
+                statusMsg = "应用失败：${err.message ?: "请检查 Root 权限"}"
+            }
+            busy = false
+        }
+    }
 
     fun runScan(forceCloud: Boolean) {
         loading = true
@@ -94,10 +124,152 @@ fun RomDebloatModalSheet(
 
     val grouped = remember(scan?.items) { scan?.items?.groupBy { it.categoryKey }.orEmpty() }
 
+    if (showDisclaimerDialog && scan != null) {
+        AlertDialog(
+            onDismissRequest = { showDisclaimerDialog = false },
+            title = { Text("Beta 实验功能风险提示与免责声明", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "1. ROM 精简与关闭系统自带墓碑属于 Root 高权限实验功能，不同机型、系统大版本及 OTA 更新存在个体差异。\n" +
+                            "2. 本功能已内置 420 条核心保护红线与 3 次未开机自动回滚机制，但仍无法对所有第三方魔改系统做绝对兜底。\n" +
+                            "3. 操作前请务必备份重要数据；如遇异常无法开机，可强制重启 3 次触发自动回滚，或通过 Magisk / KernelSU 安全模式禁用 freezerx_debloat 模块恢复。\n" +
+                            "4. 继续使用即表示您已了解上述风险并自愿承担操作后果。",
+                        style = MaterialTheme.typography.bodySmall,
+                        lineHeight = 19.sp,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { disclaimerChecked = !disclaimerChecked },
+                    ) {
+                        Checkbox(checked = disclaimerChecked, onCheckedChange = { disclaimerChecked = it })
+                        Text(
+                            "我已阅读并知晓上述风险与救砖方式",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = disclaimerChecked,
+                    onClick = {
+                        RomDebloatManager.setAcceptedDisclaimer(context)
+                        showDisclaimerDialog = false
+                        scan?.let { executeApply(it) }
+                    },
+                ) { Text("同意并继续") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDisclaimerDialog = false }) { Text("取消") }
+            },
+        )
+    }
+
     FreezerModalSheet(
         visible = visible,
         title = "ROM 专属精简 & 防冲突 (Beta)",
         onDismiss = { if (!busy) onDismiss() },
+        fullHeight = true,
+        disableDragToDismiss = true,
+        footer = if (!loading && scan != null) {
+            {
+                val current = scan!!
+                LiquidActionButton(
+                    enabled = !busy,
+                    prominent = true,
+                    onClick = {
+                        if (!RomDebloatManager.hasAcceptedDisclaimer(context)) {
+                            disclaimerChecked = false
+                            showDisclaimerDialog = true
+                        } else {
+                            executeApply(current)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        when {
+                            busy -> if (current.moduleInstalled) "正在实时同步精简清单…" else "正在首次安装精简底座模块…"
+                            current.moduleInstalled -> "实时同步增减（无需重刷 · 已选 ${selectedPkgs.size} 项）"
+                            else -> "首次安装精简模块（已选 ${selectedPkgs.size} 项）"
+                        },
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    LiquidActionButton(
+                        compact = true,
+                        enabled = !busy,
+                        onClick = {
+                            busy = true
+                            statusMsg = null
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    RomDebloatManager.restoreAllDebloat(context, rootController)
+                                }
+                                res.onSuccess { msg ->
+                                    statusError = false
+                                    statusMsg = msg
+                                    selectedPkgs = emptySet()
+                                    disableVendorFreezer = false
+                                    scan = current.copy(moduleInstalled = false, rolledBackNotice = false)
+                                }.onFailure { err ->
+                                    statusError = true
+                                    statusMsg = "恢复失败：${err.message}"
+                                }
+                                busy = false
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("一键恢复全部", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                    LiquidActionButton(
+                        compact = true,
+                        enabled = !busy && current.unknownSystemPackages.isNotEmpty(),
+                        onClick = {
+                            busy = true
+                            statusMsg = null
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    RomDebloatManager.reportUnknownPackages(current.rom, current.unknownSystemPackages)
+                                }
+                                res.onSuccess { msg ->
+                                    statusError = false
+                                    statusMsg = msg
+                                }.onFailure { err ->
+                                    statusError = true
+                                    statusMsg = err.message ?: "上报失败"
+                                }
+                                busy = false
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            "上报未知系统包 (${current.unknownSystemPackages.size})",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+                statusMsg?.let { msg ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (statusError) Color(0xFFFF453A) else palette.success,
+                    )
+                }
+            }
+        } else {
+            null
+        },
     ) {
         if (loading || scan == null) {
             item {
@@ -147,7 +319,7 @@ fun RomDebloatModalSheet(
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "安全保障：采用独立模块 freezerx_debloat（不碰 freezerx_helper），内置 355 条防卡米红线硬锁死 + 3 次未开机自动回滚看门狗。",
+                    "Beta 提示：采用独立模块 freezerx_debloat（与 freezerx_helper 隔离），内置 420 条核心保护红线 + 3 次未开机自动回滚机制。属高权限实验功能，操作前请先备份重要数据。",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryContent,
                 )
@@ -165,7 +337,7 @@ fun RomDebloatModalSheet(
                     HorizontalDivider(color = palette.separator)
                     Spacer(Modifier.height(8.dp))
                     GlassSwitchLine(
-                        title = "关闭厂商自带墓碑（推荐）",
+                        title = if (current.rom.key == "hyperos") "关闭小米 Millet 墓碑（推荐）" else "关闭系统自带冻结冲突项",
                         subtitle = current.rom.vendorFreezerDesc,
                         checked = disableVendorFreezer,
                         onCheckedChange = { disableVendorFreezer = it },
@@ -347,117 +519,6 @@ fun RomDebloatModalSheet(
                             }
                         }
                     }
-                }
-            }
-        }
-
-        // 3. Action & Cloud Co-build Footer Card
-        item(key = "debloat-actions") {
-            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
-                LiquidActionButton(
-                    enabled = !busy,
-                    prominent = true,
-                    onClick = {
-                        busy = true
-                        statusMsg = null
-                        val chosen = current.items.filter { it.packageName in selectedPkgs && it.lockedReason == null }
-                        scope.launch {
-                            val res = withContext(Dispatchers.IO) {
-                                RomDebloatManager.applyDebloatModule(
-                                    context = context,
-                                    root = rootController,
-                                    rom = current.rom,
-                                    selectedItems = chosen,
-                                    disableVendorFreezer = disableVendorFreezer,
-                                )
-                            }
-                            res.onSuccess { msg ->
-                                statusError = false
-                                statusMsg = msg
-                                scan = current.copy(moduleInstalled = true, rolledBackNotice = false)
-                            }.onFailure { err ->
-                                statusError = true
-                                statusMsg = "应用失败：${err.message ?: "请检查 Root 权限"}"
-                            }
-                            busy = false
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        when {
-                            busy -> if (current.moduleInstalled) "正在实时同步精简清单…" else "正在首次安装精简底座模块…"
-                            current.moduleInstalled -> "实时同步增减（无需重刷模块 · 已选 ${selectedPkgs.size} 项）"
-                            else -> "首次安装精简模块（已选 ${selectedPkgs.size} 项）"
-                        },
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    LiquidActionButton(
-                        compact = true,
-                        enabled = !busy,
-                        onClick = {
-                            busy = true
-                            statusMsg = null
-                            scope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    RomDebloatManager.restoreAllDebloat(context, rootController)
-                                }
-                                res.onSuccess { msg ->
-                                    statusError = false
-                                    statusMsg = msg
-                                    selectedPkgs = emptySet()
-                                    disableVendorFreezer = false
-                                    scan = current.copy(moduleInstalled = false, rolledBackNotice = false)
-                                }.onFailure { err ->
-                                    statusError = true
-                                    statusMsg = "恢复失败：${err.message}"
-                                }
-                                busy = false
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("一键恢复全部", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
-                    LiquidActionButton(
-                        compact = true,
-                        enabled = !busy && current.unknownSystemPackages.isNotEmpty(),
-                        onClick = {
-                            busy = true
-                            statusMsg = null
-                            scope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    RomDebloatManager.reportUnknownPackages(current.rom, current.unknownSystemPackages)
-                                }
-                                res.onSuccess { msg ->
-                                    statusError = false
-                                    statusMsg = msg
-                                }.onFailure { err ->
-                                    statusError = true
-                                    statusMsg = err.message ?: "上报失败"
-                                }
-                                busy = false
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            "上报未知系统包 (${current.unknownSystemPackages.size})",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                }
-                statusMsg?.let { msg ->
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (statusError) Color(0xFFFF453A) else palette.success,
-                    )
                 }
             }
         }

@@ -132,7 +132,18 @@ object RomDebloatManager {
     private const val KEY_CLOUD_TS = "cloud_rules_ts"
     private const val KEY_SELECTED_PKGS = "selected_debloat_pkgs"
     private const val KEY_DISABLE_VENDOR_FREEZER = "disable_vendor_freezer"
+    private const val KEY_DISCLAIMER_ACCEPTED = "beta_disclaimer_accepted_v21"
     private const val CACHE_TTL_MS = 12 * 3600_000L
+
+    fun hasAcceptedDisclaimer(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_DISCLAIMER_ACCEPTED, false)
+
+    fun setAcceptedDisclaimer(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_DISCLAIMER_ACCEPTED, true)
+            .apply()
+    }
 
     data class RomIdentity(
         val key: String,
@@ -199,55 +210,55 @@ object RomDebloatManager {
                 versionDetail = mi.ifBlank { Build.DISPLAY },
                 hasVendorFreezerTweak = true,
                 vendorFreezerActive = milletActive,
-                vendorFreezerDesc = "内存中关闭小米自带 Millet 墓碑（零卡米风险，防止与 FreezerX 双墓碑打架）",
+                vendorFreezerDesc = "内存中关闭小米 Millet 墓碑与原生冻结冲突项，不修改原厂分区，重启或回滚即恢复",
             )
             oplus.isNotBlank() || brand in setOf("oppo", "oneplus", "realme") -> RomIdentity(
                 key = "coloros",
                 displayName = "ColorOS / OPLUS",
                 versionDetail = oplus.ifBlank { Build.DISPLAY },
-                hasVendorFreezerTweak = false,
+                hasVendorFreezerTweak = true,
                 vendorFreezerActive = false,
-                vendorFreezerDesc = "",
+                vendorFreezerDesc = "内存中关闭 Hans 冻结属性与系统原生缓存冻结冲突项（保留 Athena 框架防异常，配合守护自解冻）",
             )
             vivo.isNotBlank() || brand in setOf("vivo", "iqoo") -> RomIdentity(
                 key = "originos",
                 displayName = "OriginOS / vivo",
                 versionDetail = vivo.ifBlank { Build.DISPLAY },
-                hasVendorFreezerTweak = false,
+                hasVendorFreezerTweak = true,
                 vendorFreezerActive = false,
-                vendorFreezerDesc = "",
+                vendorFreezerDesc = "内存中关闭 PEM 冻结属性与系统原生缓存冻结冲突项（保留核心省电服务，配合守护自解冻）",
             )
             oneui.isNotBlank() || brand == "samsung" -> RomIdentity(
                 key = "oneui",
                 displayName = "Samsung OneUI",
                 versionDetail = oneui.ifBlank { Build.DISPLAY },
-                hasVendorFreezerTweak = false,
+                hasVendorFreezerTweak = true,
                 vendorFreezerActive = false,
-                vendorFreezerDesc = "",
+                vendorFreezerDesc = "关闭系统原生缓存冻结器（cached_apps_freezer），减少与 FreezerX 抢占冲突，一键恢复即还原",
             )
             honor.isNotBlank() || hw.isNotBlank() || brand in setOf("honor", "huawei") -> RomIdentity(
                 key = "magicos",
                 displayName = if (honor.isNotBlank() || brand == "honor") "MagicOS / 荣耀" else "EMUI / 华为",
                 versionDetail = honor.ifBlank { hw.ifBlank { Build.DISPLAY } },
-                hasVendorFreezerTweak = false,
+                hasVendorFreezerTweak = true,
                 vendorFreezerActive = false,
-                vendorFreezerDesc = "",
+                vendorFreezerDesc = "关闭系统原生缓存冻结冲突项（厂商私有省电仍需配合系统自启动白名单）",
             )
             flyme.isNotBlank() || brand == "meizu" -> RomIdentity(
                 key = "flyme",
                 displayName = "Flyme / 魅族",
                 versionDetail = flyme.ifBlank { Build.DISPLAY },
-                hasVendorFreezerTweak = false,
+                hasVendorFreezerTweak = true,
                 vendorFreezerActive = false,
-                vendorFreezerDesc = "",
+                vendorFreezerDesc = "关闭系统原生缓存冻结冲突项（厂商私有省电仍需配合系统自启动白名单）",
             )
             else -> RomIdentity(
                 key = "aosp",
                 displayName = "${Build.BRAND} (类原生 / 通用)",
                 versionDetail = "Android ${Build.VERSION.RELEASE}",
-                hasVendorFreezerTweak = false,
+                hasVendorFreezerTweak = true,
                 vendorFreezerActive = false,
-                vendorFreezerDesc = "",
+                vendorFreezerDesc = "关闭 Android 原生缓存冻结器（cached_apps_freezer），减少双墓碑冲突，一键恢复即还原",
             )
         }
     }
@@ -461,15 +472,28 @@ object RomDebloatManager {
     }
 
     internal fun buildPostFsDataScript(disableVendorFreezer: Boolean, romKey: String): String {
-        val vendorTweakBlock = if (disableVendorFreezer && romKey == "hyperos") {
-            """
-            if command -v resetprop >/dev/null 2>&1; then
-              resetprop -n persist.sys.powmillet.enable false 2>/dev/null
-              resetprop -n persist.sys.millet.handshake true 2>/dev/null
-            fi
-            """.trimIndent()
-        } else {
+        val vendorTweakBlock = if (!disableVendorFreezer) {
             "# Vendor freezer tweak disabled"
+        } else {
+            when (romKey) {
+                "hyperos" -> """
+                    if command -v resetprop >/dev/null 2>&1; then
+                      resetprop -n persist.sys.powmillet.enable false 2>/dev/null
+                      resetprop -n persist.sys.millet.handshake true 2>/dev/null
+                    fi
+                """.trimIndent()
+                "coloros" -> """
+                    if command -v resetprop >/dev/null 2>&1; then
+                      resetprop -n persist.sys.hans.enable false 2>/dev/null
+                    fi
+                """.trimIndent()
+                "originos" -> """
+                    if command -v resetprop >/dev/null 2>&1; then
+                      resetprop -n persist.sys.pem.freezer.enable false 2>/dev/null
+                    fi
+                """.trimIndent()
+                else -> "# Handled via cached_apps_freezer in service.sh"
+            }
         }
         return """
             #!/system/bin/sh
@@ -511,6 +535,7 @@ object RomDebloatManager {
                   done < "${'$'}GUARD_DIR/debloat_pkgs.txt"
                   rm -f "${'$'}GUARD_DIR/debloat_pkgs.txt"
                 fi
+                settings put global cached_apps_freezer default >/dev/null 2>&1 || true
               ) >/dev/null 2>&1 &
               exit 0
             fi
@@ -520,7 +545,13 @@ object RomDebloatManager {
         """.trimIndent() + "\n"
     }
 
-    internal fun buildServiceScript(): String = """
+    internal fun buildServiceScript(disableVendorFreezer: Boolean = false): String {
+        val freezerSettingsLine = if (disableVendorFreezer) {
+            "settings put global cached_apps_freezer disabled >/dev/null 2>&1 || true"
+        } else {
+            "settings put global cached_apps_freezer default >/dev/null 2>&1 || true"
+        }
+        return """
         #!/system/bin/sh
         export PATH="/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:/sbin:/system/bin:/system/xbin:/vendor/bin:${'$'}{PATH}"
         MODDIR=${'$'}{0%/*}
@@ -547,6 +578,8 @@ object RomDebloatManager {
         echo "0" > "${'$'}GUARD_DIR/.debloat_boot_count"
         sync 2>/dev/null || true
 
+        $freezerSettingsLine
+
         # Apply live list stored in /data/adb/freezerx/debloat_pkgs.txt (best-effort)
         if [ -f "${'$'}GUARD_DIR/debloat_pkgs.txt" ]; then
           while IFS= read -r pkg; do
@@ -555,6 +588,7 @@ object RomDebloatManager {
           done < "${'$'}GUARD_DIR/debloat_pkgs.txt"
         fi
     """.trimIndent() + "\n"
+    }
 
     /**
      * Dynamically builds the independent `freezerx_debloat` module (with 3-bootloop auto-rollback
@@ -592,7 +626,7 @@ object RomDebloatManager {
 
         val postFsDataSh = buildPostFsDataScript(disableVendorFreezer, rom.key)
         val pkgListStr = disablePkgs.joinToString("\n")
-        val serviceSh = buildServiceScript()
+        val serviceSh = buildServiceScript(disableVendorFreezer)
 
         // Always persist live package list for instant sync & boot consistency
         val tmpPkgList = File(context.cacheDir, "debloat_pkgs.txt").apply { writeText(pkgListStr + "\n") }
@@ -658,9 +692,9 @@ object RomDebloatManager {
             val liveRestored = parts.getOrNull(2)?.toIntOrNull() ?: 0
             return@runCatching when {
                 liveOk > 0 || liveRestored > 0 ->
-                    "已实时热同步（无需重刷模块）：即时生效停用 $liveOk 项 / 恢复 $liveRestored 项，已同步写入 ${overlayPaths.size} 项无损屏蔽"
+                    "已实时热同步（无需重刷模块）：即时停用 $liveOk 项 / 恢复 $liveRestored 项，已同步写入 ${overlayPaths.size} 项 Overlay 屏蔽"
                 else ->
-                    "已实时更新模块清单（无需重刷模块，共 ${overlayPaths.size} 项无损屏蔽），当前 ROM 拦截即时命令，重启后自动全量生效"
+                    "已实时更新模块清单（无需重刷模块，共 ${overlayPaths.size} 项 Overlay 屏蔽），重启后全量生效"
             }
         }
 
@@ -839,6 +873,7 @@ object RomDebloatManager {
               done < /data/adb/freezerx/debloat_pkgs.txt
             fi
             $reenableLines
+            settings put global cached_apps_freezer default >/dev/null 2>&1 || true
             rm -rf /data/adb/modules/freezerx_debloat /data/adb/modules_update/freezerx_debloat /data/adb/freezerx/debloat_pkgs.txt /data/adb/freezerx/.debloat_boot_count /data/adb/freezerx/.debloat_rolled_back
             sync 2>/dev/null || true
             echo OK

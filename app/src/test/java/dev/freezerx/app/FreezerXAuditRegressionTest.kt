@@ -2,6 +2,7 @@ package dev.freezerx.app
 
 import dev.freezerx.app.power.PowerMonitor
 import dev.freezerx.app.root.RomDebloatManager
+import dev.freezerx.app.update.UpdateChecker
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -77,6 +78,23 @@ class FreezerXAuditRegressionTest {
         assertTrue(service.contains("[ -f \"\$MODDIR/disable\" ] || [ -f \"\$GUARD_DIR/.debloat_rolled_back\" ]"))
         assertTrue(service.contains("if [ \"\$(getprop sys.boot_completed 2>/dev/null)\" != \"1\" ]; then\n  exit 0\nfi"))
         assertFalse("service.sh must never delete .debloat_rolled_back", service.contains("rm -f") && service.contains(".debloat_rolled_back"))
+
+        val colorosPostFs = RomDebloatManager.buildPostFsDataScript(disableVendorFreezer = true, romKey = "coloros")
+        val originosPostFs = RomDebloatManager.buildPostFsDataScript(disableVendorFreezer = true, romKey = "originos")
+        val serviceWithTweak = RomDebloatManager.buildServiceScript(disableVendorFreezer = true)
+        assertTrue(colorosPostFs.contains("persist.sys.hans.enable false"))
+        assertTrue(originosPostFs.contains("persist.sys.pem.freezer.enable false"))
+        assertTrue(serviceWithTweak.contains("cached_apps_freezer disabled"))
+    }
+
+    @Test
+    fun `update checker compares stable above beta and filters pre-releases`() {
+        assertTrue(UpdateChecker.isPreRelease("2.1.0-beta.1"))
+        assertFalse(UpdateChecker.isPreRelease("2.1.0"))
+        assertTrue(UpdateChecker.compareSemver("2.1.0", "2.1.0-beta.1") > 0)
+        assertTrue(UpdateChecker.compareSemver("2.1.0-beta.2", "2.1.0-beta.1") > 0)
+        assertTrue(UpdateChecker.compareSemver("2.1.0-rc.1", "2.1.0-beta.9") > 0)
+        assertEquals(0, UpdateChecker.compareSemver("2.1.0", "v2.1.0"))
     }
 
     @Test

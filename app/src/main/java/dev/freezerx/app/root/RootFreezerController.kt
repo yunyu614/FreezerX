@@ -1501,7 +1501,14 @@ class RootFreezerController private constructor(private val context: Context) {
                 lower.contains(".packageinstaller") ||
                 lower.startsWith("com.oplus.athena") ||
                 lower.startsWith("com.oplus.battery") ||
-                lower.startsWith("com.coloros.safecenter")
+                lower.startsWith("com.oplus.notificationmanager") ||
+                lower.startsWith("com.oplus.exsystemservice") ||
+                lower.startsWith("com.coloros.safecenter") ||
+                lower == "com.heytap.mcs" ||
+                lower == "com.xiaomi.xmsf" ||
+                lower == "com.vivo.pushservice" ||
+                lower == "com.hihonor.push" ||
+                lower == "com.huawei.android.pushagent"
         }
 
         private const val KEY_WAKE_DAY = "wake_day_key"

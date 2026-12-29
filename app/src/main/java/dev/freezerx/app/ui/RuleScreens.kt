@@ -1272,7 +1272,7 @@ fun SettingsScreen(
                 SettingsNavLine(
                     icon = Icons.Rounded.Tune,
                     title = "ROM 专属精简 & 防冲突",
-                    subtitle = "独立模块无损精简预装 · 3 次防卡米自动回滚 · 云端共建",
+                    subtitle = "独立模块精简系统预装 · 420 条红线与 3 次未开机回滚（Beta）",
                     badge = "Beta",
                     badgeColor = palette.accent,
                     showDivider = true,

@@ -561,7 +561,6 @@ fun AppRoot(
                                         openActivationEpoch++
                                         selectPage(Page.Settings)
                                     },
-                                    onOpenRomDebloat = { showRomDebloatSheet = true },
                                     onToggleSocialPush = { pkgKey, on -> rootController.setSocialPushMode(pkgKey, on) },
                                     onApplySmartPreset = { rulesMap ->
                                         channel.updateConfig { cur ->

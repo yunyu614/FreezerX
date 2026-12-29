@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -281,15 +282,27 @@ internal fun FreezerModalSheet(
     visible: Boolean,
     title: String,
     onDismiss: () -> Unit,
+    fullHeight: Boolean = false,
+    disableDragToDismiss: Boolean = false,
+    footer: (@Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     if (!visible) return
     val palette = LocalFreezerPalette.current
     val dark = LocalFreezerDark.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { target ->
+            if (disableDragToDismiss && target == androidx.compose.material3.SheetValue.Hidden) false else true
+        },
+    )
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        sheetGesturesEnabled = !disableDragToDismiss,
+        dragHandle = if (disableDragToDismiss) null else {
+            { androidx.compose.material3.BottomSheetDefaults.DragHandle() }
+        },
         containerColor = if (dark) Color(0xFF16181D) else Color(0xFFF4F5F8),
         contentColor = palette.content,
         shape = ContinuousRoundedRectangle(28.dp),
@@ -297,13 +310,19 @@ internal fun FreezerModalSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (fullHeight) Modifier.fillMaxHeight(0.92f) else Modifier)
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 12.dp, bottom = 10.dp),
+                    .padding(
+                        start = 20.dp,
+                        end = 12.dp,
+                        top = if (disableDragToDismiss) 16.dp else 0.dp,
+                        bottom = 10.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -319,11 +338,22 @@ internal fun FreezerModalSheet(
             }
             CompositionLocalProvider(LocalInsideSheet provides true) {
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (fullHeight) Modifier.weight(1f) else Modifier),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = if (footer != null) 12.dp else 28.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     content = content,
                 )
+                if (footer != null) {
+                    HorizontalDivider(color = palette.separator)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        content = footer,
+                    )
+                }
             }
         }
     }
@@ -838,40 +868,44 @@ fun TutorialBottomSheet(visible: Boolean, onDismiss: () -> Unit) {
 
     val faqs = remember {
         listOf(
-            "quickstart" to ("怎么快速上手？" to
-                "1. 主页点击「立即授权 Root」，1 秒挂载原生 eBPF 守护，无需重启。\n" +
-                "2. 在「权限管理」放行读取应用列表、电池无限制与自启动，建议一键刷入防掉模块。\n" +
-                "3. 省电方案默认「均衡省电」即可；追求极限续航可免费切「极致续航」。"),
-            "strategies" to ("应用托管 4 档策略、一键推荐与双开分身怎么用？" to
-                "• 自由运行：永不冻结。适合输入法、VPN/代理、闹钟、短信、银联 NFC 与 GKD/HMA 等工具。\n" +
-                "• 智能托管（默认）：退后台自动冻，听歌/导航/下载/通话自动豁免。\n" +
-                "• 强力省电：退后台快速冻结。适合购物、短视频、资讯与游戏。\n" +
-                "• 严格隔离：拦截自启与后台唤醒，仅手动打开运行。\n" +
-                "• 2.0 快捷操作：点「托管」右上角「批量 → 一键推荐」可按真实高频数据一键匹配本机应用；点任意应用可打开一站式单应用面板；双开/分身应用支持独立设置策略，主号保活与小号强冻互不干扰。"),
-            "social" to ("微信 / QQ 怎么做到省电又不漏消息？" to
-                "在「偏好 → 冻结策略 → 微信 / QQ 保通知专项」（Pro）或托管页点开微信/QQ 详情面板开启后，会保留微信 :push 与 QQ :MSF 消息推送通道，退后台自动冻结小程序与多余子进程，兼顾收消息与低耗电。"),
-            "deep_power" to ("2.0 深度省电引擎与能效中心怎么看？" to
-                "• 引擎开关均在「偏好 → 场景联动与安全保护」中可单独开关：含 eBPF 异步互拉拦截、息屏深度低耗、ZRAM 32MB 冷页回写、≥40°C 高温控温与可选的移动数据收紧。\n" +
-                "• 唤醒榜溯源：在能效页「唤醒榜」点开任意应用，可查看是谁唤醒了它几次，并支持一键设为「严格隔离」。\n" +
-                "• 7 日趋势与历史周期：7 日趋势点选每天柱子可查看亮/息屏均耗对比；历史周期保留所有周期汇总（应用明细保留 30 天、逐点曲线保留 48 小时），点开可查看该周期全部耗电应用。"),
-            "free_vs_pro" to ("免费版和 Pro 有什么区别？" to
-                "• 永久免费：原生 eBPF 冻结引擎、双开/分身独立策略、互拉拦截/息屏低耗/ZRAM 冷页回写、高温自动控温、均衡/极致/消息优先三大方案、基础微胶囊悬浮窗、实时功耗图表、最近 3 天历史周期复盘、本地 JSON 导入导出。\n" +
-                "• Pro 专属（新设备 7 天免费试用）：微信/QQ 保通知专项、云端一键推荐托管配置、高级微调、低电量/夜间/流量自动切极致、唤醒溯源明细、7 日续航趋势、完整 30 天历史周期、微胶囊 2.0 进阶定制与全套 6 款液态玻璃壁纸；Pro 云端 3 日快照备份为正式 Pro 专属。"),
-            "activate" to ("怎么开通 Pro？刷机或重装需要重新输码吗？" to
-                "• 支付宝打赏（通道一）：先复制本机设备码并保存收款码，付款备注务必粘贴设备码，再回软件提交订单号后 6 位；核实通过后切回激活页即可自动解锁并下发专属激活码。\n" +
-                "• 刷机/重装免输码：已采用硬件级设备码（刷机不变）+ 云端自动恢复，重装后授权 Root 并联网即可自动恢复，也可在激活页点「刷机恢复授权」。"),
-            "unbind" to ("换新手机怎么迁移激活码？" to
-                "在旧手机激活页点击「解绑激活码」（需联网，每 30 天可自助解绑换机 1 次；首次绑定 24 小时内误绑不计冷却），解绑成功后再用保存好的激活码在新机输入即可。"),
-            "cloud_backup" to ("云端 3 日备份和本地备份怎么用？" to
-                "• 本地 JSON 导入/导出永久免费，离线随时读写。\n" +
-                "• Pro 云端备份支持开启/关闭「每日自动云备份」，单条上限 128 KB，按最近 3 个有备份的日期滚动保留（同一天覆盖当天，久未操作或卸载永不自动清空），并支持单条删除或一键清空云端。"),
-            "capsule_power" to ("微胶囊 2.0 和功耗数据怎么校准？" to
-                "• 微胶囊在「偏好 → 通知栏与微胶囊监控」中免费开启，支持「居中挖孔贴合 / 左上角 / 右上角」一键预设、高温（≥42°C 红）/高耗（≥6W 橙）动态变色预警，默认横屏自动隐藏。\n" +
-                "• 双电芯快充机型如果亮屏功耗偏小一半，打开「双电芯校准 ×2」即可。"),
-            "troubleshoot" to ("漏通知、杀后台或内存显示异常怎么办？" to
-                "• 某软件漏通知：在托管页将其设为「自由运行」，或点主页「一键全部解冻」临时放行 60 秒。\n" +
-                "• 小米/OPPO/vivo 后台被杀：放行自启动与电池无限制，并刷入偏好页内置防掉模块。\n" +
-                "• 物理内存略低于标称（如 16G 显示 14.7G）是 GPU/基带开机预留，属内核真实值；点击内存卡片可查 Top 10 并一键冻结或设为强力省电。"),
+            "quickstart" to ("快速上手（3 步生效）" to
+                "1. 主页点「立即授权 Root」，1 秒挂载原生 eBPF 守护，无需重启。\n" +
+                "2. 到「权限管理」放行读取应用列表、电池无限制与自启动，并安装内置防掉模块（支持 Magisk / KernelSU / APatch）。\n" +
+                "3. 省电方案默认「均衡省电」即可；追求更长续航可免费切「极致续航」。"),
+            "strategies" to ("应用托管 4 档策略、一键推荐与双开分身" to
+                "• 自由运行：不冻结。适合输入法、VPN/代理、闹钟、短信、NFC 支付与 GKD/HMA 等工具。\n" +
+                "• 智能托管（默认）：退后台自动冻结，听歌、语音/视频通话、导航与下载自动豁免。\n" +
+                "• 强力省电：退后台快速冻结，适合购物、短视频、资讯与游戏。\n" +
+                "• 严格隔离：拦截自启与链式互拉唤醒，仅手动打开运行。\n" +
+                "• 快捷操作：托管页右上角「批量 → 一键推荐」可自动匹配常用方案；双开/分身支持独立设策略，主号与分身互不干扰。"),
+            "social" to ("微信 / QQ 如何兼顾省电与不漏消息？" to
+                "• 在「偏好 → 冻结策略 → 微信/QQ 保通知专项」（Pro）或单应用面板开启后，系统保留微信 :push 与 QQ :MSF 通道，退后台仅冻结主进程、小程序与冗余子进程。\n" +
+                "• 守护进程内置 oom_adj ≥ 250 保护，语音/视频通话与后台音乐播放期间不会误冻。"),
+            "capsule_power" to ("微胶囊悬浮窗与功耗校准怎么用？" to
+                "• 在「偏好 → 监控、通知栏与微胶囊」开启。支持单独开微胶囊而不挂常驻通知栏，后台照常实时同步功耗、温度与已冻数。\n" +
+                "• 默认全屏横屏自动隐藏、切回竖屏瞬时恢复，且低于系统触控遮挡阈值不拦截弹窗点击；支持 ≥42°C 红 / ≥6W 橙预警。\n" +
+                "• 双电芯串联快充机型若亮屏功耗偏小一半，开启「双电芯校准 ×2」；系统自动识别 80% 旁路充电状态。"),
+            "deep_power" to ("能效中心与深度省电引擎怎么看？" to
+                "• 偏好页「场景联动与安全保护」可独立开关：eBPF 互拉拦截、息屏深度低耗、ZRAM 冷页回写、≥40°C 高温控温及移动数据收紧。\n" +
+                "• 唤醒榜：点开任意应用可查看唤醒来源与次数，并一键设为「严格隔离」。\n" +
+                "• 周期与趋势：支持夜间 Deep Doze 完整息屏统计；7 日趋势对比每日亮/息屏均耗，历史周期保留 30 天应用明细与 48 小时逐点曲线。"),
+            "debloat" to ("ROM 专属精简与防冲突（Beta）怎么用？" to
+                "• 入口在「偏好 → ROM 专属精简 & 防冲突 (Beta)」，采用独立模块 freezerx_debloat（与守护模块隔离），首次安装后后续增减勾选支持实时热同步，无需重刷模块。\n" +
+                "• 内置 420 条核心保护红线与替代应用校验（未装替代浏览器/相册/文件管理/日历时自动锁定）；「关闭自带冻结冲突项」采用内存级属性/系统开关，不删改原厂分区。\n" +
+                "• 防砖兜底：内置 3 次未开机自动回滚（自动禁用模块、移除屏蔽并恢复已停用包）；随时可点「一键恢复全部」。属 Beta 实验功能，操作前请先备份重要数据。"),
+            "free_vs_pro" to ("免费版与 Pro 的功能区别" to
+                "• 永久免费：原生 eBPF 冻结引擎、双开分身独立策略、互拉拦截/息屏低耗/ZRAM 回写/高温控温、三大省电方案、本地 ROM 精简与热同步/防回滚/匿名上报、基础微胶囊、实时功耗图表、近 3 天历史周期、本地 JSON 导入导出。\n" +
+                "• Pro 专属（新设备 7 天试用）：微信/QQ 保通知专项、云端一键推荐与 ROM 规则云端热更新、高级微调、低电量/夜间/流量自动切极致、唤醒溯源明细、7 日趋势、完整 30 天历史周期、微胶囊进阶定制、6 款液态玻璃壁纸；云端 3 日备份为正式 Pro 专属。"),
+            "activate_backup" to ("激活 Pro、刷机恢复、换机解绑与云备份" to
+                "• 开通 Pro：在激活页复制设备码，付款备注粘贴设备码，提交订单号后 6 位，核实后自动解锁并下发激活码。\n" +
+                "• 刷机免输码：采用硬件级设备码，重装授权 Root 联网即可自动恢复，或点「刷机恢复授权」。\n" +
+                "• 换机解绑：旧机激活页点「解绑激活码」（每 30 天自助 1 次，首次绑定 24 小时内误绑不计冷却），再在新机输入激活码。\n" +
+                "• 云备份：Pro 支持每日自动备份，单条上限 128 KB，按最近 3 个有备份日期滚动保留，卸载不会自动清空，可手动删单条或清空。"),
+            "troubleshoot" to ("漏通知、杀后台与异常自救" to
+                "• 某软件漏通知：在托管页设为「自由运行」，或点主页「一键全部解冻」临时放行 60 秒。\n" +
+                "• 小米/一加/OPPO/vivo 后台被杀：放行自启动与电池无限制，并安装内置防掉模块（守护进程会主动解冻 FreezerX 自身）。\n" +
+                "• 精简后若遇卡开机：强制重启 3 次触发自动回滚，或开机按音量键进 Magisk / KernelSU 安全模式禁用 freezerx_debloat 模块即可恢复。\n" +
+                "• 内存显示略低于标称（如 16G 显示 14.7G）为 GPU/基带硬件预留，属内核真实值。"),
         )
     }
 

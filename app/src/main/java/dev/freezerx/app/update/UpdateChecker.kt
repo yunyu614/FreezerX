@@ -27,7 +27,7 @@ object UpdateChecker {
     private const val PREF = "freezerx_update"
     private const val KEY_LAST_CHECK = "last_check_ts"
     private const val KEY_IGNORED_VER = "ignored_version"
-    private const val AUTO_CHECK_INTERVAL_MS = 24L * 3_600_000L
+    private const val AUTO_CHECK_INTERVAL_MS = 4L * 3_600_000L
 
     @Volatile
     private var dismissedThisSession: String? = null
@@ -68,22 +68,33 @@ object UpdateChecker {
         val curName = currentVersionName(context)
         val curCode = currentVersionCode(context)
 
-        val remote = fetchFromVersionJson(PRIMARY_VERSION_JSON)
-            ?: fetchFromVersionJson(PAGES_VERSION_JSON)
-            ?: fetchFromGitHubReleases()
-            ?: return@withContext if (force) {
-                Result.failure(IllegalStateException("暂时无法连接更新服务器，请稍后再试"))
-            } else {
-                // Do not record KEY_LAST_CHECK on network failure so the next resume retries immediately.
-                Result.success(null)
-            }
+        // Query all stable update sources and pick the highest stable release so a stale version.json
+        // never hides a newer GitHub stable release. Beta / pre-release builds are intentionally excluded.
+        val candidates = listOfNotNull(
+            fetchFromVersionJson(PRIMARY_VERSION_JSON),
+            fetchFromVersionJson(PAGES_VERSION_JSON),
+            fetchFromGitHubReleases(),
+        ).filter { !isPreRelease(it.versionName) }
+
+        val remote = candidates.maxWithOrNull(
+            compareBy<UpdateInfo>({ it }, Comparator { a, b ->
+                val cmp = compareSemver(a.versionName, b.versionName)
+                if (cmp != 0) cmp else a.versionCode.compareTo(b.versionCode)
+            }),
+        ) ?: return@withContext if (force) {
+            Result.failure(IllegalStateException("暂时无法连接更新服务器，请稍后再试"))
+        } else {
+            // Do not record KEY_LAST_CHECK on network failure so the next resume retries immediately.
+            Result.success(null)
+        }
 
         prefs.edit().putLong(KEY_LAST_CHECK, now).apply()
 
-        val isNewer = if (remote.versionCode > 0 && curCode > 0) {
-            remote.versionCode > curCode || compareSemver(remote.versionName, curName) > 0
-        } else {
-            compareSemver(remote.versionName, curName) > 0
+        val semverCmp = compareSemver(remote.versionName, curName)
+        val isNewer = when {
+            semverCmp > 0 -> true
+            semverCmp < 0 -> false
+            else -> remote.versionCode > curCode && curCode > 0
         }
         if (!isNewer) return@withContext Result.success(null)
 
@@ -151,16 +162,50 @@ object UpdateChecker {
         }
     }
 
+    internal fun isPreRelease(version: String): Boolean {
+        val clean = version.trim().removePrefix("v").removePrefix("V")
+        return '-' in clean && clean.substringAfter('-').isNotBlank()
+    }
+
+    /**
+     * Full SemVer comparison supporting pre-release suffixes:
+     * e.g. 2.1.0-alpha.1 < 2.1.0-beta.1 < 2.1.0-beta.2 < 2.1.0-rc.1 < 2.1.0 (stable).
+     */
     internal fun compareSemver(a: String, b: String): Int {
-        val pa = a.removePrefix("v").split('.').map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
-        val pb = b.removePrefix("v").split('.').map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+        val cleanA = a.trim().removePrefix("v").removePrefix("V")
+        val cleanB = b.trim().removePrefix("v").removePrefix("V")
+        val baseA = cleanA.substringBefore('-')
+        val baseB = cleanB.substringBefore('-')
+        val preA = cleanA.substringAfter('-', "")
+        val preB = cleanB.substringAfter('-', "")
+
+        val pa = baseA.split('.').map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+        val pb = baseB.split('.').map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
         val len = maxOf(pa.size, pb.size)
         for (i in 0 until len) {
             val va = pa.getOrElse(i) { 0 }
             val vb = pb.getOrElse(i) { 0 }
             if (va != vb) return va.compareTo(vb)
         }
-        return 0
+        // Stable release (no pre-release suffix) is ALWAYS newer than any pre-release of the same base version.
+        if (preA.isEmpty() && preB.isEmpty()) return 0
+        if (preA.isEmpty()) return 1
+        if (preB.isEmpty()) return -1
+
+        fun preRank(pre: String): Pair<Int, Int> {
+            val lower = pre.lowercase()
+            val stage = when {
+                lower.startsWith("alpha") -> 1
+                lower.startsWith("beta") -> 2
+                lower.startsWith("rc") -> 3
+                else -> 0
+            }
+            val num = lower.filter(Char::isDigit).toIntOrNull() ?: 0
+            return stage to num
+        }
+        val (sa, na) = preRank(preA)
+        val (sb, nb) = preRank(preB)
+        return if (sa != sb) sa.compareTo(sb) else na.compareTo(nb)
     }
 
     /**
