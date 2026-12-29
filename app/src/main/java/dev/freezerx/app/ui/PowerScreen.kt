@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -94,6 +95,7 @@ fun PowerScreen(
     var subTab by rememberSaveable { mutableStateOf(PowerSubTab.APP_POWER) }
     var inspectedCycle by remember { mutableStateOf<ChargeCycleRecord?>(null) }
 
+    val now = System.currentTimeMillis()
     val latestSampleTs = power.recentSamples.lastOrNull()?.timestamp ?: 0L
     var samples by remember { mutableStateOf<List<dev.freezerx.app.power.PowerSample>>(emptyList()) }
     var slices by remember { mutableStateOf<List<dev.freezerx.app.power.AppUsageSlice>>(emptyList()) }
