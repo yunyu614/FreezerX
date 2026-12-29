@@ -691,6 +691,11 @@ fun AppRoot(
             RomDebloatModalSheet(
                 visible = showRomDebloatSheet,
                 rootController = rootController,
+                hasProAccess = licenseState.hasProAccess,
+                onOpenActivation = {
+                    openActivationEpoch++
+                    selectPage(Page.Settings)
+                },
                 onDismiss = { showRomDebloatSheet = false },
             )
 

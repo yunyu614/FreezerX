@@ -43,6 +43,8 @@ import kotlinx.coroutines.withContext
 fun RomDebloatModalSheet(
     visible: Boolean,
     rootController: RootFreezerController,
+    hasProAccess: Boolean = false,
+    onOpenActivation: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -63,7 +65,12 @@ fun RomDebloatModalSheet(
         statusMsg = null
         scope.launch {
             val res = withContext(Dispatchers.IO) {
-                RomDebloatManager.scanDevice(context, rootController, forceCloudRefresh = forceCloud)
+                RomDebloatManager.scanDevice(
+                    context = context,
+                    root = rootController,
+                    allowCloud = hasProAccess,
+                    forceCloudRefresh = forceCloud && hasProAccess,
+                )
             }
             scan = res
             val saved = RomDebloatManager.getSavedSelection(context)
@@ -190,10 +197,21 @@ fun RomDebloatModalSheet(
                     LiquidActionButton(
                         compact = true,
                         enabled = !busy && !loading,
-                        onClick = { runScan(forceCloud = true) },
+                        onClick = {
+                            if (!hasProAccess) {
+                                onDismiss()
+                                onOpenActivation()
+                            } else {
+                                runScan(forceCloud = true)
+                            }
+                        },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("刷新云端库", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            if (hasProAccess) "刷新云端库" else "云端库 · Pro",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
                     }
                 }
             }
@@ -367,7 +385,11 @@ fun RomDebloatModalSheet(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        if (busy) "正在生成并刷入独立模块…" else "应用精简模块（已选 ${selectedPkgs.size} 项）",
+                        when {
+                            busy -> if (current.moduleInstalled) "正在实时同步精简清单…" else "正在首次安装精简底座模块…"
+                            current.moduleInstalled -> "实时同步增减（无需重刷模块 · 已选 ${selectedPkgs.size} 项）"
+                            else -> "首次安装精简模块（已选 ${selectedPkgs.size} 项）"
+                        },
                         fontWeight = FontWeight.SemiBold,
                     )
                 }

@@ -437,6 +437,8 @@ fun SettingsScreen(
     RomDebloatModalSheet(
         visible = activeSheet == SettingsSheetTarget.ROM_DEBLOAT,
         rootController = rootController,
+        hasProAccess = licenseState.hasProAccess,
+        onOpenActivation = { activeSheet = SettingsSheetTarget.ACTIVATION },
         onDismiss = { activeSheet = SettingsSheetTarget.NONE },
     )
 

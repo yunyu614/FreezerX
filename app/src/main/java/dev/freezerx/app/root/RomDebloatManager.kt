@@ -153,18 +153,18 @@ object RomDebloatManager {
         }
     }
 
-    private fun loadRulesJson(context: Context, forceCloudRefresh: Boolean): Pair<JSONObject, String> {
+    private fun loadRulesJson(context: Context, allowCloud: Boolean, forceCloudRefresh: Boolean): Pair<JSONObject, String> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
         val cached = prefs.getString(KEY_CLOUD_CACHE, null)
         val cachedTs = prefs.getLong(KEY_CLOUD_TS, 0L)
 
-        if (forceCloudRefresh || cached.isNullOrBlank() || now - cachedTs > CACHE_TTL_MS) {
+        if (allowCloud && (forceCloudRefresh || cached.isNullOrBlank() || now - cachedTs > CACHE_TTL_MS)) {
             runCatching {
                 val conn = (URL(CLOUD_RULES_URL).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 5_000
                     readTimeout = 6_000
-                    setRequestProperty("User-Agent", "FreezerX-Debloat/2.1.0-beta.1")
+                    setRequestProperty("User-Agent", "FreezerX-Debloat/2.1.0-beta.3")
                 }
                 try {
                     if (conn.responseCode == 200) {
@@ -175,7 +175,7 @@ object RomDebloatManager {
                                 .putString(KEY_CLOUD_CACHE, text)
                                 .putLong(KEY_CLOUD_TS, now)
                                 .apply()
-                            return parsed to "云端最新规则"
+                            return parsed to "云端最新规则 (Pro)"
                         }
                     }
                 } finally {
@@ -184,12 +184,12 @@ object RomDebloatManager {
             }
         }
 
-        if (!cached.isNullOrBlank()) {
-            runCatching { return JSONObject(cached) to "云端缓存规则" }
+        if (allowCloud && !cached.isNullOrBlank()) {
+            runCatching { return JSONObject(cached) to "云端缓存规则 (Pro)" }
         }
 
         val bundled = context.assets.open("debloat/debloat_rules.json").bufferedReader().use { it.readText() }
-        return JSONObject(bundled) to "App 内置规则"
+        return JSONObject(bundled) to "App 本地内置规则"
     }
 
     private fun resolveOverlayDir(sourceDir: String?): String? {
@@ -219,9 +219,14 @@ object RomDebloatManager {
         return have
     }
 
-    fun scanDevice(context: Context, root: RootFreezerController, forceCloudRefresh: Boolean = false): ScanResult {
+    fun scanDevice(
+        context: Context,
+        root: RootFreezerController,
+        allowCloud: Boolean = false,
+        forceCloudRefresh: Boolean = false,
+    ): ScanResult {
         val rom = detectRom(root)
-        val (doc, sourceLabel) = loadRulesJson(context, forceCloudRefresh)
+        val (doc, sourceLabel) = loadRulesJson(context, allowCloud = allowCloud, forceCloudRefresh = forceCloudRefresh)
         val rulesVersion = doc.optString("version", "2026.12.29")
 
         val redline = HashSet<String>(RootFreezerController.CORE_SYSTEM_BLOCKLIST)
@@ -357,50 +362,23 @@ object RomDebloatManager {
         selectedItems: List<DebloatEntry>,
         disableVendorFreezer: Boolean,
     ): Result<String> = runCatching {
+        val prevSelection = getSavedSelection(context)
         val safeItems = selectedItems.filter { it.lockedReason == null && !RootFreezerController.isCoreProtected(it.packageName) }
-        saveSelection(context, safeItems.map { it.packageName }.toSet(), disableVendorFreezer)
+        val nextSelection = safeItems.map { it.packageName }.toSet()
+        saveSelection(context, nextSelection, disableVendorFreezer)
 
         val overlayPaths = safeItems.mapNotNull { it.overlayTargetDir }.distinct().sorted()
         val disablePkgs = safeItems.map { it.packageName }.distinct().sorted()
-        if (overlayPaths.isEmpty() && disablePkgs.isEmpty() && !disableVendorFreezer) {
+        val removedPkgs = (prevSelection - nextSelection).sorted()
+        if (overlayPaths.isEmpty() && disablePkgs.isEmpty() && !disableVendorFreezer && removedPkgs.isEmpty()) {
             error("请至少勾选 1 项精简内容或关闭厂商自带墓碑")
         }
 
-        val moduleProp = """
-            id=freezerx_debloat
-            name=FreezerX ROM Debloat & Guard
-            version=2.1.0-beta.1
-            versionCode=201
-            author=yunyu614
-            description=Systemless ROM debloat (${safeItems.size} items) + anti-conflict vendor freezer tweak with 3-bootloop auto-rollback watchdog.
-        """.trimIndent() + "\n"
-
-        val replaceBlock = overlayPaths.joinToString("\n")
-        val customizeSh = """
-            #!/system/bin/sh
-            SKIPUNZIP=0
-            SKIPMOUNT=${if (overlayPaths.isEmpty()) 1 else 0}
-            PROPFILE=false
-            POSTFSDATA=true
-            LATESTARTSERVICE=true
-
-            REPLACE="
-            $replaceBlock
-            "
-
-            ui_print "- FreezerX ROM Debloat & Guard (Beta)"
-            ui_print "- Overlay targets: ${overlayPaths.size}, Vendor tweak: ${if (disableVendorFreezer) "ON" else "OFF"}"
-            ui_print "- 3-bootloop auto-rollback watchdog enabled."
-
-            if type set_perm_recursive >/dev/null 2>&1; then
-              set_perm_recursive "${'$'}MODPATH" 0 0 0755 0644
-              set_perm "${'$'}MODPATH/post-fs-data.sh" 0 0 0755
-              set_perm "${'$'}MODPATH/service.sh" 0 0 0755
-            else
-              chmod 0755 "${'$'}MODPATH" "${'$'}MODPATH/post-fs-data.sh" "${'$'}MODPATH/service.sh" 2>/dev/null
-              chmod 0644 "${'$'}MODPATH/module.prop" 2>/dev/null
-            fi
-        """.trimIndent() + "\n"
+        // Check if base module `freezerx_debloat` is ALREADY installed so we can hot-sync live
+        // without re-flashing the module zip!
+        val modAlreadyInstalled = root.runRootCommand(
+            "[ -f /data/adb/modules/freezerx_debloat/module.prop ] && [ ! -f /data/adb/modules/freezerx_debloat/remove ] && echo 1 || echo 0",
+        ).trim() == "1"
 
         val vendorTweakBlock = if (disableVendorFreezer && rom.key == "hyperos") {
             """
@@ -456,10 +434,108 @@ object RomDebloatManager {
             echo "0" > /data/adb/freezerx/.debloat_boot_count
             rm -f /data/adb/freezerx/.debloat_rolled_back
 
-            # Fallback pm disable-user for packages outside standard overlay paths (best-effort)
-            for pkg in $pkgListStr; do
-              pm disable-user --user 0 "${'$'}pkg" >/dev/null 2>&1 || true
-            done
+            # Apply live list stored in /data/adb/freezerx/debloat_pkgs.txt (best-effort)
+            if [ -f /data/adb/freezerx/debloat_pkgs.txt ]; then
+              while IFS= read -r pkg; do
+                [ -z "${'$'}pkg" ] && continue
+                pm disable-user --user 0 "${'$'}pkg" >/dev/null 2>&1 || true
+              done < /data/adb/freezerx/debloat_pkgs.txt
+            fi
+        """.trimIndent() + "\n"
+
+        // Always persist live package list for instant sync & boot consistency
+        val tmpPkgList = File(context.cacheDir, "debloat_pkgs.txt").apply { writeText(pkgListStr + "\n") }
+        val livePmCmds = buildString {
+            for (pkg in disablePkgs) {
+                appendLine("if pm disable-user --user 0 '$pkg' >/dev/null 2>&1; then am force-stop '$pkg' >/dev/null 2>&1 || true; LIVE_OK=$((LIVE_OK + 1)); fi")
+            }
+            for (pkg in removedPkgs) {
+                appendLine("if pm enable '$pkg' >/dev/null 2>&1; then LIVE_RESTORED=$((LIVE_RESTORED + 1)); fi")
+            }
+        }
+
+        if (modAlreadyInstalled) {
+            // LIVE HOT-SYNC PATH: update /data/adb/modules/freezerx_debloat in place — ZERO re-flashing!
+            val stageDir = File(context.cacheDir, "freezerx_debloat_live").apply {
+                deleteRecursively()
+                mkdirs()
+            }
+            File(stageDir, "post-fs-data.sh").writeText(postFsDataSh)
+            File(stageDir, "service.sh").writeText(serviceSh)
+            for (rp in overlayPaths) {
+                val f = File(stageDir, "${rp.removePrefix("/")}/.replace")
+                f.parentFile?.mkdirs()
+                f.writeText("")
+            }
+            val liveScript = """
+                DST=/data/adb/modules/freezerx_debloat
+                STAGE='${stageDir.absolutePath}'
+                mkdir -p /data/adb/freezerx "${'$'}DST"
+                rm -f "${'$'}DST/disable" "${'$'}DST/remove" /data/adb/freezerx/.debloat_rolled_back
+                cp -f '${tmpPkgList.absolutePath}' /data/adb/freezerx/debloat_pkgs.txt
+                rm -rf "${'$'}DST/system"
+                [ -d "${'$'}STAGE/system" ] && cp -af "${'$'}STAGE/system" "${'$'}DST/system"
+                cp -f "${'$'}STAGE/post-fs-data.sh" "${'$'}DST/post-fs-data.sh"
+                cp -f "${'$'}STAGE/service.sh" "${'$'}DST/service.sh"
+                chmod 0755 "${'$'}DST/post-fs-data.sh" "${'$'}DST/service.sh"
+                (chcon -R u:object_r:adb_data_file:s0 "${'$'}DST" 2>/dev/null || true)
+                echo "0" > /data/adb/freezerx/.debloat_boot_count
+                LIVE_OK=0
+                LIVE_RESTORED=0
+                $livePmCmds
+                echo "HOTSYNC:${'$'}LIVE_OK:${'$'}LIVE_RESTORED"
+            """.trimIndent()
+            val out = root.runRootCommand(liveScript)
+            stageDir.deleteRecursively()
+            tmpPkgList.delete()
+            val line = out.lineSequence().lastOrNull { it.startsWith("HOTSYNC:") }
+                ?: error("实时同步失败：$out")
+            val parts = line.split(':')
+            val liveOk = parts.getOrNull(1)?.toIntOrNull() ?: 0
+            val liveRestored = parts.getOrNull(2)?.toIntOrNull() ?: 0
+            return@runCatching when {
+                liveOk > 0 || liveRestored > 0 ->
+                    "已实时热同步（无需重刷模块）：即时生效停用 $liveOk 项 / 恢复 $liveRestored 项，已同步写入 ${overlayPaths.size} 项无损屏蔽"
+                else ->
+                    "已实时更新模块清单（无需重刷模块，共 ${overlayPaths.size} 项无损屏蔽），当前 ROM 拦截即时命令，重启后自动全量生效"
+            }
+        }
+
+        // FIRST-TIME INSTALL PATH: build & install `freezerx_debloat` base module once
+        val moduleProp = """
+            id=freezerx_debloat
+            name=FreezerX ROM Debloat & Guard
+            version=2.1.0-beta.3
+            versionCode=203
+            author=yunyu614
+            description=Systemless ROM debloat (${safeItems.size} items) + anti-conflict vendor freezer tweak with 3-bootloop auto-rollback watchdog.
+        """.trimIndent() + "\n"
+
+        val replaceBlock = overlayPaths.joinToString("\n")
+        val customizeSh = """
+            #!/system/bin/sh
+            SKIPUNZIP=0
+            SKIPMOUNT=${if (overlayPaths.isEmpty()) 1 else 0}
+            PROPFILE=false
+            POSTFSDATA=true
+            LATESTARTSERVICE=true
+
+            REPLACE="
+            $replaceBlock
+            "
+
+            ui_print "- FreezerX ROM Debloat & Guard (Beta)"
+            ui_print "- Overlay targets: ${overlayPaths.size}, Vendor tweak: ${if (disableVendorFreezer) "ON" else "OFF"}"
+            ui_print "- 3-bootloop auto-rollback watchdog enabled."
+
+            if type set_perm_recursive >/dev/null 2>&1; then
+              set_perm_recursive "${'$'}MODPATH" 0 0 0755 0644
+              set_perm "${'$'}MODPATH/post-fs-data.sh" 0 0 0755
+              set_perm "${'$'}MODPATH/service.sh" 0 0 0755
+            else
+              chmod 0755 "${'$'}MODPATH" "${'$'}MODPATH/post-fs-data.sh" "${'$'}MODPATH/service.sh" 2>/dev/null
+              chmod 0644 "${'$'}MODPATH/module.prop" 2>/dev/null
+            fi
         """.trimIndent() + "\n"
 
         val updateBinary = """
@@ -511,6 +587,8 @@ object RomDebloatManager {
         val installScript = """
             ZIP=/data/local/tmp/FreezerX-debloat.zip
             STAGE='${stageDir.absolutePath}'
+            mkdir -p /data/adb/freezerx
+            cp -f '${tmpPkgList.absolutePath}' /data/adb/freezerx/debloat_pkgs.txt
             cp -f '${tmpZip.absolutePath}' "${'$'}ZIP" && chmod 644 "${'$'}ZIP"
             INSTALLED=""
 
@@ -553,16 +631,23 @@ object RomDebloatManager {
 
             rm -f "${'$'}ZIP" /data/adb/freezerx/.debloat_rolled_back
             echo "0" > /data/adb/freezerx/.debloat_boot_count
-            [ -n "${'$'}INSTALLED" ] && echo "OK:${'$'}INSTALLED"
+            LIVE_OK=0
+            LIVE_RESTORED=0
+            $livePmCmds
+            [ -n "${'$'}INSTALLED" ] && echo "OK:${'$'}INSTALLED:${'$'}LIVE_OK"
         """.trimIndent()
 
         val out = root.runRootCommand(installScript)
         stageDir.deleteRecursively()
         tmpZip.delete()
+        tmpPkgList.delete()
         if (out.isBlank()) error("Root 权限未就绪")
-        val mode = out.lineSequence().lastOrNull { it.startsWith("OK:") }?.removePrefix("OK:")
+        val okLine = out.lineSequence().lastOrNull { it.startsWith("OK:") }
             ?: error("刷入失败：$out")
-        "已通过 $mode 写入独立模块 freezerx_debloat（${overlayPaths.size} 项无损屏蔽，含 3 次防卡米自动回滚），重启生效"
+        val parts = okLine.split(':')
+        val mode = parts.getOrNull(1).orEmpty()
+        val liveOk = parts.getOrNull(2)?.toIntOrNull() ?: 0
+        "已通过 $mode 首次安装底座模块 freezerx_debloat（${overlayPaths.size} 项屏蔽，即时生效 $liveOk 项，含 3 次防卡米自动回滚）；后续增减应用无需再刷模块！"
     }
 
     /** Completely removes `freezerx_debloat` and re-enables any pm-disabled packages. */

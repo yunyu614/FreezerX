@@ -816,6 +816,12 @@ class RootFreezerController private constructor(private val context: Context) {
                   sleep 1
                 fi
                 cat /data/adb/freezerx/daemon.log 2>/dev/null | tail -n 3
+                # Exempt FreezerX itself from aggressive OEM background throttling (OPPO ColorOS / vivo OriginOS)
+                # so status-bar notification and micro-capsule stay live without needing manual refresh.
+                dumpsys deviceidle whitelist +dev.freezerx.app >/dev/null 2>&1 || true
+                am set-standby-bucket dev.freezerx.app active >/dev/null 2>&1 || true
+                cmd appops set dev.freezerx.app RUN_IN_BACKGROUND allow >/dev/null 2>&1 || true
+                cmd appops set dev.freezerx.app RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true
                 """.trimIndent(),
             )
             // Persist & sync 7-day trial anchor outside /data/data so uninstall+reinstall cannot reset trial.
@@ -1084,7 +1090,7 @@ class RootFreezerController private constructor(private val context: Context) {
 
         PowerMonitor.get(context).updateBatteryHealth(cycleCount, chargeFull, chargeDesign)
         val nowMs = System.currentTimeMillis()
-        if (nowMs - lastPowerIngestAt >= 30_000L) {
+        if (lastPowerIngestAt == 0L || nowMs - lastPowerIngestAt >= 30_000L) {
             lastPowerIngestAt = nowMs
             val csvFile = File("/data/adb/freezerx/power_samples.csv")
             if (csvFile.canRead()) {

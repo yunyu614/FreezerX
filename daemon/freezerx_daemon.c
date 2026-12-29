@@ -257,10 +257,11 @@ static bool g_cached_screen_on = true;
 static int64_t g_last_wakefulness_check = 0;
 static int64_t g_last_dumpsys_check = 0;
 
-static bool check_sysfs_backlight(bool *out_on)
+static bool check_sysfs_backlight(bool *out_on, int *out_brightness)
 {
     char buf[32];
     bool saw_any = false, any_on = false;
+    int max_br = 0;
     DIR *bd = opendir("/sys/class/backlight");
     if (bd) {
         struct dirent *be;
@@ -269,8 +270,10 @@ static bool check_sysfs_backlight(bool *out_on)
             char p[256];
             snprintf(p, sizeof(p), "/sys/class/backlight/%.180s/brightness", be->d_name);
             if (read_file_str(p, buf, sizeof(buf))) {
+                int v = atoi(buf);
                 saw_any = true;
-                if (atoi(buf) > 0) { any_on = true; break; }
+                if (v > max_br) max_br = v;
+                if (v > 0) { any_on = true; }
             }
         }
         closedir(bd);
@@ -285,14 +288,19 @@ static bool check_sysfs_backlight(bool *out_on)
                 char p[256];
                 snprintf(p, sizeof(p), "/sys/class/leds/%.180s/brightness", le->d_name);
                 if (read_file_str(p, buf, sizeof(buf))) {
+                    int v = atoi(buf);
                     saw_any = true;
-                    if (atoi(buf) > 0) { any_on = true; break; }
+                    if (v > max_br) max_br = v;
+                    if (v > 0) { any_on = true; }
                 }
             }
             closedir(ld);
         }
     }
-    if (saw_any) *out_on = any_on;
+    if (saw_any) {
+        *out_on = any_on;
+        if (out_brightness) *out_brightness = max_br;
+    }
     return saw_any;
 }
 
@@ -317,15 +325,20 @@ static bool is_screen_on(void)
         }
     }
 
-    /* 2. Zero-fork sysfs backlight/leds fallback when app service is not running */
+    /* 2. Zero-fork sysfs backlight fallback.
+     *    NOTE: On OLED devices with AOD (e.g. vivo X300 / ColorOS / HyperOS), brightness stays
+     *    low (1..40) while Dozing! Only trust backlight directly when brightness == 0 or > 40. */
     bool sysfs_on = false;
-    if (check_sysfs_backlight(&sysfs_on)) {
-        g_cached_screen_on = sysfs_on;
-        return g_cached_screen_on;
+    int sysfs_br = 0;
+    if (check_sysfs_backlight(&sysfs_on, &sysfs_br)) {
+        if (!sysfs_on || sysfs_br > 40) {
+            g_cached_screen_on = sysfs_on;
+            return g_cached_screen_on;
+        }
     }
 
-    /* 3. Rate-limited (<= once per 30s) dumpsys power fallback only if both above unavailable */
-    if (now - g_last_dumpsys_check >= 30000) {
+    /* 3. Rate-limited dumpsys power verification (handles AOD/Dozing accurately on vivo/OPPO/MTK) */
+    if (now - g_last_dumpsys_check >= 15000) {
         g_last_dumpsys_check = now;
         FILE *fp = popen("dumpsys power 2>/dev/null | grep -m1 'mWakefulness='", "r");
         if (fp) {
