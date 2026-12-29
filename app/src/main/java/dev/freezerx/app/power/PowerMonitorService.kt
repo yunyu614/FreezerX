@@ -37,9 +37,24 @@ class PowerMonitorService : Service() {
         runCatching { nm.notify(NOTIFY_ID, buildNotification(monitor.state.value)) }
     }
 
+    private var lastTickAt = 0L
+    private var lastTickCharging: Boolean? = null
+
     private val ticker = object : Runnable {
         override fun run() {
+            val now = System.currentTimeMillis()
+            val gap = if (lastTickAt > 0L) now - lastTickAt else 0L
+            lastTickAt = now
+            // After deep sleep or OEM freeze gap, ingest daemon CSV first so unplug / overnight stats sync
+            // even without opening the app UI.
+            if (gap > 45_000L) {
+                runCatching { monitor.ingestDaemonPowerLog() }
+            }
             val sample = monitor.sampleNow()
+            if (lastTickCharging != null && lastTickCharging != sample.charging) {
+                runCatching { monitor.ingestDaemonPowerLog() }
+            }
+            lastTickCharging = sample.charging
             val st = monitor.state.value
             nm.notify(NOTIFY_ID, buildNotification(st))
             val delay = if (sample.screenOn) 3_000L else 30_000L

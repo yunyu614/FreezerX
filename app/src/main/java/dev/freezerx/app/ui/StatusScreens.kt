@@ -271,12 +271,9 @@ fun OverviewScreen(
                 }
             }
         } else {
-            items(topMemApps, key = { "memtop:${it.first.packageName}" }) { (app, rssKb) ->
-                val appLabel = remember(app.packageName) {
-                    runCatching {
-                        overviewCtx.packageManager.getApplicationLabel(overviewCtx.packageManager.getApplicationInfo(app.packageName, 0)).toString()
-                    }.getOrDefault(app.packageName)
-                }
+            items(topMemApps, key = { "memtop:${it.first.uid}:${it.first.packageName}" }) { (app, rssKb) ->
+                val rawLabel = rememberAppLabel(app.packageName)
+                val appLabel = if (app.userId > 0) "$rawLabel (分身)" else rawLabel
                 val isFrozen = app.state == EngineState.FROZEN
                 LiquidGlassCard(radius = 20.dp, contentPadding = 14.dp) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {

@@ -1156,10 +1156,11 @@ class RootFreezerController private constructor(private val context: Context) {
 
         if (appsArr != null) {
             for (i in 0 until appsArr.length()) {
-                val o = appsArr.getJSONObject(i)
-                val uid = o.getInt("uid")
-                val pkg = o.getString("pkg")
-                val stateStr = o.getString("state")
+                val o = appsArr.optJSONObject(i) ?: continue
+                val uid = o.optInt("uid", -1)
+                val pkg = o.optString("pkg", "")
+                if (uid < 0 || pkg.isBlank()) continue
+                val stateStr = o.optString("state", "ACTIVE")
                 val procs = o.optInt("procs", 1)
                 val frozenCnt = o.optInt("frozen", 0)
                 val rssKb = o.optLong("rssKb", -1L)

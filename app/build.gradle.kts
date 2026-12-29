@@ -25,7 +25,7 @@ android {
         minSdk = 31
         targetSdk = 36
         versionCode = 211
-        versionName = "2.1.1-beta.1"
+        versionName = "2.1.1"
     }
 
     val envKeystorePath = providers.environmentVariable("FREEZERX_KEYSTORE_PATH").orNull

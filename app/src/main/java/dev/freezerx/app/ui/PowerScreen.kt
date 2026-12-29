@@ -413,7 +413,7 @@ fun PowerScreen(
                 if (wakeLeaderboard.isEmpty()) {
                     item { EmptyPowerHint("暂无 eBPF 同步 Binder 唤醒记录，应用被冻结并触发唤醒后将显示。") }
                 } else {
-                    items(wakeLeaderboard.take(20), key = { "wake:${it.packageName}" }) { item ->
+                    items(wakeLeaderboard.distinctBy { it.packageName }.take(20), key = { "wake:${it.packageName}" }) { item ->
                         WakeLeaderboardRow(
                             item = item,
                             hasProAccess = hasProAccess,
@@ -459,7 +459,7 @@ fun PowerScreen(
                 if (visibleCycles.isEmpty()) {
                     item { EmptyPowerHint("拔掉充电器后会自动开始记录本次充放电周期。") }
                 } else {
-                    items(visibleCycles, key = { it.id }) { cycle ->
+                    items(visibleCycles, key = { "cycle:${it.id}:${it.startTs}" }) { cycle ->
                         LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp, onClick = { inspectedCycle = cycle }) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {

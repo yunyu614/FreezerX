@@ -141,34 +141,38 @@ class PowerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
     }
 
     fun insertSample(s: PowerSample) {
-        val cv = ContentValues().apply {
-            put("ts", s.timestamp)
-            put("level", s.level)
-            put("power_mw", s.powerMw)
-            put("current_ma", s.currentMa)
-            put("voltage_mv", s.voltageMv)
-            put("temp_dc", s.tempDeciC)
-            put("screen_on", if (s.screenOn) 1 else 0)
-            put("charging", if (s.charging) 1 else 0)
-            put("fg_pkg", s.foregroundPackage)
-            put("frozen_count", s.frozenCount)
+        runCatching {
+            val cv = ContentValues().apply {
+                put("ts", s.timestamp)
+                put("level", s.level)
+                put("power_mw", s.powerMw)
+                put("current_ma", s.currentMa)
+                put("voltage_mv", s.voltageMv)
+                put("temp_dc", s.tempDeciC)
+                put("screen_on", if (s.screenOn) 1 else 0)
+                put("charging", if (s.charging) 1 else 0)
+                put("fg_pkg", s.foregroundPackage)
+                put("frozen_count", s.frozenCount)
+            }
+            writableDatabase.insertWithOnConflict("samples", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         }
-        writableDatabase.insertWithOnConflict("samples", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     fun insertSlice(slice: AppUsageSlice) {
-        val cv = ContentValues().apply {
-            put("start_ts", slice.startTs)
-            put("end_ts", slice.endTs)
-            put("pkg", slice.packageName)
-            put("energy_mwh", slice.energyMwh)
-            put("avg_power_mw", slice.avgPowerMw)
-            put("avg_temp_dc", slice.avgTempDeciC)
+        runCatching {
+            val cv = ContentValues().apply {
+                put("start_ts", slice.startTs)
+                put("end_ts", slice.endTs)
+                put("pkg", slice.packageName)
+                put("energy_mwh", slice.energyMwh)
+                put("avg_power_mw", slice.avgPowerMw)
+                put("avg_temp_dc", slice.avgTempDeciC)
+            }
+            writableDatabase.insert("app_slices", null, cv)
         }
-        writableDatabase.insert("app_slices", null, cv)
     }
 
-    fun saveCycle(c: ChargeCycleRecord): Long {
+    fun saveCycle(c: ChargeCycleRecord): Long = runCatching {
         val cv = ContentValues().apply {
             put("start_ts", c.startTs)
             put("end_ts", c.endTs)
@@ -180,13 +184,13 @@ class PowerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             put("screen_off_mwh", c.screenOffMwh)
             put("max_temp_dc", c.maxTempDeciC)
         }
-        return if (c.id > 0) {
+        if (c.id > 0) {
             writableDatabase.update("cycles", cv, "id = ?", arrayOf(c.id.toString()))
             c.id
         } else {
             writableDatabase.insert("cycles", null, cv)
         }
-    }
+    }.getOrDefault(c.id)
 
     fun querySamples(fromTs: Long, toTs: Long = Long.MAX_VALUE, maxPoints: Int = 360): List<PowerSample> {
         val all = ArrayList<PowerSample>()

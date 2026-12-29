@@ -630,7 +630,12 @@ class PowerMonitor private constructor(private val context: Context) {
         val tempDeciC = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 300) ?: 300
         val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_DISCHARGING)
             ?: BatteryManager.BATTERY_STATUS_DISCHARGING
-        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+        val plugged = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        // Include EXTRA_PLUGGED != 0 so 80% charge-limit / bypass charging stays "charging"
+        // while plugged in, and transitions cleanly true -> false the instant the cable is unplugged.
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL ||
+            plugged != 0
 
         val snap = ClientChannel.get().snapshot.value
         val screenOn = powerManager?.isInteractive ?: (snap?.screenOn != false)
@@ -662,14 +667,27 @@ class PowerMonitor private constructor(private val context: Context) {
         val prevTs = lastSampleTs
         val rawGapMs = if (prevTs in 1 until now) now - prevTs else 0L
         val intervalScreenOn = lastSampleScreenOn ?: screenOn
-        val intervalCharging = lastSampleCharging ?: charging
+        val prevKnownCharging = lastSampleCharging
+            ?: if (prefs.contains(KEY_LAST_LIVE_CHARGING)) prefs.getBoolean(KEY_LAST_LIVE_CHARGING, charging) else charging
+        val intervalCharging = prevKnownCharging
+        val unpluggedNow = prevKnownCharging && !charging
+        if (lastSampleCharging != charging) {
+            prefs.edit().putBoolean(KEY_LAST_LIVE_CHARGING, charging).apply()
+        }
         lastSampleTs = now
         lastSampleScreenOn = screenOn
         lastSampleCharging = charging
         lastSample = sample
         ensureCycleLoaded()
 
-        if (rawGapMs in 1..120_000L) {
+        if (unpluggedNow) {
+            // Proactively reset discharge cycle on unplug even if OEM (vivo PEM / ColorOS Athena)
+            // delayed or dropped ACTION_POWER_DISCONNECTED while the UI app was closed.
+            finalizeCurrentSlice(now)
+            startNewCycle(pct, tempDeciC, now)
+            // Also sync cachedCycles head immediately so notification & UI reflect 0m at once.
+            cachedCycles = currentCycle?.let { listOf(it) + cachedCycles.filter { c -> c.id != it.id } } ?: cachedCycles
+        } else if (rawGapMs in 1..120_000L) {
             // Normal contiguous sampling: credit to the state that held during [prevTs, now]
             // and mark this exact interval as live-covered.
             val lastInterval = liveCoveredIntervals.lastOrNull()
@@ -910,6 +928,7 @@ class PowerMonitor private constructor(private val context: Context) {
         private const val KEY_LAST_DAEMON_TS = "last_daemon_power_ts"
         private const val KEY_LAST_DAEMON_CHARGING = "last_daemon_charging"
         private const val KEY_LAST_DAEMON_SCREEN_ON = "last_daemon_screen_on"
+        private const val KEY_LAST_LIVE_CHARGING = "last_live_charging"
         private const val KEY_UNIT_UA = "current_unit_is_ua_v2"
         private const val KEY_UNIT_UA_LOCKED = "current_unit_ua_locked"
         private const val STANDBY_ALERT_MW = 850

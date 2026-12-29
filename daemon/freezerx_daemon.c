@@ -133,6 +133,9 @@ static int g_fg_uid = -1;
 static uint64_t g_blocked_total = 0;
 static int g_reclaim_supported = -1; /* -1=unknown, 0=no, 1=yes */
 static bool g_has_pending_freeze = false;
+#define MAX_PENDING_RECLAIM 32
+static char g_pending_reclaim[MAX_PENDING_RECLAIM][256];
+static int g_pending_reclaim_count = 0;
 
 static void on_sig(int sig) { (void)sig; g_stop = 1; }
 
@@ -1275,12 +1278,15 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
                 if (m->frozen_since_ms == 0) m->frozen_since_ms = now;
                 state = "FROZEN";
                 frozen_apps_total++;
-                /* Gentle ZRAM cold-page reclaim once per freeze cycle after 30s if RSS >= 150 MB */
+                /* Queue ZRAM cold-page reclaim once per freeze cycle after 30s if RSS >= 150 MB;
+                 * executed AFTER releasing g_state_mu so ebpf_wake_thread is never delayed. */
                 if (g_cfg.zram_reclaim && !m->reclaimed_this_freeze &&
                     total_rss >= 153600L && (now - m->frozen_since_ms) >= 30000LL) {
-                    for (int j = 0; j < g_proc_count; j++) {
+                    for (int j = 0; j < g_proc_count && g_pending_reclaim_count < MAX_PENDING_RECLAIM; j++) {
                         if (g_procs[j].uid == m->uid && g_procs[j].frozen && g_procs[j].rss_kb >= 65536L) {
-                            try_reclaim_cgroup_cold_pages(g_procs[j].cg_path);
+                            snprintf(g_pending_reclaim[g_pending_reclaim_count],
+                                     sizeof(g_pending_reclaim[0]), "%s", g_procs[j].cg_path);
+                            g_pending_reclaim_count++;
                         }
                     }
                     m->reclaimed_this_freeze = true;
@@ -1397,11 +1403,16 @@ int main(void)
         if (screen_changed || now - last_tick >= tick_interval) {
             last_tick = now;
             pthread_mutex_lock(&g_state_mu);
+            g_pending_reclaim_count = 0;
             load_config();
             load_managed_uids();
             scan_cgroup_procs();
             evaluate_and_write_status(screen_on, charging);
+            int reclaim_n = g_pending_reclaim_count;
             pthread_mutex_unlock(&g_state_mu);
+            for (int r = 0; r < reclaim_n; r++) {
+                try_reclaim_cgroup_cold_pages(g_pending_reclaim[r]);
+            }
         }
         if (now - last_power >= (screen_on ? 5000 : 30000)) {
             last_power = now;

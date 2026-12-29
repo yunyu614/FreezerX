@@ -171,15 +171,16 @@ fun RomDebloatModalSheet(
         )
     }
 
+    val footerScan = scan
     FreezerModalSheet(
         visible = visible,
         title = "ROM 专属精简 & 防冲突 (Beta)",
         onDismiss = { if (!busy) onDismiss() },
         fullHeight = true,
         disableDragToDismiss = true,
-        footer = if (!loading && scan != null) {
+        footer = if (!loading && footerScan != null) {
             {
-                val current = scan!!
+                val current = footerScan
                 LiquidActionButton(
                     enabled = !busy,
                     prominent = true,
@@ -292,7 +293,7 @@ fun RomDebloatModalSheet(
             return@FreezerModalSheet
         }
 
-        val current = scan!!
+        val current = scan ?: return@FreezerModalSheet
 
         // 1. ROM Detection & Safety Guard Card
         item(key = "debloat-header") {
@@ -461,7 +462,7 @@ fun RomDebloatModalSheet(
             }
 
             if (expanded) {
-                items(entries, key = { "deb-${it.packageName}" }) { entry ->
+                items(entries.distinctBy { it.packageName.lowercase() }, key = { "deb-${it.packageName.lowercase()}" }) { entry ->
                     val locked = entry.lockedReason != null
                     val checked = !locked && entry.packageName in selectedPkgs
                     Surface(
