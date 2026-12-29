@@ -76,12 +76,10 @@ object UpdateChecker {
             fetchFromGitHubReleases(),
         ).filter { !isPreRelease(it.versionName) }
 
-        val remote = candidates.maxWithOrNull(
-            compareBy<UpdateInfo>({ it }, Comparator { a, b ->
-                val cmp = compareSemver(a.versionName, b.versionName)
-                if (cmp != 0) cmp else a.versionCode.compareTo(b.versionCode)
-            }),
-        ) ?: return@withContext if (force) {
+        val remote = candidates.maxWithOrNull { a, b ->
+            val cmp = compareSemver(a.versionName, b.versionName)
+            if (cmp != 0) cmp else a.versionCode.compareTo(b.versionCode)
+        } ?: return@withContext if (force) {
             Result.failure(IllegalStateException("暂时无法连接更新服务器，请稍后再试"))
         } else {
             // Do not record KEY_LAST_CHECK on network failure so the next resume retries immediately.
