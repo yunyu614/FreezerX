@@ -705,6 +705,7 @@ fun AppsScreen(
     bottomPadding: Dp = 112.dp,
     onReloadApps: () -> Unit = {},
     onOpenActivation: () -> Unit = {},
+    onOpenRomDebloat: () -> Unit = {},
     onToggleSocialPush: (String, Boolean) -> Unit = { _, _ -> },
     onApplySmartPreset: (Map<String, AppRule>) -> Unit = {},
     update: ((ModuleConfig) -> ModuleConfig) -> Boolean,
@@ -1382,6 +1383,60 @@ fun AppsScreen(
                     contentPadding = PaddingValues(bottom = bottomPadding),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    if (mode == AppTabMode.ALL_APPS && needle.isEmpty() && !batchMode) {
+                        item(key = "rom-debloat-hero") {
+                            LiquidGlassCard(
+                                radius = 22.dp,
+                                contentPadding = 14.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(ContinuousRoundedRectangle(22.dp))
+                                    .clickable { onOpenRomDebloat() },
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                "ROM 专属精简 & 防冲突",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = palette.content,
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = palette.accent.copy(alpha = 0.16f),
+                                            ) {
+                                                Text(
+                                                    "Beta",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = palette.accent,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.height(3.dp))
+                                        Text(
+                                            "独立模块无损屏蔽无用系统预装 · 3 次防卡米自动回滚",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = palette.secondaryContent,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "进入 ›",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.accent,
+                                    )
+                                }
+                            }
+                        }
+                    }
                     items(displayed, key = { "${it.userId}:${it.packageName}" }) { app ->
                         val rKey = ruleKeyOf(app)
                         val isSysOrOem = dev.freezerx.app.root.RootFreezerController.isOemOrSystemPackage(app.packageName, app.isSystem)

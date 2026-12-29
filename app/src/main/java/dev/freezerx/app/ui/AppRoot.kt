@@ -308,6 +308,7 @@ fun AppRoot(
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var showHelperUpdatePrompt by remember { mutableStateOf(false) }
+    var showRomDebloatSheet by remember { mutableStateOf(false) }
     var confirmThawAll by remember { mutableStateOf(false) }
     var scrollToTopEpochs by remember { mutableStateOf<Map<Page, Int>>(emptyMap()) }
     var appsFilterSignal by remember { mutableStateOf<Pair<Int, AppCategoryFilter?>>(0 to null) }
@@ -522,6 +523,7 @@ fun AppRoot(
                                         openActivationEpoch++
                                         selectPage(Page.Settings)
                                     },
+                                    onOpenRomDebloat = { showRomDebloatSheet = true },
                                     onSetIsolatedPackage = { pkg ->
                                         channel.updateConfig { cur ->
                                             val next = cur.rules.toMutableMap()
@@ -555,6 +557,7 @@ fun AppRoot(
                                         openActivationEpoch++
                                         selectPage(Page.Settings)
                                     },
+                                    onOpenRomDebloat = { showRomDebloatSheet = true },
                                     onToggleSocialPush = { pkgKey, on -> rootController.setSocialPushMode(pkgKey, on) },
                                     onApplySmartPreset = { rulesMap ->
                                         channel.updateConfig { cur ->
@@ -679,6 +682,13 @@ fun AppRoot(
                     .widthIn(max = 420.dp)
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 12.dp),
+            )
+
+            // Flagship ROM Debloat & Anti-Conflict Sheet (Beta)
+            RomDebloatModalSheet(
+                visible = showRomDebloatSheet,
+                rootController = rootController,
+                onDismiss = { showRomDebloatSheet = false },
             )
 
             // One-time v2.0.0 helper module update prompt (shown once after upgrading to v2.0.0)

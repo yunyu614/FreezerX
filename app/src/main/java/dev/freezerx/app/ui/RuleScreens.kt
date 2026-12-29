@@ -104,6 +104,7 @@ private enum class SettingsSheetTarget {
     SOCIAL_PUSH,
     APPEARANCE,
     HELPER_MODULE,
+    ROM_DEBLOAT,
     MONITORING,
     SCENE_SAFETY,
     PERMISSIONS,
@@ -431,6 +432,13 @@ fun SettingsScreen(
             }
         }
     }
+
+    // Sheet: ROM Debloat & Anti-Conflict (Beta)
+    RomDebloatModalSheet(
+        visible = activeSheet == SettingsSheetTarget.ROM_DEBLOAT,
+        rootController = rootController,
+        onDismiss = { activeSheet = SettingsSheetTarget.NONE },
+    )
 
     // Sheet: Monitoring & Micro-Capsule Overlay
     FreezerModalSheet(
@@ -1253,6 +1261,15 @@ fun SettingsScreen(
                     badgeColor = if (helperInstalled) palette.success else palette.accent,
                     showDivider = true,
                     onClick = { activeSheet = SettingsSheetTarget.HELPER_MODULE },
+                )
+                SettingsNavLine(
+                    icon = Icons.Rounded.Tune,
+                    title = "ROM 专属精简 & 防冲突",
+                    subtitle = "独立模块无损精简预装 · 3 次防卡米自动回滚 · 云端共建",
+                    badge = "Beta",
+                    badgeColor = palette.accent,
+                    showDivider = true,
+                    onClick = { activeSheet = SettingsSheetTarget.ROM_DEBLOAT },
                 )
                 SettingsNavLine(
                     icon = Icons.Rounded.NotificationsActive,

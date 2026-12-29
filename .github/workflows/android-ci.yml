@@ -59,6 +59,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          EXTRA_FLAGS=""
+          case "${GITHUB_REF_NAME}" in
+            *beta*|*alpha*|*rc*) EXTRA_FLAGS="--prerelease" ;;
+          esac
           gh release create "${GITHUB_REF_NAME}" dist/*.apk \
             --title "FreezerX ${GITHUB_REF_NAME}" \
+            ${EXTRA_FLAGS} \
             --generate-notes
