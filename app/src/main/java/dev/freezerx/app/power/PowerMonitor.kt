@@ -91,10 +91,27 @@ class PowerMonitor private constructor(private val context: Context) {
     private var lastSampleTs = 0L
 
     @Volatile
-    private var lastLiveSampleStartTs = 0L
+    private var lastSampleScreenOn: Boolean? = null
 
     @Volatile
-    private var lastAppCycleTs = 0L
+    private var lastSample: PowerSample? = null
+
+    /** Exact [start, end] intervals already credited by live sampleNow(), so Deep Doze gaps are never swallowed. */
+    private val liveCoveredIntervals = ArrayDeque<Pair<Long, Long>>()
+
+    private val syncListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+
+    fun addSyncListener(listener: () -> Unit) {
+        if (!syncListeners.contains(listener)) syncListeners += listener
+    }
+
+    fun removeSyncListener(listener: () -> Unit) {
+        syncListeners.remove(listener)
+    }
+
+    private fun notifySyncListeners() {
+        for (l in syncListeners) runCatching { l() }
+    }
 
     @Volatile
     private var currentCycle: ChargeCycleRecord? = null
@@ -126,24 +143,24 @@ class PowerMonitor private constructor(private val context: Context) {
                 try {
                     when (action) {
                         Intent.ACTION_POWER_DISCONNECTED -> {
-                            sampleNow()
+                            sampleNow(force = true)
                             startNewCycle()
-                            sampleNow()
+                            sampleNow(force = true)
                         }
                         Intent.ACTION_POWER_CONNECTED -> {
                             finalizeCurrentSlice(System.currentTimeMillis())
-                            sampleNow()
+                            sampleNow(force = true)
                         }
                         Intent.ACTION_SCREEN_OFF -> {
                             finalizeCurrentSlice(System.currentTimeMillis())
                             highStandbySince = 0L
                             dev.freezerx.app.root.RootFreezerController.get(context).notifyScreenState(false)
-                            sampleNow()
+                            sampleNow(force = true)
                         }
                         Intent.ACTION_SCREEN_ON -> {
                             highStandbySince = 0L
                             dev.freezerx.app.root.RootFreezerController.get(context).notifyScreenState(true)
-                            sampleNow()
+                            sampleNow(force = true)
                         }
                         else -> sampleNow()
                     }
@@ -210,10 +227,10 @@ class PowerMonitor private constructor(private val context: Context) {
         var maxTs = lastIngested
         var prevTs = lastIngested
         var prevCharging = prefs.getBoolean(KEY_LAST_DAEMON_CHARGING, false)
+        var prevScreenOn: Boolean? = null
         var cycle = currentCycle
         var cycleChanged = false
-        val liveStart = lastLiveSampleStartTs
-        val appActiveCutoff = lastAppCycleTs
+        val coveredSnapshot = liveCoveredIntervals.toList()
         val uidPkgCache = HashMap<Int, String?>()
         val pm = context.packageManager
 
@@ -272,9 +289,11 @@ class PowerMonitor private constructor(private val context: Context) {
                         null
                     }
 
-                    // Skip samples that overlap with live in-app sampling window to avoid duplicate rows & double-counting.
-                    val overlappedWithLiveApp = liveStart > 0L && appActiveCutoff > 0L &&
-                        ts in (liveStart - 5_000L)..(appActiveCutoff + 5_000L)
+                    // Skip ONLY samples that fall inside an exact interval already credited by live sampleNow(),
+                    // so overnight Deep Doze gaps are 100% preserved and credited to screenOffMs!
+                    val overlappedWithLiveApp = coveredSnapshot.any { (s, e) ->
+                        ts in (s - 3_000L)..(e + 3_000L)
+                    }
                     if (!overlappedWithLiveApp) {
                         db.insertSample(
                             PowerSample(
@@ -309,7 +328,8 @@ class PowerMonitor private constructor(private val context: Context) {
                             cycle = fresh.copy(id = newId)
                             cycleChanged = true
                         } else if (!charging && prevTs in 1 until ts) {
-                            val gapMs = (ts - prevTs).coerceAtMost(180_000L)
+                            val gapMs = (ts - prevTs).coerceAtMost(600_000L)
+                            val intervalScreenOn = prevScreenOn ?: screenOn
                             if (gapMs > 0L) {
                                 val base = cycle ?: run {
                                     val fresh = ChargeCycleRecord(
@@ -327,20 +347,20 @@ class PowerMonitor private constructor(private val context: Context) {
                                     val newId = db.saveCycle(fresh)
                                     fresh.copy(id = newId)
                                 }
-                                val effPowerMw = if (!screenOn) powerMw.coerceIn(0, 4_500) else powerMw.coerceAtLeast(0)
+                                val effPowerMw = if (!intervalScreenOn) powerMw.coerceIn(0, 4_500) else powerMw.coerceAtLeast(0)
                                 val energyMwh = effPowerMw * (gapMs / 3_600_000.0)
                                 cycle = base.copy(
                                     endTs = maxOf(base.endTs, ts),
                                     endLevel = level,
-                                    screenOnMs = base.screenOnMs + if (screenOn) gapMs else 0L,
-                                    screenOffMs = base.screenOffMs + if (!screenOn) gapMs else 0L,
-                                    screenOnMwh = base.screenOnMwh + if (screenOn) energyMwh else 0.0,
-                                    screenOffMwh = base.screenOffMwh + if (!screenOn) energyMwh else 0.0,
+                                    screenOnMs = base.screenOnMs + if (intervalScreenOn) gapMs else 0L,
+                                    screenOffMs = base.screenOffMs + if (!intervalScreenOn) gapMs else 0L,
+                                    screenOnMwh = base.screenOnMwh + if (intervalScreenOn) energyMwh else 0.0,
+                                    screenOffMwh = base.screenOffMwh + if (!intervalScreenOn) energyMwh else 0.0,
                                     maxTempDeciC = maxOf(base.maxTempDeciC, tempDeciC),
                                 )
                                 cycleChanged = true
 
-                                if (screenOn && !fgPkg.isNullOrBlank()) {
+                                if (intervalScreenOn && !fgPkg.isNullOrBlank()) {
                                     if (slicePkg != fgPkg || (sliceEndTs > 0L && ts - sliceEndTs > 120_000L)) {
                                         flushDaemonSlice()
                                         slicePkg = fgPkg
@@ -362,6 +382,7 @@ class PowerMonitor private constructor(private val context: Context) {
 
                     prevTs = ts
                     prevCharging = charging
+                    prevScreenOn = screenOn
                     if (ts > maxTs) maxTs = ts
                 }
                 flushDaemonSlice()
@@ -384,6 +405,7 @@ class PowerMonitor private constructor(private val context: Context) {
                 historyCycles = cycles,
                 dailyTrends = trends,
             )
+            notifySyncListeners()
         }
         if (maxTs > lastIngested) {
             prefs.edit()
@@ -548,8 +570,12 @@ class PowerMonitor private constructor(private val context: Context) {
 
     /** Takes one battery measurement, updates cycle & app slice integrals, and refreshes state. */
     @Synchronized
-    fun sampleNow(): PowerSample {
+    fun sampleNow(force: Boolean = false): PowerSample {
         val now = System.currentTimeMillis()
+        val cached = lastSample
+        if (!force && cached != null && now - lastSampleTs in 0 until 1_200L) {
+            return cached
+        }
         val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: 0
         val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100)?.takeIf { it > 0 } ?: 100
@@ -586,15 +612,30 @@ class PowerMonitor private constructor(private val context: Context) {
         )
         db.insertSample(sample)
 
-        val deltaMs = if (lastSampleTs in 1 until now) (now - lastSampleTs).coerceAtMost(120_000L) else 0L
-        if (lastLiveSampleStartTs == 0L) lastLiveSampleStartTs = now
+        val prevTs = lastSampleTs
+        val rawGapMs = if (prevTs in 1 until now) now - prevTs else 0L
+        val intervalScreenOn = lastSampleScreenOn ?: screenOn
         lastSampleTs = now
-        lastAppCycleTs = now
+        lastSampleScreenOn = screenOn
+        lastSample = sample
 
-        if (deltaMs > 0) {
-            updateCycle(now, pct, powerMw, tempDeciC, screenOn, charging, deltaMs)
-            updateAppSlice(now, fgPkg, powerMw, tempDeciC, screenOn, charging, deltaMs)
+        if (rawGapMs in 1..120_000L) {
+            // Normal contiguous sampling: credit to the state that held during [prevTs, now]
+            // and mark this exact interval as live-covered.
+            val lastInterval = liveCoveredIntervals.lastOrNull()
+            if (lastInterval != null && prevTs <= lastInterval.second + 5_000L) {
+                liveCoveredIntervals[liveCoveredIntervals.lastIndex] = lastInterval.first to now
+            } else {
+                liveCoveredIntervals.addLast(prevTs to now)
+                if (liveCoveredIntervals.size > 256) liveCoveredIntervals.removeFirst()
+            }
+            updateCycle(now, pct, powerMw, tempDeciC, intervalScreenOn, charging, rawGapMs)
+            updateAppSlice(now, fgPkg, powerMw, tempDeciC, intervalScreenOn, charging, rawGapMs)
             checkStandbyAnomaly(now, powerMw, screenOn, charging, snap)
+        } else if (rawGapMs > 120_000L) {
+            // Deep Doze / app suspension gap: leave [prevTs, now] UNCOVERED so daemon CSV ingestion
+            // accurately integrates the full overnight screen-off duration & energy!
+            finalizeCurrentSlice(now)
         } else if (currentCycle == null) {
             startNewCycle(pct, tempDeciC, now)
         }
@@ -631,6 +672,7 @@ class PowerMonitor private constructor(private val context: Context) {
             historyCycles = cachedCycles,
             dailyTrends = cachedTrends,
         )
+        notifySyncListeners()
         return sample
     }
 

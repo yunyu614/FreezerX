@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
@@ -84,6 +85,8 @@ fun RomDebloatModalSheet(
         }
     }
 
+    val grouped = remember(scan?.items) { scan?.items?.groupBy { it.categoryKey }.orEmpty() }
+
     FreezerModalSheet(
         visible = visible,
         title = "ROM 专属精简 & 防冲突 (Beta)",
@@ -103,7 +106,6 @@ fun RomDebloatModalSheet(
         }
 
         val current = scan!!
-        val grouped = current.items.groupBy { it.categoryKey }
 
         // 1. ROM Detection & Safety Guard Card
         item(key = "debloat-header") {
@@ -216,16 +218,19 @@ fun RomDebloatModalSheet(
             val selectable = entries.filter { it.lockedReason == null }
             val chosenCount = selectable.count { it.packageName in selectedPkgs }
 
-            item(key = "cat-$catKey") {
-                LiquidGlassCard(radius = 20.dp, contentPadding = 14.dp) {
+            item(key = "cat-hdr-$catKey") {
+                Surface(
+                    shape = ContinuousRoundedRectangle(18.dp),
+                    color = palette.elevatedBackground.copy(alpha = if (palette.isDark) 0.78f else 0.90f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(ContinuousRoundedRectangle(12.dp))
                             .clickable {
                                 expandedCats = if (expanded) expandedCats - catKey else expandedCats + catKey
                             }
-                            .padding(vertical = 4.dp),
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
@@ -254,67 +259,72 @@ fun RomDebloatModalSheet(
                             }
                         }
                     }
+                }
+            }
 
-                    if (expanded) {
-                        Spacer(Modifier.height(6.dp))
-                        entries.forEachIndexed { idx, entry ->
-                            if (idx > 0) HorizontalDivider(color = palette.separator)
-                            val locked = entry.lockedReason != null
-                            val checked = !locked && entry.packageName in selectedPkgs
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = !locked && !busy) {
-                                        selectedPkgs = if (checked) selectedPkgs - entry.packageName else selectedPkgs + entry.packageName
-                                    }
-                                    .padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Checkbox(
-                                    checked = checked,
-                                    enabled = !locked && !busy,
-                                    onCheckedChange = { on ->
-                                        selectedPkgs = if (on) selectedPkgs + entry.packageName else selectedPkgs - entry.packageName
-                                    },
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            entry.label,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            color = if (locked) palette.secondaryContent else palette.content,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        val isSafe = entry.tier == "safe"
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = (if (isSafe) palette.success else Color(0xFFFF9F0A)).copy(alpha = 0.15f),
-                                        ) {
-                                            Text(
-                                                if (isSafe) "安全" else "进阶",
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (isSafe) palette.success else Color(0xFFFF9F0A),
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                            )
-                                        }
-                                    }
+            if (expanded) {
+                items(entries, key = { "deb-${it.packageName}" }) { entry ->
+                    val locked = entry.lockedReason != null
+                    val checked = !locked && entry.packageName in selectedPkgs
+                    Surface(
+                        shape = ContinuousRoundedRectangle(14.dp),
+                        color = palette.elevatedBackground.copy(alpha = if (palette.isDark) 0.62f else 0.78f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !locked && !busy) {
+                                selectedPkgs = if (checked) selectedPkgs - entry.packageName else selectedPkgs + entry.packageName
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                enabled = !locked && !busy,
+                                onCheckedChange = { on ->
+                                    selectedPkgs = if (on) selectedPkgs + entry.packageName else selectedPkgs - entry.packageName
+                                },
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        entry.packageName,
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = palette.secondaryContent,
+                                        entry.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (locked) palette.secondaryContent else palette.content,
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
-                                    entry.lockedReason?.let { reason ->
+                                    Spacer(Modifier.width(6.dp))
+                                    val isSafe = entry.tier == "safe"
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = (if (isSafe) palette.success else Color(0xFFFF9F0A)).copy(alpha = 0.15f),
+                                    ) {
                                         Text(
-                                            reason,
-                                            fontSize = 11.sp,
-                                            color = Color(0xFFFF9F0A),
+                                            if (isSafe) "安全" else "进阶",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isSafe) palette.success else Color(0xFFFF9F0A),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                         )
                                     }
+                                }
+                                Text(
+                                    entry.packageName,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = palette.secondaryContent,
+                                )
+                                entry.lockedReason?.let { reason ->
+                                    Text(
+                                        reason,
+                                        fontSize = 11.sp,
+                                        color = Color(0xFFFF9F0A),
+                                    )
                                 }
                             }
                         }

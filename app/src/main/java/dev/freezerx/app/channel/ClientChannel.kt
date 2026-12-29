@@ -92,6 +92,19 @@ class ClientChannel private constructor(private val context: Context) {
 
     private var lastStatusSequence = -1L
     private var lastLogSequence = -1L
+    private val snapshotListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+
+    fun addSnapshotListener(listener: () -> Unit) {
+        if (!snapshotListeners.contains(listener)) snapshotListeners += listener
+    }
+
+    fun removeSnapshotListener(listener: () -> Unit) {
+        snapshotListeners.remove(listener)
+    }
+
+    private fun notifySnapshotListeners() {
+        for (l in snapshotListeners) runCatching { l() }
+    }
 
     /** Handles one call from the module. Runs on a Binder thread. */
     fun onModuleCall(request: IpcEnvelope): IpcEnvelope? = try {
@@ -134,6 +147,7 @@ class ClientChannel private constructor(private val context: Context) {
         if (newLogs.isNotEmpty()) {
             logRecords.value = (logRecords.value + newLogs).takeLast(MAX_LOG_RECORDS)
         }
+        notifySnapshotListeners()
     }
 
     /** Sends a command to the Root controller (if active) and also to LSPosed if loaded. */

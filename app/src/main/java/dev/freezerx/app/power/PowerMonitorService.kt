@@ -28,6 +28,15 @@ class PowerMonitorService : Service() {
     private lateinit var monitor: PowerMonitor
     private lateinit var nm: NotificationManager
 
+    private val syncCallback: () -> Unit = {
+        handler.removeCallbacks(notifyRefresh)
+        handler.postDelayed(notifyRefresh, 250L)
+    }
+
+    private val notifyRefresh = Runnable {
+        runCatching { nm.notify(NOTIFY_ID, buildNotification(monitor.state.value)) }
+    }
+
     private val ticker = object : Runnable {
         override fun run() {
             val sample = monitor.sampleNow()
@@ -45,6 +54,8 @@ class PowerMonitorService : Service() {
         monitor = PowerMonitor.get(this)
         nm = getSystemService(NotificationManager::class.java)
         ensureChannel()
+        monitor.addSyncListener(syncCallback)
+        ClientChannel.get().addSnapshotListener(syncCallback)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -65,6 +76,9 @@ class PowerMonitorService : Service() {
     }
 
     override fun onDestroy() {
+        monitor.removeSyncListener(syncCallback)
+        ClientChannel.get().removeSnapshotListener(syncCallback)
+        handler.removeCallbacks(notifyRefresh)
         handler.removeCallbacks(ticker)
         workerThread.quitSafely()
         if (!monitor.state.value.overlayEnabled) {

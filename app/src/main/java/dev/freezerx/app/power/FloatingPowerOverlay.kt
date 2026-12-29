@@ -208,6 +208,15 @@ object FloatingPowerOverlay {
         }
     }
 
+    private val syncCallback: () -> Unit = { refreshNow() }
+
+    /** Immediately refreshes micro-capsule text on the main thread when PowerMonitor or ClientChannel updates. */
+    fun refreshNow() {
+        if (view == null) return
+        handler.removeCallbacks(updater)
+        handler.post(updater)
+    }
+
     fun show(context: Context): Boolean {
         if (!Settings.canDrawOverlays(context)) return false
         val ctx = context.applicationContext
@@ -217,6 +226,8 @@ object FloatingPowerOverlay {
         }
         if (view != null) return true
         appContext = ctx
+        PowerMonitor.get(ctx).addSyncListener(syncCallback)
+        ClientChannel.get().addSnapshotListener(syncCallback)
         val manager = ctx.getSystemService(WindowManager::class.java) ?: return false
         wm = manager
         val cfg = loadConfig(ctx)
@@ -272,6 +283,10 @@ object FloatingPowerOverlay {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             handler.post { hide() }
             return
+        }
+        appContext?.let { ctx ->
+            runCatching { PowerMonitor.get(ctx).removeSyncListener(syncCallback) }
+            runCatching { ClientChannel.get().removeSnapshotListener(syncCallback) }
         }
         handler.removeCallbacks(updater)
         val tv = view ?: return

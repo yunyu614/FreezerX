@@ -141,6 +141,8 @@ object AppVisualCache {
         }.getOrDefault(packageName)
     }
 
+    fun peekIcon(packageName: String): ImageBitmap? = icons[packageName]
+
     fun iconOf(pm: PackageManager, packageName: String): ImageBitmap? {
         icons[packageName]?.let { return it }
         return runCatching {
@@ -165,11 +167,13 @@ object AppVisualCache {
 fun AppIconBadge(packageName: String, label: String, size: Dp = 40.dp) {
     val context = LocalContext.current
     val palette = LocalFreezerPalette.current
-    var bitmap by remember(packageName) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(packageName) {
-        bitmap = withContext(Dispatchers.IO) { AppVisualCache.iconOf(context.packageManager, packageName) }
+    var bitmap by remember(packageName) { mutableStateOf(AppVisualCache.peekIcon(packageName)) }
+    if (bitmap == null) {
+        LaunchedEffect(packageName) {
+            bitmap = withContext(Dispatchers.IO) { AppVisualCache.iconOf(context.packageManager, packageName) }
+        }
     }
-    val shape = ContinuousRoundedRectangle((size.value * 0.26f).dp)
+    val shape = remember(size) { ContinuousRoundedRectangle((size.value * 0.26f).dp) }
     val loaded = bitmap
     if (loaded != null) {
         Image(bitmap = loaded, contentDescription = label, modifier = Modifier.size(size).clip(shape))
