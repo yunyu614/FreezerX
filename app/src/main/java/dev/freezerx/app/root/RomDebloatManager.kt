@@ -894,7 +894,7 @@ object RomDebloatManager {
             put("romName", rom.displayName)
             put("romVersion", rom.versionDetail.take(64))
             put("androidApi", Build.VERSION.SDK_INT)
-            put("packages", JSONArray(unknownPackages.filter { VALID_PKG_REGEX.matches(it) }.take(30)))
+            put("packages", JSONArray(unknownPackages.filter { VALID_PKG_REGEX.matches(it) }.take(100)))
         }
         val conn = (URL(REPORT_API_URL).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
