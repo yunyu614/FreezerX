@@ -1,5 +1,6 @@
 package dev.freezerx.engine
 
+import dev.freezerx.common.config.AppRule
 import dev.freezerx.common.config.AutoStartPolicy
 import dev.freezerx.common.config.ModuleConfig
 import dev.freezerx.common.config.WakePolicy
