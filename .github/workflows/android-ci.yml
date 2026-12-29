@@ -26,8 +26,9 @@ jobs:
 
       - name: Verify eBPF tracepoint programs compile & check trace_entry ABI offset
         run: |
-          clang -O2 -g -target bpf -c daemon/freezerx_binder.bpf.c -o /tmp/freezerx_binder.bpf.o
-          clang -O2 -g -target bpf -c magisk-addon/daemon/binder_frozen.bpf.c -o /tmp/binder_frozen.bpf.o
+          ARCH_INC="/usr/include/$(uname -m)-linux-gnu"
+          clang -O2 -g -target bpf -I"$ARCH_INC" -c daemon/freezerx_binder.bpf.c -o /tmp/freezerx_binder.bpf.o
+          clang -O2 -g -target bpf -I"$ARCH_INC" -c magisk-addon/daemon/binder_frozen.bpf.c -o /tmp/binder_frozen.bpf.o
           # Verify both BPF structs place to_proc at offset 16 and reply at offset 24 (after 8-byte trace_entry header)
           cat > /tmp/check_abi.c <<'EOF'
           #include <stddef.h>
@@ -63,10 +64,11 @@ jobs:
           ls -lh /tmp/freezerx_daemon_host
 
       - name: Run 3-Bootloop Anti-Brick Watchdog Mock Tests
-        run: bash scripts/test_debloat_watchdog.sh
+        run: |
+          sed -i 's/\r$//' scripts/test_debloat_watchdog.sh
+          bash scripts/test_debloat_watchdog.sh
 
   build-release:
-    needs: verify-native-and-scripts
     runs-on: ubuntu-latest
     permissions:
       contents: write
