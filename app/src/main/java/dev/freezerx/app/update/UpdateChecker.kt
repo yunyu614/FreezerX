@@ -2,6 +2,9 @@ package dev.freezerx.app.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -9,6 +12,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 data class UpdateInfo(
     val versionName: String,
@@ -206,6 +210,56 @@ object UpdateChecker {
         return if (sa != sb) sa.compareTo(sb) else na.compareTo(nb)
     }
 
+    private const val MAX_APK_BYTES = 50L * 1024L * 1024L
+    private val ALLOWED_DOWNLOAD_HOSTS = setOf(
+        "freezerx.liancan.top",
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "yunyu614.github.io",
+    )
+
+    internal fun isAllowedDownloadUrl(rawUrl: String): Boolean {
+        val parsed = runCatching { URL(rawUrl) }.getOrNull() ?: return false
+        if (!parsed.protocol.equals("https", ignoreCase = true)) return false
+        val host = parsed.host.lowercase()
+        return host in ALLOWED_DOWNLOAD_HOSTS || host.endsWith(".githubusercontent.com")
+    }
+
+    private fun signingCertSha256s(signers: Array<android.content.pm.Signature>?): Set<String> {
+        if (signers.isNullOrEmpty()) return emptySet()
+        return signers.mapTo(HashSet()) { sig ->
+            MessageDigest.getInstance("SHA-256").digest(sig.toByteArray())
+                .joinToString("") { "%02X".format(it) }
+        }
+    }
+
+    private fun verifyDownloadedApk(context: Context, apkFile: File) {
+        val pm = context.packageManager
+        val archiveInfo = pm.getPackageArchiveInfo(
+            apkFile.absolutePath,
+            PackageManager.GET_SIGNING_CERTIFICATES,
+        ) ?: throw IllegalStateException("安装包解析失败，文件可能已损坏")
+
+        if (archiveInfo.packageName != context.packageName) {
+            throw IllegalStateException("安装包应用 ID 不匹配，已拦截安装")
+        }
+
+        val currentInfo = pm.getPackageInfo(
+            context.packageName,
+            PackageManager.GET_SIGNING_CERTIFICATES,
+        )
+        if (archiveInfo.longVersionCode < currentInfo.longVersionCode) {
+            throw IllegalStateException("安装包版本低于当前版本，已拦截降级安装")
+        }
+
+        val installedSigs = signingCertSha256s(currentInfo.signingInfo?.apkContentsSigners)
+        val archiveSigs = signingCertSha256s(archiveInfo.signingInfo?.apkContentsSigners)
+        if (installedSigs.isEmpty() || archiveSigs.isEmpty() || installedSigs.intersect(archiveSigs).isEmpty()) {
+            throw IllegalStateException("安装包签名证书与当前应用不一致，已拦截安装")
+        }
+    }
+
     /**
      * Downloads an update APK directly into cache/updates/ with live byte progress,
      * without invoking Root or an external browser.
@@ -216,6 +270,9 @@ object UpdateChecker {
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
+            if (!isAllowedDownloadUrl(downloadUrl)) {
+                throw IllegalStateException("更新下载地址不在受信任的 HTTPS 域名白名单内")
+            }
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
             val outFile = File(dir, "FreezerX-update.apk")
             val tmpFile = File(dir, "FreezerX-update.apk.part")
@@ -224,13 +281,20 @@ object UpdateChecker {
                 instanceFollowRedirects = true
                 connectTimeout = 10_000
                 readTimeout = 20_000
-                setRequestProperty("User-Agent", "FreezerX-Updater/2.1.0")
+                setRequestProperty("User-Agent", "FreezerX-Updater/2.1.1")
             }
             try {
                 if (conn.responseCode !in 200..299) {
                     throw IllegalStateException("下载失败 (HTTP ${conn.responseCode})")
                 }
+                val finalUrl = conn.url?.toString().orEmpty()
+                if (finalUrl.isNotBlank() && !isAllowedDownloadUrl(finalUrl)) {
+                    throw IllegalStateException("重定向目标不在受信任的 HTTPS 域名白名单内")
+                }
                 val total = conn.contentLengthLong
+                if (total > MAX_APK_BYTES) {
+                    throw IllegalStateException("安装包体积超过 50 MB 上限，已中止下载")
+                }
                 var downloaded = 0L
                 var checkedMagic = false
                 var lastProgressAt = 0L
@@ -246,8 +310,11 @@ object UpdateChecker {
                                     throw IllegalStateException("下载内容不是有效的 APK 安装包，请检查网络或稍后重试")
                                 }
                             }
-                            output.write(buf, 0, n)
                             downloaded += n
+                            if (downloaded > MAX_APK_BYTES) {
+                                throw IllegalStateException("安装包体积超过 50 MB 上限，已中止下载")
+                            }
+                            output.write(buf, 0, n)
                             val now = System.currentTimeMillis()
                             if (now - lastProgressAt >= 150L) {
                                 lastProgressAt = now
@@ -260,6 +327,10 @@ object UpdateChecker {
                 if (downloaded < 200_000L) {
                     tmpFile.delete()
                     throw IllegalStateException("安装包体积异常，请稍后重试")
+                }
+                runCatching { verifyDownloadedApk(context, tmpFile) }.onFailure { err ->
+                    tmpFile.delete()
+                    throw err
                 }
                 if (outFile.exists()) outFile.delete()
                 if (!tmpFile.renameTo(outFile)) {
@@ -275,6 +346,15 @@ object UpdateChecker {
 
     /** Launches Android's standard package installer for the downloaded APK. */
     fun installApk(context: Context, apkFile: File): Result<Unit> = runCatching {
+        verifyDownloadedApk(context, apkFile)
+        if (!context.packageManager.canRequestPackageInstalls()) {
+            val permIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(permIntent)
+            throw IllegalStateException("请先允许 FreezerX 安装未知来源应用，授权后再次点击安装")
+        }
         val uri = FileProvider.getUriForFile(context, "dev.freezerx.app.fileprovider", apkFile)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")

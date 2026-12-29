@@ -94,6 +94,12 @@ class PowerMonitor private constructor(private val context: Context) {
     private var lastSampleScreenOn: Boolean? = null
 
     @Volatile
+    private var lastSampleCharging: Boolean? = null
+
+    @Volatile
+    private var cycleLoaded = false
+
+    @Volatile
     private var lastSample: PowerSample? = null
 
     /** Exact [start, end] intervals already credited by live sampleNow(), so Deep Doze gaps are never swallowed. */
@@ -181,7 +187,10 @@ class PowerMonitor private constructor(private val context: Context) {
         runCatching { context.registerReceiver(receiver, filter) }
         workerExecutor.execute {
             val latestCycles = db.queryCycles(30)
-            currentCycle = latestCycles.firstOrNull()
+            synchronized(this) {
+                currentCycle = latestCycles.firstOrNull()
+                cycleLoaded = true
+            }
             _state.value = _state.value.copy(
                 activeCycle = currentCycle,
                 historyCycles = latestCycles,
@@ -190,6 +199,13 @@ class PowerMonitor private constructor(private val context: Context) {
             val screenOn = powerManager?.isInteractive != false
             dev.freezerx.app.root.RootFreezerController.get(context).notifyScreenState(screenOn)
             sampleNow()
+        }
+    }
+
+    private fun ensureCycleLoaded() {
+        if (!cycleLoaded) {
+            currentCycle = db.queryCycles(1).firstOrNull()
+            cycleLoaded = true
         }
     }
 
@@ -646,9 +662,12 @@ class PowerMonitor private constructor(private val context: Context) {
         val prevTs = lastSampleTs
         val rawGapMs = if (prevTs in 1 until now) now - prevTs else 0L
         val intervalScreenOn = lastSampleScreenOn ?: screenOn
+        val intervalCharging = lastSampleCharging ?: charging
         lastSampleTs = now
         lastSampleScreenOn = screenOn
+        lastSampleCharging = charging
         lastSample = sample
+        ensureCycleLoaded()
 
         if (rawGapMs in 1..120_000L) {
             // Normal contiguous sampling: credit to the state that held during [prevTs, now]
@@ -660,8 +679,8 @@ class PowerMonitor private constructor(private val context: Context) {
                 liveCoveredIntervals.addLast(prevTs to now)
                 if (liveCoveredIntervals.size > 256) liveCoveredIntervals.removeFirst()
             }
-            updateCycle(now, pct, powerMw, tempDeciC, intervalScreenOn, charging, rawGapMs)
-            updateAppSlice(now, fgPkg, powerMw, tempDeciC, intervalScreenOn, charging, rawGapMs)
+            updateCycle(now, pct, powerMw, tempDeciC, intervalScreenOn, intervalCharging, rawGapMs)
+            updateAppSlice(now, fgPkg, powerMw, tempDeciC, intervalScreenOn, intervalCharging, rawGapMs)
             checkStandbyAnomaly(now, powerMw, screenOn, charging, snap)
         } else if (rawGapMs > 120_000L) {
             // Deep Doze / app suspension gap: leave [prevTs, now] UNCOVERED so daemon CSV ingestion
@@ -748,6 +767,11 @@ class PowerMonitor private constructor(private val context: Context) {
 
     @Synchronized
     private fun startNewCycle(level: Int = _state.value.level, tempDeciC: Int = (_state.value.tempC * 10).roundToInt(), now: Long = System.currentTimeMillis()) {
+        ensureCycleLoaded()
+        val existing = currentCycle
+        if (existing != null && kotlin.math.abs(now - existing.startTs) < 120_000L) {
+            return
+        }
         val fresh = ChargeCycleRecord(
             id = 0,
             startTs = now,

@@ -50,7 +50,9 @@ import androidx.compose.ui.unit.dp
 import com.kyant.capsule.ContinuousRoundedRectangle
 import dev.freezerx.app.power.AppUsageSlice
 import dev.freezerx.app.power.PowerSample
-import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
@@ -98,7 +100,8 @@ fun PowerTimelineChart(
         // Scrubbing tooltip header
         val activeSample = safeSelectedIdx?.let { samples.getOrNull(it) } ?: samples.lastOrNull()
         if (activeSample != null) {
-            val fgName = activeSample.foregroundPackage?.let { AppVisualCache.labelOf(pm, it) }
+            val fgPkg = activeSample.foregroundPackage
+            val fgName = fgPkg?.let { rememberAppLabel(it) }
             Surface(
                 shape = ContinuousRoundedRectangle(16.dp),
                 color = if (dark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.62f),
@@ -116,7 +119,7 @@ fun PowerTimelineChart(
                     Column(Modifier.weight(1f)) {
                         Text(
                             text = buildString {
-                                append(CHART_TIME.format(Date(activeSample.timestamp)))
+                                append(formatChartTime(activeSample.timestamp))
                                 append(" · ")
                                 append(if (activeSample.screenOn) (fgName ?: "亮屏") else "息屏待机")
                             },
@@ -316,7 +319,7 @@ fun PowerTimelineChart(
         Spacer(Modifier.height(4.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
-                CHART_TIME.format(Date(samples.first().timestamp)),
+                formatChartTime(samples.first().timestamp),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -326,7 +329,7 @@ fun PowerTimelineChart(
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
             )
             Text(
-                CHART_TIME.format(Date(samples.last().timestamp)),
+                formatChartTime(samples.last().timestamp),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -430,7 +433,7 @@ private fun AppIconTimelineStrip(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             for ((pkg, a, b) in distinctTop) {
-                val label = remember(pkg) { AppVisualCache.labelOf(pm, pkg) }
+                val label = rememberAppLabel(pkg)
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
@@ -504,4 +507,6 @@ private fun formatShortSpan(ms: Long): String {
     }
 }
 
-private val CHART_TIME = SimpleDateFormat("HH:mm", Locale.getDefault())
+private val CHART_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+private fun formatChartTime(epochMs: Long): String =
+    Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(CHART_TIME_FORMATTER)

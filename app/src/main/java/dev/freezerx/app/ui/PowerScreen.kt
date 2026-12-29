@@ -58,7 +58,9 @@ import dev.freezerx.app.power.PowerLiveState
 import dev.freezerx.app.power.PowerMonitor
 import dev.freezerx.app.power.formatShortDuration
 import dev.freezerx.app.root.WakeLeaderboardItem
-import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
@@ -150,7 +152,7 @@ fun PowerScreen(
     }
     FreezerModalSheet(
         visible = activeCycleSheet != null,
-        title = activeCycleSheet?.let { "${CYCLE_FMT.format(Date(it.startTs))} (${it.startLevel}%→${it.endLevel}%)" } ?: "",
+        title = activeCycleSheet?.let { "${formatCycleTime(it.startTs)} (${it.startLevel}%→${it.endLevel}%)" } ?: "",
         onDismiss = { inspectedCycle = null },
     ) {
         val cycle = activeCycleSheet ?: return@FreezerModalSheet
@@ -462,7 +464,7 @@ fun PowerScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        "${CYCLE_FMT.format(Date(cycle.startTs))} · ${cycle.startLevel}% → ${cycle.endLevel}%",
+                                        "${formatCycleTime(cycle.startTs)} · ${cycle.startLevel}% → ${cycle.endLevel}%",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = palette.content,
@@ -521,8 +523,7 @@ private fun CycleStatTile(
 @Composable
 private fun AppPowerRow(summary: AppPowerSummary, fraction: Float) {
     val palette = LocalFreezerPalette.current
-    val pm = LocalContext.current.packageManager
-    val name = remember(summary.packageName) { AppVisualCache.labelOf(pm, summary.packageName) }
+    val name = rememberAppLabel(summary.packageName)
     LiquidGlassCard(radius = 22.dp, contentPadding = 14.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AppIconBadge(summary.packageName, name, size = 38.dp)
@@ -559,7 +560,9 @@ private fun AppPowerRow(summary: AppPowerSummary, fraction: Float) {
     }
 }
 
-private val CYCLE_FMT = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+private val CYCLE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+private fun formatCycleTime(epochMs: Long): String =
+    Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(CYCLE_FORMATTER)
 
 @Composable
 private fun EmptyPowerHint(text: String) {
@@ -678,11 +681,9 @@ private fun WakeLeaderboardRow(
     onSetIsolated: () -> Unit = {},
 ) {
     val palette = LocalFreezerPalette.current
-    val pm = LocalContext.current.packageManager
-    val name = remember(item.packageName) { AppVisualCache.labelOf(pm, item.packageName) }
-    val fromName = remember(item.lastFromPackage) {
-        item.lastFromPackage?.let { if (it.contains('.')) AppVisualCache.labelOf(pm, it) else it }
-    }
+    val name = rememberAppLabel(item.packageName)
+    val fromPkg = item.lastFromPackage
+    val fromName = if (fromPkg != null && fromPkg.contains('.')) rememberAppLabel(fromPkg) else fromPkg
     var expanded by remember(item.packageName) { mutableStateOf(false) }
     LiquidGlassCard(
         radius = 22.dp,
@@ -722,7 +723,7 @@ private fun WakeLeaderboardRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     for ((src, cnt) in item.sources) {
-                        val label = if (src.contains('.')) AppVisualCache.labelOf(pm, src) else src
+                        val label = if (src.contains('.')) rememberAppLabel(src) else src
                         Surface(shape = CircleShape, color = palette.secondaryContent.copy(alpha = 0.12f)) {
                             Text(
                                 "← $label ×$cnt",

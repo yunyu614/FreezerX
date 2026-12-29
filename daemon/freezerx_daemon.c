@@ -17,6 +17,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -122,6 +123,9 @@ static int g_proc_count = 0;
 static struct bpf_object *g_bpf_obj = NULL;
 static struct bpf_link *g_bpf_link = NULL;
 static struct ring_buffer *g_rb = NULL;
+static pthread_mutex_t g_state_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_t g_ebpf_thread;
+static bool g_ebpf_thread_started = false;
 static int g_frozen_map_fd = -1;
 static bool g_ebpf_attached = false;
 static int g_last_frozen_apps = 0;
@@ -527,23 +531,27 @@ static int on_ebpf_event(void *ctx, void *data, size_t size)
     (void)ctx;
     if (size < sizeof(struct binder_wake_event)) return 0;
     const struct binder_wake_event *ev = (const struct binder_wake_event *)data;
-    struct managed_uid *m = find_managed((int)ev->target_uid);
     int from_uid = read_proc_uid((int)ev->from_pid);
+    bool from_is_app = (from_uid >= 10000 && (from_uid % 100000) >= 10000);
 
     /* Safety rules:
-     * 1. ALWAYS thaw calls from system UIDs (< 10000, e.g. system_server / surfaceflinger), even if oneway.
+     * 1. ALWAYS thaw calls from system UIDs (appId < 10000, including secondary-user system UIDs), even if oneway.
      * 2. ALWAYS thaw synchronous (non-oneway) Binder calls so callers never deadlock/ANR.
-     * 3. Only block oneway (async) wakeups from background third-party apps (from_uid >= 10000). */
+     * 3. Only block oneway (async) wakeups from background third-party apps. */
     if (ev->oneway && g_cfg.block_chain_wake &&
-        from_uid >= 10000 && from_uid != (int)ev->target_uid && from_uid != g_fg_uid) {
+        from_is_app && from_uid != (int)ev->target_uid && from_uid != g_fg_uid) {
         int from_adj = read_proc_oom_adj((int)ev->from_pid);
         if (from_adj >= HARD_MIN_OOM_ADJ) {
+            pthread_mutex_lock(&g_state_mu);
+            struct managed_uid *mb = find_managed((int)ev->target_uid);
             g_blocked_total++;
-            if (m) m->blocked_count++;
+            if (mb) mb->blocked_count++;
+            pthread_mutex_unlock(&g_state_mu);
             return 0;
         }
     }
 
+    /* Thaw the target PID immediately BEFORE taking g_state_mu for <1ms wake latency */
     bool any_thawed = false;
     bool target_thawed = thaw_pid_direct((int)ev->target_pid);
     bool target_dead = (!target_thawed && kill((pid_t)ev->target_pid, 0) != 0 && errno == ESRCH);
@@ -551,6 +559,9 @@ static int on_ebpf_event(void *ctx, void *data, size_t size)
         update_bpf_frozen((int)ev->target_pid, (int)ev->target_uid, false);
         if (target_thawed) any_thawed = true;
     }
+
+    pthread_mutex_lock(&g_state_mu);
+    struct managed_uid *m = find_managed((int)ev->target_uid);
     /* Also thaw sibling processes of the target UID so multi-process apps resume cleanly */
     for (int i = 0; i < g_proc_count; i++) {
         if (g_procs[i].uid == (int)ev->target_uid && g_procs[i].frozen) {
@@ -566,6 +577,7 @@ static int on_ebpf_event(void *ctx, void *data, size_t size)
 
     if (m && any_thawed) {
         m->temp_thaw_until_ms = mono_ms() + g_cfg.temp_thaw_ms;
+        m->bg_since_ms = 0;
         m->frozen_since_ms = 0;
         m->reclaimed_this_freeze = false;
         m->wake_count++;
@@ -588,7 +600,18 @@ static int on_ebpf_event(void *ctx, void *data, size_t size)
             m->wake_src_cnt[slot]++;
         }
     }
+    pthread_mutex_unlock(&g_state_mu);
     return 0;
+}
+
+static void *ebpf_wake_thread_fn(void *arg)
+{
+    (void)arg;
+    setpriority(PRIO_PROCESS, 0, -5);
+    while (!g_stop && g_rb) {
+        ring_buffer__poll(g_rb, 250);
+    }
+    return NULL;
 }
 
 static void init_ebpf(void)
@@ -659,16 +682,16 @@ static void load_config(void)
 
 static void load_managed_uids(void)
 {
-    FILE *f = fopen(UIDS_PATH, "r");
+    FILE *f = fopen(UIDS_PATH, "re");
     if (!f) return;
-    struct managed_uid next[MAX_MANAGED];
+    static struct managed_uid next[MAX_MANAGED];
     int count = 0;
     char line[256];
     while (fgets(line, sizeof(line), f) && count < MAX_MANAGED) {
         int uid = 0, profile = 1;
         char pkg[128] = {0};
         if (sscanf(line, "%d %d %127s", &uid, &profile, pkg) != 3) continue;
-        if (uid < 10000) continue;
+        if (uid < 10000 || (uid % 100000) < 10000) continue;
         if (strcmp(pkg, "com.android.systemui") == 0 || strcmp(pkg, "android") == 0 ||
             strcmp(pkg, "dev.freezerx.app") == 0)
             continue;
@@ -1338,6 +1361,11 @@ int main(void)
     mkdir(BASE_DIR, 0755);
 
     init_ebpf();
+    if (g_rb) {
+        if (pthread_create(&g_ebpf_thread, NULL, ebpf_wake_thread_fn, NULL) == 0) {
+            g_ebpf_thread_started = true;
+        }
+    }
 
     int64_t last_tick = 0;
     int64_t last_power = 0;
@@ -1347,10 +1375,17 @@ int main(void)
         bool screen_on_hint = is_screen_on();
         bool deep_idle = (!screen_on_hint && g_cfg.screen_off_deep_sleep && !g_has_pending_freeze);
         int poll_ms = deep_idle ? 4000 : (screen_on_hint ? 250 : 1000);
-        if (g_rb) ring_buffer__poll(g_rb, poll_ms);
-        else usleep((useconds_t)poll_ms * 1000U);
+        if (g_ebpf_thread_started) {
+            usleep((useconds_t)poll_ms * 1000U);
+        } else if (g_rb) {
+            ring_buffer__poll(g_rb, poll_ms);
+        } else {
+            usleep((useconds_t)poll_ms * 1000U);
+        }
 
+        pthread_mutex_lock(&g_state_mu);
         process_commands();
+        pthread_mutex_unlock(&g_state_mu);
 
         int64_t now = mono_ms();
         bool screen_on = is_screen_on();
@@ -1361,10 +1396,12 @@ int main(void)
         int tick_interval = screen_on ? 1000 : (deep_idle ? 15000 : 3000);
         if (screen_changed || now - last_tick >= tick_interval) {
             last_tick = now;
+            pthread_mutex_lock(&g_state_mu);
             load_config();
             load_managed_uids();
             scan_cgroup_procs();
             evaluate_and_write_status(screen_on, charging);
+            pthread_mutex_unlock(&g_state_mu);
         }
         if (now - last_power >= (screen_on ? 5000 : 30000)) {
             last_power = now;
@@ -1377,7 +1414,13 @@ int main(void)
         }
     }
 
+    if (g_ebpf_thread_started) {
+        pthread_join(g_ebpf_thread, NULL);
+        g_ebpf_thread_started = false;
+    }
+    pthread_mutex_lock(&g_state_mu);
     thaw_all_managed();
+    pthread_mutex_unlock(&g_state_mu);
     if (g_rb) ring_buffer__free(g_rb);
     if (g_bpf_link) bpf_link__destroy(g_bpf_link);
     if (g_bpf_obj) bpf_object__close(g_bpf_obj);

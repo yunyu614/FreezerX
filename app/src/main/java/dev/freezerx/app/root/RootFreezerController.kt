@@ -415,6 +415,7 @@ class RootFreezerController private constructor(private val context: Context) {
             # 4. Zero-unzip direct fallback (works even on custom KSU forks with renamed CLI or missing unzip)
             if [ -z "${'$'}INSTALLED" ]; then
               MOD_DST="/data/adb/modules/freezerx_helper"
+              rm -rf /data/adb/modules_update/freezerx_helper 2>/dev/null || true
               mkdir -p "${'$'}MOD_DST" && rm -f "${'$'}MOD_DST/remove" "${'$'}MOD_DST/disable" &&
                 cp -f "${'$'}STAGE/module.prop" "${'$'}MOD_DST/module.prop" &&
                 cp -f "${'$'}STAGE/service.sh" "${'$'}MOD_DST/service.sh" &&
@@ -630,11 +631,15 @@ class RootFreezerController private constructor(private val context: Context) {
         rootProcess = null
     }
 
-    private fun execRootUnlocked(cmd: String): String {
+    private val shellWatchdog = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "freezerx-su-io").apply { isDaemon = true }
+    }
+
+    private fun execRootUnlocked(cmd: String, timeoutMs: Long = 15_000L): String {
         val writer = rootIn ?: return ""
         val reader = rootOut ?: return ""
         val marker = "__FX_END_${System.nanoTime()}__"
-        return try {
+        val future = shellWatchdog.submit<String> {
             writer.write("${cmd.trimEnd()}\necho $marker\n")
             writer.flush()
             val sb = StringBuilder()
@@ -651,10 +656,14 @@ class RootFreezerController private constructor(private val context: Context) {
                 sb.append(line)
             }
             if (!sawMarker) {
-                closeRootShellUnlocked()
+                throw java.io.EOFException("Root shell closed before end marker")
             }
             sb.toString().trim()
+        }
+        return try {
+            future.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
         } catch (_: Throwable) {
+            future.cancel(true)
             closeRootShellUnlocked()
             ""
         }
@@ -1127,7 +1136,7 @@ class RootFreezerController private constructor(private val context: Context) {
         var tempThawTotal = 0
         val currentStates = HashMap<String, EngineState>()
         var fgPkgCached: String? = if (screenOn) lastFgPkg else null
-        var fgPkgQueried = daemonFgUid >= 10_000
+        var fgPkgQueried = daemonFgUid >= 10_000 && (daemonFgUid % 100_000) >= 10_000
         if (screenOn && !fgPkgQueried && nowMs - lastFgPollAt >= 30_000L) {
             lastFgPollAt = nowMs
             fgPkgQueried = true
@@ -1164,7 +1173,9 @@ class RootFreezerController private constructor(private val context: Context) {
                 } else {
                     rawState
                 }
-                currentStates[pkg] = state
+                val userId = uid / 100_000
+                val appStateKey = "$userId:$pkg"
+                currentStates[appStateKey] = state
                 when (state) {
                     EngineState.FROZEN -> frozenTotal++
                     EngineState.EXEMPTED -> exemptedTotal++
@@ -1174,7 +1185,7 @@ class RootFreezerController private constructor(private val context: Context) {
                 }
 
                 // Track live state transitions for rich runtime logs & cross-OEM wake leaderboard
-                val prevState = lastAppStates[pkg]
+                val prevState = lastAppStates[appStateKey]
                 if (prevState != null && prevState != state) {
                     val appLabel = runCatching {
                         pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
@@ -1375,6 +1386,10 @@ class RootFreezerController private constructor(private val context: Context) {
             "io.github.huskydg.magisk",
             "org.lsposed.manager",
             "io.github.lsposed.manager",
+            "org.lsposed.lspatch",
+            "moe.shizuku.privileged.api",
+            "com.rsuntk.kernelsu",
+            "io.github.a13e300.ksuwebui",
             // OPPO / OnePlus / Realme (ColorOS / OxygenOS / RealmeUI) critical system & clock apps
             "com.coloros.alarmclock",
             "com.oneplus.deskclock",

@@ -63,6 +63,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -230,11 +233,14 @@ fun OverviewScreen(
 
     var memInfo by remember { mutableStateOf(MemorySnapshot()) }
     var showMemTopSheet by remember { mutableStateOf(false) }
-    LaunchedEffect(isActive) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(isActive, lifecycleOwner) {
         if (!isActive) return@LaunchedEffect
-        while (true) {
-            memInfo = withContext(Dispatchers.IO) { readProcMemInfo() }
-            delay(4_000L)
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                memInfo = withContext(Dispatchers.IO) { readProcMemInfo() }
+                delay(4_000L)
+            }
         }
     }
 
@@ -996,7 +1002,7 @@ fun AppsScreen(
                     Spacer(Modifier.height(8.dp))
                     val pm = appsCtx.packageManager
                     for ((src, cnt) in wakeInfo.sources) {
-                        val srcLabel = if (src.contains('.')) AppVisualCache.labelOf(pm, src) else src
+                        val srcLabel = if (src.contains('.')) rememberAppLabel(src) else src
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
@@ -1391,35 +1397,34 @@ fun AppsScreen(
                             isSysOrOem -> HostingProfile.FREE.toAppRule(rKey)
                             else -> config.ruleFor(app.packageName)
                         }
-                        Box(modifier = Modifier.clickable(enabled = !batchMode) { inspectedApp = app }) {
-                            UnifiedAppCard(
-                                app = app,
-                                runtime = runtimeByKey[rKey],
-                                rule = effectiveRule,
-                                batchMode = batchMode,
-                                batchSelected = rKey in selectedPkgs,
-                                onToggleBatchSelect = {
-                                    selectedPkgs = if (rKey in selectedPkgs) {
-                                        selectedPkgs - rKey
+                        UnifiedAppCard(
+                            app = app,
+                            runtime = runtimeByKey[rKey],
+                            rule = effectiveRule,
+                            batchMode = batchMode,
+                            batchSelected = rKey in selectedPkgs,
+                            onToggleBatchSelect = {
+                                selectedPkgs = if (rKey in selectedPkgs) {
+                                    selectedPkgs - rKey
+                                } else {
+                                    selectedPkgs + rKey
+                                }
+                            },
+                            onOpenDetail = { inspectedApp = app },
+                            onUpdateRule = { newRule ->
+                                update { current ->
+                                    val ruleWithKey = newRule.copy(packageName = rKey)
+                                    val defaultRule = if (isSysOrOem) HostingProfile.FREE.toAppRule(rKey) else AppRule(rKey)
+                                    val rules = if (ruleWithKey == defaultRule) {
+                                        current.rules - rKey
                                     } else {
-                                        selectedPkgs + rKey
+                                        current.rules + (rKey to ruleWithKey)
                                     }
-                                },
-                                onUpdateRule = { newRule ->
-                                    update { current ->
-                                        val ruleWithKey = newRule.copy(packageName = rKey)
-                                        val defaultRule = if (isSysOrOem) HostingProfile.FREE.toAppRule(rKey) else AppRule(rKey)
-                                        val rules = if (ruleWithKey == defaultRule) {
-                                            current.rules - rKey
-                                        } else {
-                                            current.rules + (rKey to ruleWithKey)
-                                        }
-                                        current.copy(rules = rules)
-                                    }
-                                },
-                                onCommand = send,
-                            )
-                        }
+                                    current.copy(rules = rules)
+                                }
+                            },
+                            onCommand = send,
+                        )
                     }
                 }
             }
@@ -1466,6 +1471,7 @@ private fun UnifiedAppCard(
     batchMode: Boolean = false,
     batchSelected: Boolean = false,
     onToggleBatchSelect: () -> Unit = {},
+    onOpenDetail: () -> Unit = {},
     onUpdateRule: (AppRule) -> Unit,
     onCommand: (ControlCommand) -> Unit,
 ) {
@@ -1520,7 +1526,11 @@ private fun UnifiedAppCard(
                 )
             }
             Spacer(Modifier.width(8.dp))
-            Surface(shape = CircleShape, color = accent.copy(alpha = 0.16f)) {
+            Surface(
+                shape = CircleShape,
+                color = accent.copy(alpha = 0.16f),
+                modifier = Modifier.clip(CircleShape).clickable(enabled = !batchMode) { onOpenDetail() },
+            ) {
                 Text(
                     activeProfile.label,
                     style = MaterialTheme.typography.labelSmall,
@@ -1558,9 +1568,9 @@ private fun UnifiedAppCard(
                     color = palette.secondaryContent,
                 )
 
-                if (runtime != null) {
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (runtime != null) {
                         LiquidActionButton(
                             onClick = { onCommand(ControlCommand(CommandType.THAW, app.packageName, app.userId)) },
                             enabled = runtime.state == EngineState.FROZEN || runtime.state == EngineState.TEMP_THAWED,
@@ -1575,6 +1585,11 @@ private fun UnifiedAppCard(
                             modifier = Modifier.weight(1f),
                         ) { Text("立即冻结", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
                     }
+                    LiquidActionButton(
+                        onClick = onOpenDetail,
+                        compact = true,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("详情", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
                 }
             }
         }

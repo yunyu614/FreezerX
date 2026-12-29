@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.UserHandle
 import android.os.UserManager
+import android.util.LruCache
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -131,8 +132,10 @@ data class InstalledApp(
 
 /** In-memory cache of app icons and labels so scrolling lists stays smooth. */
 object AppVisualCache {
-    private val icons = ConcurrentHashMap<String, ImageBitmap>()
+    private val icons = LruCache<String, ImageBitmap>(160)
     private val labels = ConcurrentHashMap<String, String>()
+
+    fun peekLabel(packageName: String): String? = labels[packageName]
 
     fun labelOf(pm: PackageManager, packageName: String): String = labels.getOrPut(packageName) {
         runCatching {
@@ -141,14 +144,20 @@ object AppVisualCache {
         }.getOrDefault(packageName)
     }
 
-    fun peekIcon(packageName: String): ImageBitmap? = icons[packageName]
+    fun peekIcon(packageName: String): ImageBitmap? = synchronized(icons) { icons.get(packageName) }
 
     fun iconOf(pm: PackageManager, packageName: String): ImageBitmap? {
-        icons[packageName]?.let { return it }
+        peekIcon(packageName)?.let { return it }
         return runCatching {
             val drawable = pm.getApplicationIcon(packageName)
-            drawableToBitmap(drawable, 96).asImageBitmap().also { icons[packageName] = it }
+            drawableToBitmap(drawable, 96).asImageBitmap().also { bmp ->
+                synchronized(icons) { icons.put(packageName, bmp) }
+            }
         }.getOrNull()
+    }
+
+    fun clearIcons() {
+        synchronized(icons) { icons.evictAll() }
     }
 
     private fun drawableToBitmap(drawable: Drawable, sizePx: Int): Bitmap {
@@ -195,16 +204,33 @@ fun AppIconBadge(packageName: String, label: String, size: Dp = 40.dp) {
     }
 }
 
-class AppListSource(private val activity: Activity) {
-    private val launcherApps = activity.getSystemService(LauncherApps::class.java)
+@Composable
+fun rememberAppLabel(packageName: String): String {
+    val context = LocalContext.current
+    var label by remember(packageName) {
+        mutableStateOf(AppVisualCache.peekLabel(packageName) ?: packageName)
+    }
+    LaunchedEffect(packageName) {
+        if (AppVisualCache.peekLabel(packageName) == null) {
+            label = withContext(Dispatchers.IO) {
+                AppVisualCache.labelOf(context.packageManager, packageName)
+            }
+        }
+    }
+    return label
+}
+
+class AppListSource(context: Context) {
+    private val appContext = context.applicationContext
+    private val launcherApps = appContext.getSystemService(LauncherApps::class.java)
 
     fun profiles(): List<UserHandle> {
-        val userManager = activity.getSystemService(UserManager::class.java)
+        val userManager = appContext.getSystemService(UserManager::class.java)
         return launcherApps.profiles.sortedBy { userManager.getSerialNumberForUser(it) }
     }
 
     fun apps(profile: UserHandle): List<InstalledApp> {
-        val pm = activity.packageManager
+        val pm = appContext.packageManager
         val uid = userIdOf(profile)
         return installedApplications(pm, uid).map { info ->
             InstalledApp(
@@ -250,6 +276,7 @@ class MainActivity : ComponentActivity() {
         val monitor = PowerMonitor.get(this)
         val rootController = RootFreezerController.get(this)
         val appearanceStore = AppearanceStore.get(this)
+        val appListSource = AppListSource(this)
         if (OnboardingPrefs.isCompleted(this)) {
             rootController.startAsync()
         }
@@ -260,8 +287,15 @@ class MainActivity : ComponentActivity() {
             val appearanceMode by appearanceStore.mode.collectAsStateWithLifecycle()
             val wallpaperPreset by appearanceStore.wallpaper.collectAsStateWithLifecycle()
             FreezerXTheme(appearanceMode, wallpaperPreset) {
-                AppRoot(AppListSource(this), monitor, rootController, appearanceStore, appearanceMode, wallpaperPreset)
+                AppRoot(appListSource, monitor, rootController, appearanceStore, appearanceMode, wallpaperPreset)
             }
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            AppVisualCache.clearIcons()
         }
     }
 }

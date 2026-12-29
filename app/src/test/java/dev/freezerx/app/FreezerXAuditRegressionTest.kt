@@ -129,4 +129,13 @@ class FreezerXAuditRegressionTest {
             }
         }
     }
+
+    @Test
+    fun `update checker enforces trusted HTTPS host allowlist`() {
+        assertTrue(UpdateChecker.isAllowedDownloadUrl("https://freezerx.liancan.top/downloads/FreezerX-v2.1.1-beta.1-release.apk"))
+        assertTrue(UpdateChecker.isAllowedDownloadUrl("https://github.com/yunyu614/FreezerX/releases/download/v2.1.1-beta.1/FreezerX.apk"))
+        assertTrue(UpdateChecker.isAllowedDownloadUrl("https://objects.githubusercontent.com/some/path/FreezerX.apk"))
+        assertFalse(UpdateChecker.isAllowedDownloadUrl("http://freezerx.liancan.top/downloads/FreezerX.apk"))
+        assertFalse(UpdateChecker.isAllowedDownloadUrl("https://evil.example.com/FreezerX.apk"))
+    }
 }

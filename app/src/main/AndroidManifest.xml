@@ -45,6 +45,7 @@
         <provider
             android:name=".channel.ModuleProvider"
             android:authorities="dev.freezerx.app.channel"
+            android:permission="android.permission.DUMP"
             android:enabled="true"
             android:exported="true" />
 

@@ -94,7 +94,9 @@ import dev.freezerx.common.log.LogRecord
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 
@@ -186,16 +188,46 @@ fun SettingsScreen(
             localBackupMsg = "已取消导出"
             return@rememberLauncherForActivityResult
         }
-        val text = channel.exportConfig()
-        val saved = runCatching {
-            context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } != null
-        }.getOrDefault(false)
-        localBackupMsg = if (saved) "配置已导出至本地 JSON" else "导出失败：无法写入目标文件"
+        helperScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                val text = channel.exportConfig()
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) } != null
+                }.getOrDefault(false)
+            }
+            localBackupMsg = if (saved) "配置已导出至本地 JSON" else "导出失败：无法写入目标文件"
+        }
     }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val text = runCatching { context.contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() } }.getOrNull()
-        localBackupMsg = if (text == null) "无法读取文件" else channel.importConfig(text).fold({ "配置已导入并生效" }, { "导入失败：${it.message}" })
+        helperScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val maxBytes = 2 * 1024 * 1024
+                val text = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        val buf = java.io.ByteArrayOutputStream()
+                        val chunk = ByteArray(8192)
+                        var total = 0
+                        while (true) {
+                            val n = stream.read(chunk)
+                            if (n <= 0) break
+                            total += n
+                            if (total > maxBytes) throw IllegalArgumentException("文件超过 2 MB 上限")
+                            buf.write(chunk, 0, n)
+                        }
+                        buf.toString(Charsets.UTF_8.name())
+                    }
+                }
+                text.fold(
+                    onSuccess = { raw ->
+                        if (raw == null) "无法读取文件"
+                        else channel.importConfig(raw).fold({ "配置已导入并生效" }, { "导入失败：${it.message}" })
+                    },
+                    onFailure = { "导入失败：${it.message}" },
+                )
+            }
+            localBackupMsg = result
+        }
     }
 
     // ---- Dedicated Sheets ----
@@ -251,7 +283,7 @@ fun SettingsScreen(
                 GlassSwitchLine(
                     title = "微信专项压制",
                     subtitle = if (licenseState.hasProAccess) "保留 :push 推送，退后台冻结小程序与冗余进程" else "Pro 功能（点击前往激活）",
-                    checked = wxOn,
+                    checked = wxOn && licenseState.hasProAccess,
                     onCheckedChange = { on ->
                         if (on && !licenseState.hasProAccess) {
                             activeSheet = SettingsSheetTarget.ACTIVATION
@@ -264,7 +296,7 @@ fun SettingsScreen(
                 GlassSwitchLine(
                     title = "QQ 专项压制",
                     subtitle = if (licenseState.hasProAccess) "保留 :MSF 通道，退后台自动冻结多余子进程" else "Pro 功能（点击前往激活）",
-                    checked = qqOn,
+                    checked = qqOn && licenseState.hasProAccess,
                     onCheckedChange = { on ->
                         if (on && !licenseState.hasProAccess) {
                             activeSheet = SettingsSheetTarget.ACTIVATION
@@ -715,7 +747,7 @@ fun SettingsScreen(
                 GlassSwitchLine(
                     title = "夜间自动切极致省电（Pro）",
                     subtitle = "23:00 – 07:00 自动切极致强化息屏待机，天亮自动还原",
-                    checked = power.nightAutoExtreme,
+                    checked = power.nightAutoExtreme && licenseState.hasProAccess,
                     onCheckedChange = { on ->
                         if (on && !licenseState.hasProAccess) {
                             activeSheet = SettingsSheetTarget.ACTIVATION
@@ -998,7 +1030,7 @@ fun SettingsScreen(
                                             color = palette.content,
                                         )
                                         Text(
-                                            "${TIME_FORMAT.format(Date(entry.updatedAt))} · ${String.format(Locale.US, "%.1f KB", entry.bytes / 1024.0)}",
+                                            "${formatHms(entry.updatedAt)} · ${String.format(Locale.US, "%.1f KB", entry.bytes / 1024.0)}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = palette.secondaryContent,
                                         )
@@ -1128,7 +1160,7 @@ fun SettingsScreen(
                         for (record in visibleLogs) {
                             Column {
                                 Text(
-                                    "${TIME_FORMAT.format(Date(record.time))} [${record.level}] ${record.tag}",
+                                    "${formatHms(record.time)} [${record.level}] ${record.tag}",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = FontFamily.Monospace,
                                     color = terminalColor(record.level),
@@ -1503,4 +1535,6 @@ private fun DelaySlider(
     }
 }
 
-private val TIME_FORMAT = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+private fun formatHms(epochMs: Long): String =
+    Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(TIME_FORMATTER)

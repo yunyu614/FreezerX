@@ -160,6 +160,9 @@ class LicenseManager private constructor(private val context: Context) {
     }
 
     fun activateOfflineToken(token: String, persistToRoot: Boolean = true): Result<LicenseState> {
+        if (isTampered) {
+            return Result.failure(IllegalStateException("检测到非官方签名安装包，已拒绝激活"))
+        }
         val clean = token.trim()
         val parsed = verifyToken(clean)
             ?: return Result.failure(IllegalArgumentException("激活码无效或与本机设备码不匹配"))
@@ -210,8 +213,9 @@ class LicenseManager private constructor(private val context: Context) {
      */
     suspend fun syncRootHardwareAndRestore(hwSerial: String?, rootSavedToken: String?) {
         val cleanSerial = hwSerial?.trim().orEmpty()
+        val genericSerials = setOf("unknown", "default", "0123456789abcdef", "1234567890", "0000000000")
         if (cleanSerial.length >= 6 &&
-            !cleanSerial.equals("unknown", ignoreCase = true) &&
+            cleanSerial.lowercase() !in genericSerials &&
             !cleanSerial.all { it == '0' }
         ) {
             val computed = computeHardwareDeviceCode(cleanSerial)
@@ -548,7 +552,8 @@ class LicenseManager private constructor(private val context: Context) {
                 dev.equals(legacyDeviceCode, ignoreCase = true)
             if (!validDevice) return null
             val exp = json.optLong("exp", 0L)
-            if (exp > 0L && System.currentTimeMillis() > exp) return null
+            val effectiveNow = maxOf(System.currentTimeMillis(), prefs.getLong(KEY_MAX_SEEN_TS, 0L))
+            if (exp > 0L && effectiveNow > exp) return null
 
             LicenseState(
                 isPro = true,
@@ -591,8 +596,7 @@ class LicenseManager private constructor(private val context: Context) {
             "E943F3056BE92976B1659B8305FCB9EDDAEEF51EC62F267073526E2404576920"
 
         private fun verifyAppSignature(context: Context): Boolean {
-            val isDebuggable = (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
-            if (isDebuggable) return true
+            if (dev.freezerx.app.BuildConfig.DEBUG) return true
             return runCatching {
                 val info = context.packageManager.getPackageInfo(
                     context.packageName,

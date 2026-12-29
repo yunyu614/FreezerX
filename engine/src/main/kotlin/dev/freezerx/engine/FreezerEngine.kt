@@ -271,6 +271,14 @@ class FreezerEngine(
     @Synchronized
     fun packageNameOf(uid: Int): String? = records[uid]?.packageName
 
+    private fun ruleForRecord(record: AppRecord): AppRule {
+        if (record.userId != 0) {
+            val scopedKey = "${record.packageName}@${record.userId}"
+            config.rules[scopedKey]?.let { return it }
+        }
+        return config.ruleFor(record.packageName)
+    }
+
     /**
      * Whether the system's own cached-app freezer may freeze an app. False when the user
      * whitelisted it or an exemption keeps it running, so the two freezers never disagree.
@@ -278,7 +286,7 @@ class FreezerEngine(
     @Synchronized
     fun isSystemFreezeAllowed(uid: Int): Boolean {
         val record = records[uid] ?: return true
-        return record.state != EngineState.EXEMPTED && !config.ruleFor(record.packageName).exempt
+        return record.state != EngineState.EXEMPTED && !ruleForRecord(record).exempt
     }
 
     @Synchronized
