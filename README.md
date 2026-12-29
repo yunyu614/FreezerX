@@ -2,22 +2,20 @@
   <img src="docs/banner.jpg" alt="FreezerX Banner" width="100%" style="border-radius: 18px;" />
   <br /><br />
   <h1>FreezerX</h1>
-  <p><strong>静默压制后台 · 实时洞察能效 · 轻量液态玻璃体验</strong></p>
-  <p>面向 Android 12–17 的原生 eBPF + cgroup v2 后台智冻与全链路功耗分析中心</p>
+  <p><strong>静默压制后台 · 实时洞察能效 · 跨 ROM 精简防冲突</strong></p>
+  <p>面向 Android 12–17 的原生 eBPF + cgroup v2 后台智冻、全链路功耗分析与系统精简中心</p>
   <p>
-    <img src="https://img.shields.io/badge/Version-v2.0.0-007AFF?style=flat-square" alt="Version v2.0.0" />
+    <img src="https://img.shields.io/badge/Version-v2.1.0-007AFF?style=flat-square" alt="Version v2.1.0" />
     <img src="https://img.shields.io/badge/Android-12--17-10B981?style=flat-square&logo=android&logoColor=white" alt="Android 12-17" />
-    <img src="https://img.shields.io/badge/APK-4.1MB-F59E0B?style=flat-square" alt="APK Size" />
+    <img src="https://img.shields.io/badge/APK-4.3MB-F59E0B?style=flat-square" alt="APK Size" />
     <img src="https://img.shields.io/badge/Engine-Native%20eBPF-6366F1?style=flat-square" alt="Native eBPF" />
   </p>
   <p>
     <a href="https://freezerx.liancan.top/"><strong>🌐 项目官网</strong></a>
     &nbsp;&nbsp;|&nbsp;&nbsp;
-    <a href="https://freezerx.liancan.top/downloads/FreezerX-v2.0.0-release.apk"><strong>⚡ 国内直链下载 (v2.0.0)</strong></a>
+    <a href="https://github.com/yunyu614/FreezerX/releases/latest"><strong>📦 GitHub 正式版下载 (v2.1.0)</strong></a>
     &nbsp;&nbsp;|&nbsp;&nbsp;
     <a href="https://wwbko.lanzn.com/id6T04l2u2bg"><strong>☁️ 蓝奏云下载（提取码 g2ew）</strong></a>
-    &nbsp;&nbsp;|&nbsp;&nbsp;
-    <a href="https://github.com/yunyu614/FreezerX/releases/latest"><strong>📦 GitHub Releases</strong></a>
     &nbsp;&nbsp;|&nbsp;&nbsp;
     <a href="https://www.coolapk.com/u/39429613"><strong>💬 酷安主页</strong></a>
   </p>
@@ -26,17 +24,18 @@
 ---
 
 > [!TIP]
-> **零门槛即装即用**：无需 LSPosed、无需刷第三方 ReKernel 内核、无需重启；仅需 Root 权限（Magisk / KernelSU / SukiSU / 杂鱼 KSU / KernelSU Next / APatch 全适配）即可 1 秒激活原生 eBPF 守护进程。本仓库为**源码可见专有许可（Source-Available，非开源）**，详见 [LICENSE](LICENSE)。
+> **即装即用，全 Root 管理器适配**：无需 LSPosed、无需刷第三方 ReKernel 内核、无需重启；仅需 Root 权限（Magisk / KernelSU / SukiSU / KernelSU Next / APatch 全适配）即可 1 秒激活原生 ARM64 静态 eBPF 守护进程。本仓库为**源码可见专有许可（Source-Available，非开源）**，详见 [LICENSE](LICENSE)。
 
-## ✨ 核心特性
+## ✨ 核心特性（v2.1.0）
 
-- **🧊 轻量液态玻璃 UI（4.1 MB 极速小包）**：基于 `Kyant0/AndroidLiquidGlass` 与 `Capsule` 打造，悬浮四底栏支持按住/拖动**液态透镜水滴折射与单次刻度震动**、再点回顶与平板横屏居中适配，内置 **6 套浅/深色自适应流光壁纸**。
-- **⚡ 原生 eBPF 毫秒级唤醒**：独立 ARM64 C 守护进程挂载内核 `binder_transaction` 探针，同步跨进程调用毫秒解冻，不卡死、不丢响应。
-- **💬 微信 / QQ 保通知专项**：退后台保留 `:push` / `:MSF` 消息推送通道，自动冻结小程序与冗余子进程，收消息不漏且杜绝后台偷跑。
-- **📊 全链路实时能效中心**：实时整机功耗、亮/息屏待机均耗与守护战报、功耗/电量/温度三线叠加图、前台应用时间轴、**按日持久化的实时唤醒榜（升级不清零）**、内存 Top 10 一键冻结/强力托管与底层电池健康度。
-- **💊 极简磨砂微胶囊（永久免费）**：顶部悬浮显示实时功耗、温度与已冻应用数，支持自由调节位置、字号、透明度与显示项，默认横屏自动隐藏。
-- **☁️ 本地免费 + Pro 云端 3 日滚动备份**：本地 JSON 导入/导出永久免费；Pro 云端备份单条上限 **128 KB**，按最近 3 个有备份的日期滚动保留（久未操作或卸载永不自动清空），支持每日自动云备份开关、按日恢复及单条/一键清空。
-- **🧩 内置开机自启防掉模块**：无需外部找 zip，App 内一键自动适配并刷入 KernelSU / APatch / Magisk；应用内支持国内直链静默检查与一键下载更新。
+- **🧊 轻量液态玻璃 UI（4.3 MB 极速小包）**：基于 `Kyant0/AndroidLiquidGlass` 与 `Capsule` 打造，悬浮四底栏支持液态透镜折射、单次刻度震动、再点回顶与平板横屏适配，内置 **6 套浅/深色自适应流光壁纸**。
+- **⚡ 原生 eBPF 毫秒级唤醒与防死锁守护**：独立 ARM64 静态 C 守护进程挂载内核 `binder_transaction` 探针，**先写 BPF map 再冻结 cgroup** 消除同步调用死锁；内置 `oom_adj ≥ 250` 保护（不误冻语音/视频通话与音乐）、崩溃异步全量自解冻，以及 ColorOS Athena / OriginOS PEM 主动自解冻防假死。
+- **🧹 ROM 专属精简 & 防冲突中心（Beta，本地永久免费）**：入口位于「偏好页」，独立模块 `freezerx_debloat` 与守护模块隔离；首次部署后增减勾选支持**实时热同步（无需重刷）**；内置 **1,900+ 跨 ROM 精简规则、420 条硬编码核心保护红线、替代应用校验、全厂商系统自带墓碑冲突缓解与 3 次未开机自动回滚（含自动 `pm enable` 恢复）**，支持匿名上报未知系统包共建规则库。
+- **💬 微信 / QQ 保通知与双开分身独立托管**：退后台保留 `:push` / `:MSF` 消息通道，冻结小程序与冗余子进程；双开/工作空间分身支持独立策略；四大厂商系统推送（MiPush / 欢太 MCS / vivo / 荣耀华为）默认免冻保护。
+- **📊 跨 ROM 全链路实时能效中心**：完整统计夜间 Deep Doze 息屏待机时长，自适应 µA/mA 单位、双电芯串联电压与 80% 旁路充电；覆盖 HyperOS / ColorOS / OriginOS / OneUI / 联发科天玑电池健康度与循环次数；提供功耗/电量/温度三线叠加图、前台应用时间轴、唤醒榜溯源（一键严格隔离）、7 日趋势与 30 天历史周期明细。
+- **💊 极简磨砂微胶囊（永久免费）**：支持**单独开启微胶囊而不挂常驻通知栏**，后台持续实时同步功耗、温度与已冻数；支持高温/高耗预警变色、全屏横屏瞬时隐藏与 Android 12–17 触控穿透保护。
+- **☁️ 本地免费 + Pro 云端 3 日滚动备份**：本地 JSON 导入/导出永久免费；Pro 云端备份单条上限 **128 KB**，按最近 3 个有备份日期滚动保留，卸载不自动清空，支持按日恢复及单条/一键清空。
+- **🧩 内置防掉模块与正式版多源更新**：App 内一键自动适配刷入 KernelSU / APatch / Magisk 开机自启防掉模块；更新检测采用多源择优机制（仅推送正式版），确保新正式版及时触达。
 
 ---
 
@@ -65,12 +64,14 @@
 
 ## 🔑 免费版与 Pro 权益说明
 
-- **永久免费**：原生 eBPF 冻结引擎、均衡/极致/消息优先三大省电方案、应用托管与批量设置、极简磨砂微胶囊悬浮窗、实时功耗图表与唤醒榜、本地 JSON 导入导出、开机自启防掉模块。
+- **永久免费**：原生 eBPF 冻结引擎、双开分身独立策略、互拉拦截/息屏低耗/ZRAM 冷页回写/高温控温、均衡/极致/消息优先三大方案、**本地 ROM 精简与实时热同步/防卡米回滚/匿名上报**、基础微胶囊悬浮窗、实时功耗图表与近 3 天历史周期、本地 JSON 导入导出、开机自启防掉模块。
 - **Pro 专属**（新设备免费畅享 **7 天全功能试用**，应用内「偏好 → 激活与 Pro 授权」自助开通，硬件级一机一码刷机自动恢复，支持每 30 天自助换机解绑）：
   - 微信 / QQ 保通知专项
+  - 云端一键推荐与 ROM 精简规则云端热更新
   - 高级微调（切后台 `1~15s` / 熄屏 `0.5~10s` / 回冻 `1~15s`）
-  - 低电量 / 夜间自动切极致省电
-  - Pro 云端 3 日滚动快照备份（仅正式 Pro）
+  - 低电量 / 夜间 / 移动数据自动切极致省电
+  - 唤醒溯源明细、7 日趋势、完整 30 天历史周期与微胶囊进阶定制
+  - 6 款液态玻璃壁纸与 Pro 云端 3 日滚动快照备份（仅正式 Pro）
 
 ---
 
@@ -100,4 +101,6 @@
 > [!IMPORTANT]
 > Copyright © 2026 **连灿 (yunyu614 / [liancan.top](https://liancan.top))**. All Rights Reserved.
 >
-> FreezerX 核心冻结引擎、能效分析模块、原生 eBPF 守护进程与品牌图标均为作者原创作品，未经书面许可禁止二次打包、绕过授权校验或商业倒卖；第三方 UI 开源库保留其各自 Apache-2.0 许可。本软件所有功耗与进程数据均在设备本地处理，绝不上传任何个人隐私。
+> FreezerX 核心冻结引擎、能效分析模块、原生 eBPF 守护进程与品牌图标均为作者原创作品，未经书面许可禁止二次打包、绕过授权校验或商业倒卖；第三方 UI 开源库保留其各自 Apache-2.0 许可。本软件所有功耗与进程数据均在设备本地处理，绝不上传任何个人隐私（ROM 精简未知包上报仅含用户手动触发的 ROM 标识与系统包名）。
+>
+> **高权限免责提示**：Root 冻结、ROM 精简与关闭系统自带墓碑属于高权限操作，不同品牌 ROM 与系统更新存在个体差异。尽管已内置 420 条核心保护红线与 3 次未开机自动回滚机制，操作前仍请务必备份重要数据；继续使用即表示您已了解风险并自愿承担操作后果。
