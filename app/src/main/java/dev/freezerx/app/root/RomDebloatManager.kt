@@ -263,7 +263,7 @@ object RomDebloatManager {
                 val conn = (URL(CLOUD_RULES_URL).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 5_000
                     readTimeout = 6_000
-                    setRequestProperty("User-Agent", "FreezerX-Debloat/2.1.0-beta.4")
+                    setRequestProperty("User-Agent", "FreezerX-Debloat/2.1.0-beta.1")
                 }
                 try {
                     if (conn.responseCode == 200) {
@@ -668,8 +668,8 @@ object RomDebloatManager {
         val moduleProp = """
             id=freezerx_debloat
             name=FreezerX ROM Debloat & Guard
-            version=2.1.0-beta.4
-            versionCode=204
+            version=2.1.0-beta.1
+            versionCode=205
             author=yunyu614
             description=Systemless ROM debloat (${safeItems.size} items) + anti-conflict vendor freezer tweak with 3-bootloop auto-rollback watchdog.
         """.trimIndent() + "\n"

@@ -11,7 +11,7 @@ on:
 
 jobs:
   verify-native-and-scripts:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
 
@@ -19,17 +19,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install eBPF/C verification toolchain
+      - name: Install ARM64 static eBPF/C build toolchain
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang llvm libbpf-dev linux-libc-dev gcc
+          sudo apt-get install -y -qq clang llvm libbpf-dev libelf-dev zlib1g-dev libzstd-dev linux-libc-dev gcc pkg-config file binutils
 
-      - name: Verify eBPF tracepoint programs compile & check trace_entry ABI offset
+      - name: Build eBPF tracepoint objects & verify trace_entry ABI offset
         run: |
+          mkdir -p /tmp/arm64-out
           ARCH_INC="/usr/include/$(uname -m)-linux-gnu"
-          clang -O2 -g -target bpf -I"$ARCH_INC" -c daemon/freezerx_binder.bpf.c -o /tmp/freezerx_binder.bpf.o
-          clang -O2 -g -target bpf -I"$ARCH_INC" -c magisk-addon/daemon/binder_frozen.bpf.c -o /tmp/binder_frozen.bpf.o
-          # Verify both BPF structs place to_proc at offset 16 and reply at offset 24 (after 8-byte trace_entry header)
+          clang -O2 -g -target bpf -I"$ARCH_INC" -c daemon/freezerx_binder.bpf.c -o /tmp/arm64-out/freezerx_binder.bpf.o
+          clang -O2 -g -target bpf -I"$ARCH_INC" -c magisk-addon/daemon/binder_frozen.bpf.c -o /tmp/arm64-out/freezerd.bpf.o
           cat > /tmp/check_abi.c <<'EOF'
           #include <stddef.h>
           #include <stdint.h>
@@ -58,17 +58,32 @@ jobs:
           EOF
           gcc -Wall -Werror /tmp/check_abi.c -o /tmp/check_abi && /tmp/check_abi
 
-      - name: Verify freezerx_daemon.c compiles cleanly against libbpf
+      - name: Build static ARM64 freezerx-daemon binary
         run: |
-          gcc -Wall -Wextra -Wno-unused-parameter -O2 daemon/freezerx_daemon.c -lbpf -o /tmp/freezerx_daemon_host
-          ls -lh /tmp/freezerx_daemon_host
+          STATIC_LIBS="$(pkg-config --static --libs libbpf 2>/dev/null || echo '-lbpf -lelf -lz -lzstd')"
+          gcc -Wall -Wextra -Wno-unused-parameter -O2 -static daemon/freezerx_daemon.c -o /tmp/arm64-out/freezerx-daemon ${STATIC_LIBS} -lpthread
+          strip /tmp/arm64-out/freezerx-daemon
+          file /tmp/arm64-out/freezerx-daemon
+          file /tmp/arm64-out/freezerx-daemon | grep -qi "aarch64"
+          file /tmp/arm64-out/freezerx-daemon | grep -qi "statically linked"
+          grep -a -q "max_brightness" /tmp/arm64-out/freezerx-daemon
+          grep -a -q "power_samples.csv" /tmp/arm64-out/freezerx-daemon
+          ls -lh /tmp/arm64-out/
 
       - name: Run 3-Bootloop Anti-Brick Watchdog Mock Tests
         run: |
           sed -i 's/\r$//' scripts/test_debloat_watchdog.sh
           bash scripts/test_debloat_watchdog.sh
 
+      - name: Upload Fresh ARM64 Daemon & eBPF Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-ebpf-binaries
+          path: /tmp/arm64-out/*
+          if-no-files-found: error
+
   build-release:
+    needs: verify-native-and-scripts
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -76,6 +91,22 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Inject Fresh ARM64 Daemon & eBPF Objects into APK Assets
+        uses: actions/download-artifact@v4
+        with:
+          name: arm64-ebpf-binaries
+          path: /tmp/arm64-in
+
+      - name: Stage Fresh Binaries
+        run: |
+          cp -f /tmp/arm64-in/freezerx-daemon app/src/main/assets/ebpf/freezerx-daemon
+          cp -f /tmp/arm64-in/freezerx-daemon daemon/freezerx-daemon
+          cp -f /tmp/arm64-in/freezerx_binder.bpf.o app/src/main/assets/ebpf/freezerx_binder.bpf.o
+          cp -f /tmp/arm64-in/freezerx_binder.bpf.o daemon/freezerx_binder.bpf.o
+          cp -f /tmp/arm64-in/freezerd.bpf.o magisk-addon/daemon/freezerd.bpf.o
+          chmod 0755 app/src/main/assets/ebpf/freezerx-daemon daemon/freezerx-daemon
+          ls -lh app/src/main/assets/ebpf/
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -100,14 +131,20 @@ jobs:
           fi
           ./gradlew :engine:test :kernel:test :xposed:testDebugUnitTest :app:testDebugUnitTest :app:assembleRelease --console=plain
 
-      - name: Verify R8 Preserved XposedInit Entry Point in Release APK
+      - name: Verify Release APK Preserves XposedInit & Fresh ARM64 Daemon
         run: |
           APK=$(ls app/build/outputs/apk/release/*.apk | head -n1)
-          unzip -o "$APK" 'classes*.dex' -d /tmp/apk_dex >/dev/null
-          if grep -a -q "Ldev/freezerx/app/XposedInit;" /tmp/apk_dex/classes*.dex; then
+          unzip -o "$APK" 'classes*.dex' 'assets/ebpf/freezerx-daemon' -d /tmp/apk_verify >/dev/null
+          if grep -a -q "Ldev/freezerx/app/XposedInit;" /tmp/apk_verify/classes*.dex; then
             echo "PASS: XposedInit preserved in Release APK DEX!"
           else
             echo "FAIL: XposedInit was stripped or renamed by R8!"
+            exit 1
+          fi
+          if grep -a -q "max_brightness" /tmp/apk_verify/assets/ebpf/freezerx-daemon; then
+            echo "PASS: Fresh ARM64 static freezerx-daemon embedded in APK!"
+          else
+            echo "FAIL: Stale freezerx-daemon detected in APK!"
             exit 1
           fi
 
