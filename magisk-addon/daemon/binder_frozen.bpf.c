@@ -32,8 +32,12 @@ struct {
     __uint(max_entries, 8192);
 } frozen_pids SEC(".maps");
 
-/* tracepoint entry（7 个 4 字节字段，与 binder_trace.h 一致）；BPF 程序最多 5 个形参，故通过 ctx 直接读取 */
+/* tracepoint entry（含内核 8 字节 trace_entry 头 + 7 个 4 字节字段，与 binder_trace.h 一致） */
 struct txn_ctx {
+    __u16 common_type;
+    __u8  common_flags;
+    __u8  common_preempt_count;
+    __s32 common_pid;
     __u32 debug_id;
     __u32 target_node;
     __u32 to_proc;

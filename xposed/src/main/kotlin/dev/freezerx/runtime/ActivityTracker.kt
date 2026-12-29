@@ -15,7 +15,7 @@ import java.util.IdentityHashMap
  * Not thread-safe by itself; it is only used on the module's engine thread.
  */
 class ActivityTracker(private val engine: FreezerEngine) {
-    private val foregroundActivities = IdentityHashMap<Int, MutableSet<Any>>()
+    private val foregroundActivities = HashMap<Int, MutableSet<Any>>()
 
     fun onActivityState(uid: Int, packageName: String, activity: Any, state: String) {
         val activities = foregroundActivities.getOrPut(uid) { newSet() }

@@ -227,7 +227,11 @@ class PowerMonitor private constructor(private val context: Context) {
         var maxTs = lastIngested
         var prevTs = lastIngested
         var prevCharging = prefs.getBoolean(KEY_LAST_DAEMON_CHARGING, false)
-        var prevScreenOn: Boolean? = null
+        var prevScreenOn: Boolean? = if (prefs.contains(KEY_LAST_DAEMON_SCREEN_ON)) {
+            prefs.getBoolean(KEY_LAST_DAEMON_SCREEN_ON, true)
+        } else {
+            null
+        }
         var cycle = currentCycle
         var cycleChanged = false
         val coveredSnapshot = liveCoveredIntervals.toList()
@@ -289,12 +293,17 @@ class PowerMonitor private constructor(private val context: Context) {
                         null
                     }
 
-                    // Skip ONLY samples that fall inside an exact interval already credited by live sampleNow(),
-                    // so overnight Deep Doze gaps are 100% preserved and credited to screenOffMs!
-                    val overlappedWithLiveApp = coveredSnapshot.any { (s, e) ->
+                    // Compute net uncovered duration for [prevTs, ts] against live-covered intervals so a
+                    // post-wake daemon sample landing within ±3s of sampleNow() NEVER swallows an 8h Deep Doze gap!
+                    val pointOverlapped = coveredSnapshot.any { (s, e) ->
                         ts in (s - 3_000L)..(e + 3_000L)
                     }
-                    if (!overlappedWithLiveApp) {
+                    val uncoveredMs = if (prevTs in 1 until ts) {
+                        uncoveredDurationMs(prevTs, ts, coveredSnapshot)
+                    } else {
+                        0L
+                    }
+                    if (!pointOverlapped) {
                         db.insertSample(
                             PowerSample(
                                 timestamp = ts,
@@ -309,7 +318,8 @@ class PowerMonitor private constructor(private val context: Context) {
                                 frozenCount = frozenCount,
                             ),
                         )
-
+                    }
+                    if (!pointOverlapped || uncoveredMs > 5_000L) {
                         if (prevCharging && !charging) {
                             flushDaemonSlice()
                             val fresh = ChargeCycleRecord(
@@ -327,12 +337,12 @@ class PowerMonitor private constructor(private val context: Context) {
                             val newId = db.saveCycle(fresh)
                             cycle = fresh.copy(id = newId)
                             cycleChanged = true
-                        } else if (!charging && prevTs in 1 until ts) {
+                        } else if (!charging && prevTs in 1 until ts && uncoveredMs > 0L) {
                             val intervalScreenOn = prevScreenOn ?: screenOn
                             // During deep hardware sleep (screen OFF), the SoC suspends all processes for 30m..hours;
                             // NEVER truncate real screen-off deep-sleep gaps to 3-10 minutes!
                             val maxGap = if (intervalScreenOn) 300_000L else 12L * 3_600_000L
-                            val gapMs = (ts - prevTs).coerceAtMost(maxGap)
+                            val gapMs = uncoveredMs.coerceAtMost(maxGap)
                             if (gapMs > 0L) {
                                 val base = cycle ?: run {
                                     val fresh = ChargeCycleRecord(
@@ -418,6 +428,7 @@ class PowerMonitor private constructor(private val context: Context) {
             prefs.edit()
                 .putLong(KEY_LAST_DAEMON_TS, maxTs)
                 .putBoolean(KEY_LAST_DAEMON_CHARGING, prevCharging)
+                .putBoolean(KEY_LAST_DAEMON_SCREEN_ON, prevScreenOn ?: true)
                 .apply()
         }
     }
@@ -526,8 +537,8 @@ class PowerMonitor private constructor(private val context: Context) {
 
     /** Updates hardware battery health metrics read by the root daemon from sysfs. */
     fun updateBatteryHealth(cycleCount: Int, chargeFullUah: Int, chargeDesignUah: Int) {
-        val fullMah = if (chargeFullUah > 20_000) chargeFullUah / 1000 else chargeFullUah
-        val designMah = if (chargeDesignUah > 20_000) chargeDesignUah / 1000 else chargeDesignUah
+        val fullMah = if (chargeFullUah >= 100_000) chargeFullUah / 1000 else chargeFullUah
+        val designMah = if (chargeDesignUah >= 100_000) chargeDesignUah / 1000 else chargeDesignUah
         val cur = _state.value
         if (cur.cycleCount != cycleCount || cur.chargeFullMah != fullMah || cur.chargeDesignMah != designMah) {
             _state.value = cur.copy(
@@ -546,30 +557,41 @@ class PowerMonitor private constructor(private val context: Context) {
      *  - If screen is on and 3 consecutive samples stay in 80..12,000 without ever seeing >= 15,000,
      *    auto-switches to mA so any OEM reporting mA works out of the box.
      */
-    private var detectedMicroAmps: Boolean = run {
+    private val brandPrefersMa: Boolean = run {
         val brand = "${Build.BRAND} ${Build.MANUFACTURER}".lowercase()
-        val prefersMa = brand.contains("oppo") || brand.contains("oneplus") || brand.contains("realme") ||
+        brand.contains("oppo") || brand.contains("oneplus") || brand.contains("realme") ||
             brand.contains("oplus") || brand.contains("huawei") || brand.contains("honor")
-        prefs.getBoolean(KEY_UNIT_UA, !prefersMa)
     }
+    private var detectedMicroAmps: Boolean = prefs.getBoolean(KEY_UNIT_UA, !brandPrefersMa)
     private var everSawUa: Boolean = prefs.getBoolean(KEY_UNIT_UA_LOCKED, false)
+    private var highUaStreak: Int = 0
     private var lowScreenOnStreak: Int = 0
 
     private fun toMilliAmps(rawCurrent: Int, screenOn: Boolean): Double {
         if (rawCurrent == Int.MIN_VALUE || rawCurrent == Int.MAX_VALUE) return 0.0
         val absRaw = abs(rawCurrent.toLong())
-        if (absRaw >= 15_000L) {
-            if (!detectedMicroAmps || !everSawUa) {
+        val uaThreshold = if (brandPrefersMa) 50_000L else 35_000L
+        val neededUaStreak = if (brandPrefersMa) 2 else 1
+        if (absRaw >= uaThreshold) {
+            highUaStreak++
+            lowScreenOnStreak = 0
+            if (highUaStreak >= neededUaStreak && (!detectedMicroAmps || !everSawUa)) {
                 detectedMicroAmps = true
                 everSawUa = true
                 prefs.edit().putBoolean(KEY_UNIT_UA, true).putBoolean(KEY_UNIT_UA_LOCKED, true).apply()
             }
-            lowScreenOnStreak = 0
-        } else if (detectedMicroAmps && !everSawUa && screenOn && absRaw in 80L..12_000L) {
-            lowScreenOnStreak++
-            if (lowScreenOnStreak >= 3) {
-                detectedMicroAmps = false
-                prefs.edit().putBoolean(KEY_UNIT_UA, false).apply()
+        } else {
+            highUaStreak = 0
+            if (detectedMicroAmps && screenOn && absRaw in 80L..12_000L) {
+                lowScreenOnStreak++
+                val neededLowStreak = if (everSawUa) 10 else 3
+                if (lowScreenOnStreak >= neededLowStreak) {
+                    // Self-heal if a transient fast-charge spike falsely locked uA on an mA-reporting device
+                    detectedMicroAmps = false
+                    everSawUa = false
+                    lowScreenOnStreak = 0
+                    prefs.edit().putBoolean(KEY_UNIT_UA, false).putBoolean(KEY_UNIT_UA_LOCKED, false).apply()
+                }
             }
         }
         return if (detectedMicroAmps) absRaw / 1000.0 else absRaw.toDouble()
@@ -598,9 +620,11 @@ class PowerMonitor private constructor(private val context: Context) {
         val screenOn = powerManager?.isInteractive ?: (snap?.screenOn != false)
         val rawCurrent = batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0
         val magnitudeMa = toMilliAmps(rawCurrent, screenOn)
-        val multiplier = if (_state.value.dualCellEnabled) 2.0 else 1.0
-        val signedMa = ((if (charging) -magnitudeMa else magnitudeMa) * multiplier).roundToInt()
-        val powerMw = ((signedMa * (voltageMv / 1000.0))).roundToInt()
+        val signedMa = (if (charging) -magnitudeMa else magnitudeMa).roundToInt()
+        // For dual-cell 2S batteries: if kernel reports single-cell voltage (< 6.0V), double voltage;
+        // if kernel already reports 2S pack voltage (~7.6-9.0V), do NOT double again!
+        val effectiveVoltageMv = if (_state.value.dualCellEnabled && voltageMv < 6_000) voltageMv * 2 else voltageMv
+        val powerMw = ((signedMa * (effectiveVoltageMv / 1000.0))).roundToInt()
 
         val fgPkg = if (screenOn) snap?.foregroundPackage else null
         val frozenCount = snap?.stats?.frozen ?: 0
@@ -861,10 +885,45 @@ class PowerMonitor private constructor(private val context: Context) {
         private const val KEY_PREV_THAW_DELAY = "prev_thaw_delay_ms"
         private const val KEY_LAST_DAEMON_TS = "last_daemon_power_ts"
         private const val KEY_LAST_DAEMON_CHARGING = "last_daemon_charging"
+        private const val KEY_LAST_DAEMON_SCREEN_ON = "last_daemon_screen_on"
         private const val KEY_UNIT_UA = "current_unit_is_ua_v2"
         private const val KEY_UNIT_UA_LOCKED = "current_unit_ua_locked"
         private const val STANDBY_ALERT_MW = 850
         private const val STANDBY_ALERT_DURATION_MS = 180_000L
+
+        /**
+         * Returns the net duration in [startTs, endTs] NOT already covered by any interval in [covered].
+         * Merges overlapping covered intervals so overnight Deep Doze gaps are never lost when a
+         * post-wake sample overlaps only the trailing few seconds.
+         */
+        internal fun uncoveredDurationMs(
+            startTs: Long,
+            endTs: Long,
+            covered: List<Pair<Long, Long>>,
+        ): Long {
+            if (endTs <= startTs) return 0L
+            val clipped = covered.mapNotNull { (s, e) ->
+                val cs = maxOf(startTs, s)
+                val ce = minOf(endTs, e)
+                if (ce > cs) cs to ce else null
+            }.sortedBy { it.first }
+            if (clipped.isEmpty()) return endTs - startTs
+            var coveredSum = 0L
+            var curS = clipped[0].first
+            var curE = clipped[0].second
+            for (i in 1 until clipped.size) {
+                val (ns, ne) = clipped[i]
+                if (ns <= curE) {
+                    if (ne > curE) curE = ne
+                } else {
+                    coveredSum += (curE - curS)
+                    curS = ns
+                    curE = ne
+                }
+            }
+            coveredSum += (curE - curS)
+            return ((endTs - startTs) - coveredSum).coerceAtLeast(0L)
+        }
 
         @Volatile
         private var instance: PowerMonitor? = null

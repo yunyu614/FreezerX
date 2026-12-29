@@ -253,7 +253,7 @@ class MainActivity : ComponentActivity() {
         if (OnboardingPrefs.isCompleted(this)) {
             rootController.startAsync()
         }
-        if (monitor.state.value.notificationEnabled) {
+        if (monitor.state.value.notificationEnabled || monitor.state.value.overlayEnabled) {
             runCatching { PowerMonitorService.start(this) }
         }
         setContent {
@@ -521,6 +521,7 @@ fun AppRoot(
                                     wakeLeaderboard = wakeLeaderboard,
                                     blockedWakesToday = blockedWakesToday,
                                     hasProAccess = licenseState.hasProAccess,
+                                    isActive = active,
                                     scrollToTopEpoch = scrollToTopEpochs[Page.Power] ?: 0,
                                     bottomPadding = bottomContentPadding,
                                     onOpenActivation = {

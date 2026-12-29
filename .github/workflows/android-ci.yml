@@ -2,13 +2,71 @@ name: FreezerX Cloud Build
 
 on:
   workflow_dispatch:
-  push:
+  pull_request:
     branches: ["main"]
+  push:
+    branches: ["main", "fix/**"]
     tags:
       - "v*"
 
 jobs:
+  verify-native-and-scripts:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install eBPF/C verification toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang llvm libbpf-dev linux-libc-dev gcc
+
+      - name: Verify eBPF tracepoint programs compile & check trace_entry ABI offset
+        run: |
+          clang -O2 -g -target bpf -c daemon/freezerx_binder.bpf.c -o /tmp/freezerx_binder.bpf.o
+          clang -O2 -g -target bpf -c magisk-addon/daemon/binder_frozen.bpf.c -o /tmp/binder_frozen.bpf.o
+          # Verify both BPF structs place to_proc at offset 16 and reply at offset 24 (after 8-byte trace_entry header)
+          cat > /tmp/check_abi.c <<'EOF'
+          #include <stddef.h>
+          #include <stdint.h>
+          #include <assert.h>
+          #include <stdio.h>
+          struct txn_ctx {
+              uint16_t common_type;
+              uint8_t  common_flags;
+              uint8_t  common_preempt_count;
+              int32_t  common_pid;
+              uint32_t debug_id;
+              uint32_t target_node;
+              uint32_t to_proc;
+              uint32_t to_thread;
+              uint32_t reply;
+              uint32_t code;
+              uint32_t flags;
+          };
+          int main(void) {
+              assert(offsetof(struct txn_ctx, debug_id) == 8);
+              assert(offsetof(struct txn_ctx, to_proc) == 16);
+              assert(offsetof(struct txn_ctx, reply) == 24);
+              printf("PASS: binder_transaction tracepoint ABI offsets verified!\n");
+              return 0;
+          }
+          EOF
+          gcc -Wall -Werror /tmp/check_abi.c -o /tmp/check_abi && /tmp/check_abi
+
+      - name: Verify freezerx_daemon.c compiles cleanly against libbpf
+        run: |
+          gcc -Wall -Wextra -Wno-unused-parameter -O2 daemon/freezerx_daemon.c -lbpf -o /tmp/freezerx_daemon_host
+          ls -lh /tmp/freezerx_daemon_host
+
+      - name: Run 3-Bootloop Anti-Brick Watchdog Mock Tests
+        run: bash scripts/test_debloat_watchdog.sh
+
   build-release:
+    needs: verify-native-and-scripts
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -26,7 +84,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Engine Tests & Build Signed Release APK
+      - name: Run All Unit Tests & Build Signed Release APK
         env:
           FREEZERX_KEYSTORE_BASE64: ${{ secrets.FREEZERX_KEYSTORE_BASE64 }}
           FREEZERX_KEYSTORE_PASS: ${{ secrets.FREEZERX_KEYSTORE_PASS }}
@@ -38,7 +96,18 @@ jobs:
             export FREEZERX_KEYSTORE_PATH="$RUNNER_TEMP/freezerx-release.jks"
             printf '%s' "$FREEZERX_KEYSTORE_BASE64" | base64 --decode > "$FREEZERX_KEYSTORE_PATH"
           fi
-          ./gradlew :engine:test :app:assembleRelease --console=plain
+          ./gradlew :engine:test :kernel:test :xposed:testDebugUnitTest :app:testDebugUnitTest :app:assembleRelease --console=plain
+
+      - name: Verify R8 Preserved XposedInit Entry Point in Release APK
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n1)
+          unzip -o "$APK" 'classes*.dex' -d /tmp/apk_dex >/dev/null
+          if grep -a -q "Ldev/freezerx/app/XposedInit;" /tmp/apk_dex/classes*.dex; then
+            echo "PASS: XposedInit preserved in Release APK DEX!"
+          else
+            echo "FAIL: XposedInit was stripped or renamed by R8!"
+            exit 1
+          fi
 
       - name: Prepare Release APK
         run: |

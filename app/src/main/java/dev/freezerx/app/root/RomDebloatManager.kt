@@ -26,6 +26,105 @@ import java.util.zip.ZipOutputStream
  *  5. Offline bundled `assets/debloat/debloat_rules.json` + cloud hot-update + manual anonymous report.
  */
 object RomDebloatManager {
+    internal val VALID_PKG_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$")
+
+    /**
+     * Hard-coded anti-bootloop redline that cannot be bypassed even if a cloud rule update
+     * or stale JSON accidentally marks one of these packages as "safe".
+     */
+    internal val HARD_REDLINE_PACKAGES: Set<String> = setOf(
+        // OneUI bootloop & core auth/biometrics/telephony
+        "com.samsung.android.framework.res",
+        "com.samsung.android.authfw",
+        "com.sec.android.providers.security",
+        "com.samsung.android.knox.containercore",
+        "com.samsung.android.knox.zt.framework",
+        "com.sec.knox.seandroid",
+        "com.samsung.android.biometrics.app.setting",
+        "com.samsung.android.bio.face.service",
+        "com.samsung.android.fingerprint.service",
+        "com.sec.phone",
+        "com.sec.ims.android",
+        "com.sec.imsservice",
+        "com.sec.epdg",
+        "com.samsung.commonimsservice",
+        // HyperOS / MIUI bootloop & security/input/NFC
+        "com.miui.cloudservice.sysbase",
+        "com.miui.cloudservice",
+        "com.miui.system.overlay",
+        "com.miui.systemui.devices.overlay",
+        "com.miui.settings.rro.device.type.overlay",
+        "com.miui.securityinputmethod",
+        "com.miui.tsmclient",
+        "com.miui.securityadd",
+        "com.miui.daemon",
+        "com.miui.biometric",
+        // ColorOS / OPLUS / OnePlus core overlays, media, security, AOD
+        "com.oneplus.vendoroverlay.com.android.providers.settings",
+        "com.oneplus.providers.media",
+        "com.oplus.securitykeyboard",
+        "com.coloros.securitykeyboard",
+        "com.coloros.securityguard",
+        "com.oplus.aod",
+        "com.oneplus.aod",
+        "com.oplus.launcher",
+        "com.oplus.systemui",
+        "com.oplus.biometrics",
+        // OriginOS / vivo core UI/system services
+        "com.vivo.systemblur.server",
+        "com.vivo.sps",
+        "com.vivo.epm",
+        "com.vivo.upslide",
+        "com.vivo.permissionmanager",
+        "com.vivo.fingerprintui",
+        "com.vivo.faceui",
+        "com.bbk.account",
+        // MagicOS / EMUI framework, bluetooth, permissions
+        "com.huawei.frameworkhwext.honor",
+        "com.huawei.featurelayer.featureframework",
+        "com.huawei.bluetooth",
+        "com.hihonor.bluetooth",
+        "com.huawei.permissioncontroller",
+        "com.hihonor.permissioncontroller",
+        "com.hihonor.systemui",
+        // Flyme core account/setup/systemui
+        "com.meizu.account",
+        "com.meizu.flyme.service.find",
+        "com.meizu.setup",
+        "com.meizu.systemui",
+        // Google / AOSP universal Wi-Fi, UDFPS, RIL, Bluetooth, NFC, Media, NetworkStack
+        "com.google.android.wifi.resources.xiaomi",
+        "com.google.android.wifi.resources.overlay.common",
+        "com.google.android.overlay.udfpsoverlay",
+        "com.google.android.grilservice",
+        "com.android.bluetooth",
+        "com.android.nfc",
+        "com.android.providers.media.module",
+        "com.android.networkstack",
+        "com.android.networkstack.tethering",
+        "com.google.android.networkstack",
+        "com.google.android.networkstack.tethering",
+    )
+
+    internal fun isHardProtectedDebloatPackage(pkg: String): Boolean {
+        val p = pkg.trim()
+        if (!VALID_PKG_REGEX.matches(p)) return true
+        if (p in HARD_REDLINE_PACKAGES) return true
+        val lower = p.lowercase()
+        if (lower.endsWith(".framework.res") || lower.contains(".rro.") || lower.endsWith(".rro")) return true
+        if (lower.contains(".vendoroverlay.") || lower.contains("udfpsoverlay") || lower.contains("wifi.resources")) return true
+        if (lower.startsWith("com.samsung.android.biometrics") || lower.startsWith("com.android.networkstack")) return true
+        return false
+    }
+
+    internal fun isSafeOverlayPath(path: String): Boolean {
+        if (!path.startsWith("/system/")) return false
+        if (path.contains("..") || path.any { it == '\'' || it == '"' || it == '`' || it == '$' || it == ';' || it == '\n' || it == '\r' || it == ' ' }) {
+            return false
+        }
+        return true
+    }
+
     private const val CLOUD_RULES_URL = "https://freezerx.liancan.top/debloat_rules.json"
     private const val REPORT_API_URL = "https://api.liancan.top/api/debloat/report"
     private const val PREFS_NAME = "freezerx_debloat_prefs"
@@ -164,7 +263,7 @@ object RomDebloatManager {
                 val conn = (URL(CLOUD_RULES_URL).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 5_000
                     readTimeout = 6_000
-                    setRequestProperty("User-Agent", "FreezerX-Debloat/2.1.0-beta.3")
+                    setRequestProperty("User-Agent", "FreezerX-Debloat/2.1.0-beta.4")
                 }
                 try {
                     if (conn.responseCode == 200) {
@@ -192,31 +291,39 @@ object RomDebloatManager {
         return JSONObject(bundled) to "App 本地内置规则"
     }
 
-    private fun resolveOverlayDir(sourceDir: String?): String? {
+    internal fun resolveOverlayDir(sourceDir: String?): String? {
         if (sourceDir.isNullOrBlank()) return null
         val parent = File(sourceDir).parent ?: return null
-        return when {
+        val normalized = when {
             parent.startsWith("/system/app/") || parent.startsWith("/system/priv-app/") -> parent
             parent.startsWith("/system/product/app/") || parent.startsWith("/system/product/priv-app/") -> parent
             parent.startsWith("/system/system_ext/app/") || parent.startsWith("/system/system_ext/priv-app/") -> parent
+            parent.startsWith("/system/vendor/app/") || parent.startsWith("/system/vendor/priv-app/") -> parent
             parent.startsWith("/product/app/") || parent.startsWith("/product/priv-app/") -> "/system$parent"
             parent.startsWith("/system_ext/app/") || parent.startsWith("/system_ext/priv-app/") -> "/system$parent"
+            parent.startsWith("/vendor/app/") || parent.startsWith("/vendor/priv-app/") -> "/system$parent"
             else -> null
         }
+        return normalized?.takeIf { isSafeOverlayPath(it) }
     }
 
-    private fun detectAlternatives(pm: PackageManager): Set<String> {
-        val have = HashSet<String>()
-        val installedPkgs = runCatching { pm.getInstalledApplications(0).map { it.packageName }.toSet() }.getOrDefault(emptySet())
-        val altBrowsers = setOf("com.android.chrome", "com.microsoft.emmx", "org.mozilla.firefox", "com.quark.browser", "mark.via", "com.brave.browser", "com.UCMobile")
-        if (altBrowsers.any { it in installedPkgs }) have += "browser"
-        val altGalleries = setOf("com.google.android.apps.photos", "com.simplemobiletools.gallery.pro", "org.fossify.gallery", "deckers.thibault.aves")
-        if (altGalleries.any { it in installedPkgs }) have += "gallery"
-        val altFiles = setOf("bin.mt.plus", "com.google.android.apps.nbu.files", "pl.solidexplorer2", "ru.zdevs.zarchiver", "com.mixplorer")
-        if (altFiles.any { it in installedPkgs }) have += "file_manager"
-        val altCalendars = setOf("com.google.android.calendar", "org.fossify.calendar", "com.microsoft.office.outlook")
-        if (altCalendars.any { it in installedPkgs }) have += "calendar"
-        return have
+    private fun detectEnabledPackages(pm: PackageManager): Set<String> =
+        runCatching {
+            pm.getInstalledApplications(0)
+                .filter { it.enabled }
+                .map { it.packageName }
+                .toSet()
+        }.getOrDefault(emptySet())
+
+    internal fun hasAlternativeFor(alt: String, targetPkg: String, enabledPkgs: Set<String>): Boolean {
+        val candidates = when (alt) {
+            "browser" -> setOf("com.android.chrome", "com.microsoft.emmx", "org.mozilla.firefox", "com.quark.browser", "mark.via", "com.brave.browser", "com.UCMobile")
+            "gallery" -> setOf("com.google.android.apps.photos", "com.simplemobiletools.gallery.pro", "org.fossify.gallery", "deckers.thibault.aves")
+            "file_manager" -> setOf("bin.mt.plus", "com.google.android.apps.nbu.files", "pl.solidexplorer2", "ru.zdevs.zarchiver", "com.mixplorer")
+            "calendar" -> setOf("com.google.android.calendar", "org.fossify.calendar", "com.microsoft.office.outlook")
+            else -> return true
+        }
+        return candidates.any { it != targetPkg && it in enabledPkgs }
     }
 
     fun scanDevice(
@@ -229,7 +336,9 @@ object RomDebloatManager {
         val (doc, sourceLabel) = loadRulesJson(context, allowCloud = allowCloud, forceCloudRefresh = forceCloudRefresh)
         val rulesVersion = doc.optString("version", "2026.12.29")
 
-        val redline = HashSet<String>(RootFreezerController.CORE_SYSTEM_BLOCKLIST)
+        val redline = HashSet<String>(RootFreezerController.CORE_SYSTEM_BLOCKLIST).apply {
+            addAll(HARD_REDLINE_PACKAGES)
+        }
         val redArr = doc.optJSONArray("redline")
         if (redArr != null) {
             for (i in 0 until redArr.length()) redline += redArr.optString(i)
@@ -264,7 +373,7 @@ object RomDebloatManager {
         }
 
         val pm = context.packageManager
-        val alternatives = detectAlternatives(pm)
+        val enabledPkgs = detectEnabledPackages(pm)
         val installed = runCatching { pm.getInstalledApplications(PackageManager.MATCH_DISABLED_COMPONENTS) }
             .getOrDefault(emptyList())
 
@@ -273,7 +382,7 @@ object RomDebloatManager {
 
         for (info in installed) {
             val pkg = info.packageName
-            if (pkg in redline || RootFreezerController.isCoreProtected(pkg)) continue
+            if (pkg in redline || isHardProtectedDebloatPackage(pkg) || RootFreezerController.isCoreProtected(pkg)) continue
             val isSystem = (info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
             val overlayDir = resolveOverlayDir(info.sourceDir)
 
@@ -287,10 +396,10 @@ object RomDebloatManager {
                 }
                 val alt = rule.optString("alt", "").trim()
                 val lockedReason = when {
-                    alt == "browser" && "browser" !in alternatives -> "未检测到替代浏览器，已锁定防误删"
-                    alt == "gallery" && "gallery" !in alternatives -> "未检测到替代相册，已锁定防误删"
-                    alt == "file_manager" && "file_manager" !in alternatives -> "未检测到替代文件管理器，已锁定防误删"
-                    alt == "calendar" && "calendar" !in alternatives -> "未检测到替代日历，已锁定防误删"
+                    alt == "browser" && !hasAlternativeFor("browser", pkg, enabledPkgs) -> "未检测到替代浏览器，已锁定防误删"
+                    alt == "gallery" && !hasAlternativeFor("gallery", pkg, enabledPkgs) -> "未检测到替代相册，已锁定防误删"
+                    alt == "file_manager" && !hasAlternativeFor("file_manager", pkg, enabledPkgs) -> "未检测到替代文件管理器，已锁定防误删"
+                    alt == "calendar" && !hasAlternativeFor("calendar", pkg, enabledPkgs) -> "未检测到替代日历，已锁定防误删"
                     else -> null
                 }
                 matched += DebloatEntry(
@@ -351,6 +460,102 @@ object RomDebloatManager {
             .apply()
     }
 
+    internal fun buildPostFsDataScript(disableVendorFreezer: Boolean, romKey: String): String {
+        val vendorTweakBlock = if (disableVendorFreezer && romKey == "hyperos") {
+            """
+            if command -v resetprop >/dev/null 2>&1; then
+              resetprop -n persist.sys.powmillet.enable false 2>/dev/null
+              resetprop -n persist.sys.millet.handshake true 2>/dev/null
+            fi
+            """.trimIndent()
+        } else {
+            "# Vendor freezer tweak disabled"
+        }
+        return """
+            #!/system/bin/sh
+            # 3-Bootloop Auto-Rollback Watchdog + optional memory-only vendor freezer tweak.
+            export PATH="/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:/sbin:/system/bin:/vendor/bin:${'$'}{PATH}"
+            MODDIR=${'$'}{0%/*}
+            GUARD_DIR=/data/adb/freezerx
+            COUNT_FILE="${'$'}GUARD_DIR/.debloat_boot_count"
+            mkdir -p "${'$'}GUARD_DIR"
+
+            if [ -f "${'$'}MODDIR/disable" ] || [ -f "${'$'}GUARD_DIR/.debloat_rolled_back" ]; then
+              exit 0
+            fi
+
+            CNT=0
+            [ -f "${'$'}COUNT_FILE" ] && CNT=$(cat "${'$'}COUNT_FILE" 2>/dev/null | tr -dc '0-9')
+            [ -z "${'$'}CNT" ] && CNT=0
+            CNT=$((CNT + 1))
+            echo "${'$'}CNT" > "${'$'}COUNT_FILE"
+            sync 2>/dev/null || true
+
+            if [ "${'$'}CNT" -ge 3 ]; then
+              # 2 consecutive boots failed to complete -> auto-disable this module & restore pm-disabled packages!
+              touch "${'$'}MODDIR/disable"
+              rm -rf "${'$'}MODDIR/system"
+              echo "0" > "${'$'}COUNT_FILE"
+              date > "${'$'}GUARD_DIR/.debloat_rolled_back" 2>/dev/null || touch "${'$'}GUARD_DIR/.debloat_rolled_back"
+              sync 2>/dev/null || true
+              (
+                WAITED=0
+                while [ "$(getprop sys.boot_completed 2>/dev/null)" != "1" ] && [ "${'$'}WAITED" -lt 180 ]; do
+                  sleep 2
+                  WAITED=$((WAITED + 2))
+                done
+                if [ -f "${'$'}GUARD_DIR/debloat_pkgs.txt" ]; then
+                  while IFS= read -r pkg; do
+                    [ -z "${'$'}pkg" ] && continue
+                    pm enable "${'$'}pkg" >/dev/null 2>&1 || true
+                  done < "${'$'}GUARD_DIR/debloat_pkgs.txt"
+                  rm -f "${'$'}GUARD_DIR/debloat_pkgs.txt"
+                fi
+              ) >/dev/null 2>&1 &
+              exit 0
+            fi
+
+            $vendorTweakBlock
+            exit 0
+        """.trimIndent() + "\n"
+    }
+
+    internal fun buildServiceScript(): String = """
+        #!/system/bin/sh
+        export PATH="/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:/sbin:/system/bin:/system/xbin:/vendor/bin:${'$'}{PATH}"
+        MODDIR=${'$'}{0%/*}
+        GUARD_DIR=/data/adb/freezerx
+
+        # Never run or clear rollback notice if module was disabled/rolled back in post-fs-data.
+        if [ -f "${'$'}MODDIR/disable" ] || [ -f "${'$'}GUARD_DIR/.debloat_rolled_back" ]; then
+          exit 0
+        fi
+
+        WAITED=0
+        while [ "$(getprop sys.boot_completed 2>/dev/null)" != "1" ] && [ "${'$'}WAITED" -lt 120 ]; do
+          sleep 2
+          WAITED=$((WAITED + 2))
+        done
+
+        # CRITICAL: Do NOT reset watchdog counter if boot did not actually complete!
+        if [ "$(getprop sys.boot_completed 2>/dev/null)" != "1" ]; then
+          exit 0
+        fi
+
+        # Boot succeeded cleanly -> reset bootloop watchdog counter (leave .debloat_rolled_back to App UI).
+        mkdir -p "${'$'}GUARD_DIR"
+        echo "0" > "${'$'}GUARD_DIR/.debloat_boot_count"
+        sync 2>/dev/null || true
+
+        # Apply live list stored in /data/adb/freezerx/debloat_pkgs.txt (best-effort)
+        if [ -f "${'$'}GUARD_DIR/debloat_pkgs.txt" ]; then
+          while IFS= read -r pkg; do
+            [ -z "${'$'}pkg" ] && continue
+            pm disable-user --user 0 "${'$'}pkg" >/dev/null 2>&1 || true
+          done < "${'$'}GUARD_DIR/debloat_pkgs.txt"
+        fi
+    """.trimIndent() + "\n"
+
     /**
      * Dynamically builds the independent `freezerx_debloat` module (with 3-bootloop auto-rollback
      * watchdog) and installs it via KernelSU / APatch / Magisk / zero-unzip direct fallback.
@@ -362,12 +567,17 @@ object RomDebloatManager {
         selectedItems: List<DebloatEntry>,
         disableVendorFreezer: Boolean,
     ): Result<String> = runCatching {
-        val prevSelection = getSavedSelection(context)
-        val safeItems = selectedItems.filter { it.lockedReason == null && !RootFreezerController.isCoreProtected(it.packageName) }
+        val prevSelection = getSavedSelection(context).filter { VALID_PKG_REGEX.matches(it) }.toSet()
+        val safeItems = selectedItems.filter {
+            it.lockedReason == null &&
+                VALID_PKG_REGEX.matches(it.packageName) &&
+                !isHardProtectedDebloatPackage(it.packageName) &&
+                !RootFreezerController.isCoreProtected(it.packageName)
+        }
         val nextSelection = safeItems.map { it.packageName }.toSet()
         saveSelection(context, nextSelection, disableVendorFreezer)
 
-        val overlayPaths = safeItems.mapNotNull { it.overlayTargetDir }.distinct().sorted()
+        val overlayPaths = safeItems.mapNotNull { it.overlayTargetDir }.filter { isSafeOverlayPath(it) }.distinct().sorted()
         val disablePkgs = safeItems.map { it.packageName }.distinct().sorted()
         val removedPkgs = (prevSelection - nextSelection).sorted()
         if (overlayPaths.isEmpty() && disablePkgs.isEmpty() && !disableVendorFreezer && removedPkgs.isEmpty()) {
@@ -380,68 +590,9 @@ object RomDebloatManager {
             "[ -f /data/adb/modules/freezerx_debloat/module.prop ] && [ ! -f /data/adb/modules/freezerx_debloat/remove ] && echo 1 || echo 0",
         ).trim() == "1"
 
-        val vendorTweakBlock = if (disableVendorFreezer && rom.key == "hyperos") {
-            """
-            if command -v resetprop >/dev/null 2>&1; then
-              resetprop -n persist.sys.powmillet.enable false 2>/dev/null
-              resetprop -n persist.sys.millet.handshake true 2>/dev/null
-            fi
-            """.trimIndent()
-        } else {
-            "# Vendor freezer tweak disabled"
-        }
-
-        val postFsDataSh = """
-            #!/system/bin/sh
-            # 3-Bootloop Auto-Rollback Watchdog + optional memory-only vendor freezer tweak.
-            export PATH="/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:/sbin:/system/bin:/vendor/bin:${'$'}{PATH}"
-            MODDIR=${'$'}{0%/*}
-            GUARD_DIR=/data/adb/freezerx
-            COUNT_FILE="${'$'}GUARD_DIR/.debloat_boot_count"
-            mkdir -p "${'$'}GUARD_DIR"
-
-            CNT=0
-            [ -f "${'$'}COUNT_FILE" ] && CNT=$(cat "${'$'}COUNT_FILE" 2>/dev/null | tr -dc '0-9')
-            [ -z "${'$'}CNT" ] && CNT=0
-            CNT=$((CNT + 1))
-            echo "${'$'}CNT" > "${'$'}COUNT_FILE"
-
-            if [ "${'$'}CNT" -ge 3 ]; then
-              # 2 consecutive boots failed to complete -> auto-disable this module to prevent bootloop!
-              touch "${'$'}MODDIR/disable"
-              rm -rf "${'$'}MODDIR/system"
-              echo "0" > "${'$'}COUNT_FILE"
-              date > "${'$'}GUARD_DIR/.debloat_rolled_back" 2>/dev/null || touch "${'$'}GUARD_DIR/.debloat_rolled_back"
-              exit 0
-            fi
-
-            $vendorTweakBlock
-            exit 0
-        """.trimIndent() + "\n"
-
+        val postFsDataSh = buildPostFsDataScript(disableVendorFreezer, rom.key)
         val pkgListStr = disablePkgs.joinToString("\n")
-        val serviceSh = """
-            #!/system/bin/sh
-            export PATH="/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:/sbin:/system/bin:/system/xbin:/vendor/bin:${'$'}{PATH}"
-            WAITED=0
-            while [ "$(getprop sys.boot_completed 2>/dev/null)" != "1" ] && [ "${'$'}WAITED" -lt 120 ]; do
-              sleep 2
-              WAITED=$((WAITED + 2))
-            done
-
-            # Boot succeeded cleanly -> reset bootloop watchdog counter!
-            mkdir -p /data/adb/freezerx
-            echo "0" > /data/adb/freezerx/.debloat_boot_count
-            rm -f /data/adb/freezerx/.debloat_rolled_back
-
-            # Apply live list stored in /data/adb/freezerx/debloat_pkgs.txt (best-effort)
-            if [ -f /data/adb/freezerx/debloat_pkgs.txt ]; then
-              while IFS= read -r pkg; do
-                [ -z "${'$'}pkg" ] && continue
-                pm disable-user --user 0 "${'$'}pkg" >/dev/null 2>&1 || true
-              done < /data/adb/freezerx/debloat_pkgs.txt
-            fi
-        """.trimIndent() + "\n"
+        val serviceSh = buildServiceScript()
 
         // Always persist live package list for instant sync & boot consistency
         val tmpPkgList = File(context.cacheDir, "debloat_pkgs.txt").apply { writeText(pkgListStr + "\n") }
@@ -474,12 +625,24 @@ object RomDebloatManager {
                 rm -f "${'$'}DST/disable" "${'$'}DST/remove" /data/adb/freezerx/.debloat_rolled_back
                 cp -f '${tmpPkgList.absolutePath}' /data/adb/freezerx/debloat_pkgs.txt
                 rm -rf "${'$'}DST/system"
-                [ -d "${'$'}STAGE/system" ] && cp -af "${'$'}STAGE/system" "${'$'}DST/system"
+                if [ -d "${'$'}STAGE/system" ]; then
+                  cp -af "${'$'}STAGE/system" "${'$'}DST/system"
+                  chown -R 0:0 "${'$'}DST/system" 2>/dev/null || true
+                  find "${'$'}DST/system" -type d -exec chmod 0755 {} + 2>/dev/null || true
+                  find "${'$'}DST/system" -type f -exec chmod 0644 {} + 2>/dev/null || true
+                  for rep in $(find "${'$'}DST/system" -name '.replace' 2>/dev/null); do
+                    rdir=$(dirname "${'$'}rep")
+                    (setfattr -n trusted.overlay.opaque -v y "${'$'}rdir" 2>/dev/null || true)
+                  done
+                  (chcon -R u:object_r:system_file:s0 "${'$'}DST/system" 2>/dev/null || true)
+                fi
                 cp -f "${'$'}STAGE/post-fs-data.sh" "${'$'}DST/post-fs-data.sh"
                 cp -f "${'$'}STAGE/service.sh" "${'$'}DST/service.sh"
+                chown 0:0 "${'$'}DST/post-fs-data.sh" "${'$'}DST/service.sh" 2>/dev/null || true
                 chmod 0755 "${'$'}DST/post-fs-data.sh" "${'$'}DST/service.sh"
-                (chcon -R u:object_r:adb_data_file:s0 "${'$'}DST" 2>/dev/null || true)
+                (chcon u:object_r:adb_data_file:s0 "${'$'}DST/post-fs-data.sh" "${'$'}DST/service.sh" 2>/dev/null || true)
                 echo "0" > /data/adb/freezerx/.debloat_boot_count
+                sync 2>/dev/null || true
                 LIVE_OK=0
                 LIVE_RESTORED=0
                 $livePmCmds
@@ -505,8 +668,8 @@ object RomDebloatManager {
         val moduleProp = """
             id=freezerx_debloat
             name=FreezerX ROM Debloat & Guard
-            version=2.1.0-beta.3
-            versionCode=203
+            version=2.1.0-beta.4
+            versionCode=204
             author=yunyu614
             description=Systemless ROM debloat (${safeItems.size} items) + anti-conflict vendor freezer tweak with 3-bootloop auto-rollback watchdog.
         """.trimIndent() + "\n"
@@ -515,7 +678,7 @@ object RomDebloatManager {
         val customizeSh = """
             #!/system/bin/sh
             SKIPUNZIP=0
-            SKIPMOUNT=${if (overlayPaths.isEmpty()) 1 else 0}
+            SKIPMOUNT=0
             PROPFILE=false
             POSTFSDATA=true
             LATESTARTSERVICE=true
@@ -622,15 +785,26 @@ object RomDebloatManager {
 
             if [ -z "${'$'}INSTALLED" ]; then
               DST=/data/adb/modules/freezerx_debloat
-              rm -rf "${'$'}DST" && mkdir -p "${'$'}DST" && cp -af "${'$'}STAGE/." "${'$'}DST/" &&
+              rm -rf "${'$'}DST" /data/adb/modules_update/freezerx_debloat && mkdir -p "${'$'}DST" && cp -af "${'$'}STAGE/." "${'$'}DST/" &&
+                chown -R 0:0 "${'$'}DST" 2>/dev/null || true
                 chmod 0755 "${'$'}DST" "${'$'}DST/post-fs-data.sh" "${'$'}DST/service.sh" "${'$'}DST/customize.sh" &&
                 chmod 0644 "${'$'}DST/module.prop" &&
                 (chcon -R u:object_r:adb_data_file:s0 "${'$'}DST" 2>/dev/null || true) &&
+                if [ -d "${'$'}DST/system" ]; then
+                  find "${'$'}DST/system" -type d -exec chmod 0755 {} + 2>/dev/null || true
+                  find "${'$'}DST/system" -type f -exec chmod 0644 {} + 2>/dev/null || true
+                  for rep in $(find "${'$'}DST/system" -name '.replace' 2>/dev/null); do
+                    rdir=$(dirname "${'$'}rep")
+                    (setfattr -n trusted.overlay.opaque -v y "${'$'}rdir" 2>/dev/null || true)
+                  done
+                  (chcon -R u:object_r:system_file:s0 "${'$'}DST/system" 2>/dev/null || true)
+                fi &&
                 INSTALLED="Direct"
             fi
 
             rm -f "${'$'}ZIP" /data/adb/freezerx/.debloat_rolled_back
             echo "0" > /data/adb/freezerx/.debloat_boot_count
+            sync 2>/dev/null || true
             LIVE_OK=0
             LIVE_RESTORED=0
             $livePmCmds
@@ -652,19 +826,29 @@ object RomDebloatManager {
 
     /** Completely removes `freezerx_debloat` and re-enables any pm-disabled packages. */
     fun restoreAllDebloat(context: Context, root: RootFreezerController): Result<String> = runCatching {
-        val prevPkgs = getSavedSelection(context)
+        val prevPkgs = getSavedSelection(context).filter { VALID_PKG_REGEX.matches(it) }
         val reenableLines = prevPkgs.joinToString("\n") { pkg ->
             "pm enable '$pkg' >/dev/null 2>&1 || true"
         }
-        root.runRootCommand(
+        val out = root.runRootCommand(
             """
-            rm -rf /data/adb/modules/freezerx_debloat /data/adb/modules_update/freezerx_debloat /data/adb/freezerx/.debloat_boot_count /data/adb/freezerx/.debloat_rolled_back
+            if [ -f /data/adb/freezerx/debloat_pkgs.txt ]; then
+              while IFS= read -r pkg; do
+                [ -z "${'$'}pkg" ] && continue
+                pm enable "${'$'}pkg" >/dev/null 2>&1 || true
+              done < /data/adb/freezerx/debloat_pkgs.txt
+            fi
             $reenableLines
+            rm -rf /data/adb/modules/freezerx_debloat /data/adb/modules_update/freezerx_debloat /data/adb/freezerx/debloat_pkgs.txt /data/adb/freezerx/.debloat_boot_count /data/adb/freezerx/.debloat_rolled_back
+            sync 2>/dev/null || true
             echo OK
             """.trimIndent(),
         )
+        if (!out.lineSequence().any { it.trim() == "OK" }) {
+            error("恢复失败，Root 命令未返回成功：$out")
+        }
         saveSelection(context, emptySet(), false)
-        "已移除 freezerx_debloat 模块并重置精简列表，重启后完全恢复原厂状态"
+        "已移除 freezerx_debloat 模块并恢复所有已禁用系统应用，重启后完全恢复原厂状态"
     }
 
     /** Manually triggered anonymous upload of unknown system packages to improve cloud rules. */
@@ -675,7 +859,7 @@ object RomDebloatManager {
             put("romName", rom.displayName)
             put("romVersion", rom.versionDetail.take(64))
             put("androidApi", Build.VERSION.SDK_INT)
-            put("packages", JSONArray(unknownPackages.take(120)))
+            put("packages", JSONArray(unknownPackages.filter { VALID_PKG_REGEX.matches(it) }.take(30)))
         }
         val conn = (URL(REPORT_API_URL).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -683,7 +867,7 @@ object RomDebloatManager {
             connectTimeout = 8_000
             readTimeout = 8_000
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            setRequestProperty("User-Agent", "FreezerX-Debloat/2.1.0-beta.1")
+            setRequestProperty("User-Agent", "FreezerX-Debloat/2.1.0-beta.4")
         }
         try {
             conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }

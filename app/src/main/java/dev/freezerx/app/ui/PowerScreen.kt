@@ -83,6 +83,7 @@ fun PowerScreen(
     wakeLeaderboard: List<WakeLeaderboardItem> = emptyList(),
     blockedWakesToday: Long = 0L,
     hasProAccess: Boolean = false,
+    isActive: Boolean = true,
     scrollToTopEpoch: Int = 0,
     bottomPadding: Dp = 112.dp,
     onOpenActivation: () -> Unit = {},
@@ -93,33 +94,58 @@ fun PowerScreen(
     var subTab by rememberSaveable { mutableStateOf(PowerSubTab.APP_POWER) }
     var inspectedCycle by remember { mutableStateOf<ChargeCycleRecord?>(null) }
 
-    val now = System.currentTimeMillis()
     val latestSampleTs = power.recentSamples.lastOrNull()?.timestamp ?: 0L
-    val (samples, slices) = remember(latestSampleTs, range) {
-        when (range) {
-            PowerRange.CYCLE -> {
-                val from = power.activeCycle?.startTs ?: (now - 6L * 3_600_000L)
-                monitor.queryWindow(from, now)
+    var samples by remember { mutableStateOf<List<dev.freezerx.app.power.PowerSample>>(emptyList()) }
+    var slices by remember { mutableStateOf<List<dev.freezerx.app.power.AppUsageSlice>>(emptyList()) }
+    var appRanking by remember { mutableStateOf<List<dev.freezerx.app.power.AppPowerSummary>>(emptyList()) }
+    var fallbackTodayRanking by remember { mutableStateOf<List<dev.freezerx.app.power.AppPowerSummary>>(emptyList()) }
+
+    LaunchedEffect(isActive, latestSampleTs, range, power.activeCycle?.startTs) {
+        if (!isActive) return@LaunchedEffect
+        val now = System.currentTimeMillis()
+        val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val (qSamples, qSlices) = when (range) {
+                PowerRange.CYCLE -> {
+                    val from = power.activeCycle?.startTs ?: (now - 6L * 3_600_000L)
+                    monitor.queryWindow(from, now)
+                }
+                else -> monitor.queryWindow(now - range.durationMs, now)
             }
-            else -> monitor.queryWindow(now - range.durationMs, now)
+            val ranking = monitor.summarizeApps(qSlices)
+            val fallback = if (ranking.isNotEmpty() || range == PowerRange.TODAY) {
+                emptyList()
+            } else {
+                val (_, daySlices) = monitor.queryWindow(now - 24L * 3_600_000L, now)
+                monitor.summarizeApps(daySlices)
+            }
+            Triple(qSamples to qSlices, ranking, fallback)
         }
-    }
-    val appRanking = remember(slices) { monitor.summarizeApps(slices) }
-    val fallbackTodayRanking = remember(latestSampleTs, range, appRanking.isEmpty()) {
-        if (appRanking.isNotEmpty() || range == PowerRange.TODAY) {
-            emptyList()
-        } else {
-            val (_, daySlices) = monitor.queryWindow(now - 24L * 3_600_000L, now)
-            monitor.summarizeApps(daySlices)
-        }
+        samples = result.first.first
+        slices = result.first.second
+        appRanking = result.second
+        fallbackTodayRanking = result.third
     }
 
     val activeCycleSheet = inspectedCycle
-    val (sheetSamples, sheetSlices) = remember(activeCycleSheet?.id) {
-        if (activeCycleSheet != null) monitor.queryWindow(activeCycleSheet.startTs, activeCycleSheet.endTs)
-        else emptyList<dev.freezerx.app.power.PowerSample>() to emptyList<dev.freezerx.app.power.AppUsageSlice>()
+    var sheetSamples by remember { mutableStateOf<List<dev.freezerx.app.power.PowerSample>>(emptyList()) }
+    var sheetSlices by remember { mutableStateOf<List<dev.freezerx.app.power.AppUsageSlice>>(emptyList()) }
+    var sheetApps by remember { mutableStateOf<List<dev.freezerx.app.power.AppPowerSummary>>(emptyList()) }
+    LaunchedEffect(activeCycleSheet?.id) {
+        val c = activeCycleSheet
+        if (c == null) {
+            sheetSamples = emptyList()
+            sheetSlices = emptyList()
+            sheetApps = emptyList()
+            return@LaunchedEffect
+        }
+        val (s, sl, apps) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val (qs, qsl) = monitor.queryWindow(c.startTs, c.endTs)
+            Triple(qs, qsl, monitor.summarizeApps(qsl))
+        }
+        sheetSamples = s
+        sheetSlices = sl
+        sheetApps = apps
     }
-    val sheetApps = remember(sheetSlices) { monitor.summarizeApps(sheetSlices) }
     FreezerModalSheet(
         visible = activeCycleSheet != null,
         title = activeCycleSheet?.let { "${CYCLE_FMT.format(Date(it.startTs))} (${it.startLevel}%→${it.endLevel}%)" } ?: "",

@@ -51,6 +51,7 @@ class SignalCenter(
 
     /** Re-applies the static roles and every polled fact to all tracked apps. */
     fun refreshAll() {
+        roles.refresh()
         for (poll in polls) {
             if (poll.isAvailable) poll.refresh()
         }

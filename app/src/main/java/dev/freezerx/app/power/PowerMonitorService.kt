@@ -88,11 +88,8 @@ class PowerMonitorService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        // Defensive fallback on OEM ROMs: cleanly stop and re-start if a foreground timeout ever fires.
+        // Android 15+ prohibits re-starting an FGS from background after timeout; stop cleanly.
         stopSelf(startId)
-        if (monitor.state.value.notificationEnabled || monitor.state.value.overlayEnabled) {
-            runCatching { start(applicationContext) }
-        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {

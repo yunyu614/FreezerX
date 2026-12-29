@@ -69,6 +69,7 @@ class PowerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.enableWriteAheadLogging()
+        runCatching { db.rawQuery("PRAGMA busy_timeout = 5000", null).close() }
     }
 
     fun runInTransaction(block: () -> Unit) {

@@ -464,7 +464,9 @@ fun SettingsScreen(
                             }
                         } else {
                             monitor.setNotificationEnabled(false)
-                            runCatching { PowerMonitorService.stop(context) }
+                            if (!monitor.state.value.overlayEnabled) {
+                                runCatching { PowerMonitorService.stop(context) }
+                            }
                         }
                     },
                 )
@@ -492,6 +494,9 @@ fun SettingsScreen(
                             FloatingPowerOverlay.hide()
                             monitor.setOverlayEnabled(false)
                             overlayOn = false
+                            if (!monitor.state.value.notificationEnabled) {
+                                runCatching { PowerMonitorService.stop(context) }
+                            }
                         }
                     },
                 )

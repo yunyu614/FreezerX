@@ -41,7 +41,7 @@
 #define STATUS_PATH       BASE_DIR "/status.json"
 #define POWER_LOG_PATH    BASE_DIR "/power_samples.csv"
 
-#define HARD_MIN_OOM_ADJ 200
+#define HARD_MIN_OOM_ADJ 250
 #define MAX_MANAGED      1024
 #define MAX_PROCS        2048
 #define MAX_WAKE_SRC     4
@@ -131,6 +131,25 @@ static int g_reclaim_supported = -1; /* -1=unknown, 0=no, 1=yes */
 static bool g_has_pending_freeze = false;
 
 static void on_sig(int sig) { (void)sig; g_stop = 1; }
+
+/* Async-signal-safe emergency thaw handler: if daemon crashes, unfreeze all tracked cgroups immediately */
+static void on_crash_sig(int sig)
+{
+    int count = g_proc_count;
+    if (count > MAX_PROCS) count = MAX_PROCS;
+    for (int i = 0; i < count; i++) {
+        if (g_procs[i].cg_path[0] != '\0') {
+            int fd = open(g_procs[i].cg_path, O_WRONLY | O_CLOEXEC);
+            if (fd >= 0) {
+                const char zero = '0';
+                ssize_t unused = write(fd, &zero, 1);
+                (void)unused;
+                close(fd);
+            }
+        }
+    }
+    _exit(128 + sig);
+}
 
 static int64_t now_ms(void)
 {
@@ -229,20 +248,20 @@ static long read_proc_rss_kb(int pid)
     return rss;
 }
 
-static bool ends_with(const char *s, const char *suffix)
+static bool ends_with_icase(const char *s, const char *suffix)
 {
     size_t sl = strlen(s), sufl = strlen(suffix);
     if (sl < sufl) return false;
-    return strcmp(s + sl - sufl, suffix) == 0;
+    return strcasecmp(s + sl - sufl, suffix) == 0;
 }
 
 static bool is_push_keeper_cmdline(const char *cmd)
 {
     /* WeChat :push and QQ :MSF keep instant notifications alive while child/main procs freeze */
-    return ends_with(cmd, ":push") ||
-           ends_with(cmd, ":MSF") ||
-           ends_with(cmd, ":pushservice") ||
-           ends_with(cmd, ":daemon");
+    return ends_with_icase(cmd, ":push") ||
+           ends_with_icase(cmd, ":MSF") ||
+           ends_with_icase(cmd, ":pushservice") ||
+           ends_with_icase(cmd, ":daemon");
 }
 
 static bool is_charging(void)
@@ -257,22 +276,30 @@ static bool g_cached_screen_on = true;
 static int64_t g_last_wakefulness_check = 0;
 static int64_t g_last_dumpsys_check = 0;
 
-static bool check_sysfs_backlight(bool *out_on, int *out_brightness)
+static bool check_sysfs_backlight(bool *out_on, int *out_pct)
 {
-    char buf[32];
+    char buf[32], mbuf[32];
     bool saw_any = false, any_on = false;
-    int max_br = 0;
+    int max_pct = 0;
     DIR *bd = opendir("/sys/class/backlight");
     if (bd) {
         struct dirent *be;
         while ((be = readdir(bd)) != NULL) {
             if (be->d_name[0] == '.') continue;
-            char p[256];
+            char p[256], mp[256];
             snprintf(p, sizeof(p), "/sys/class/backlight/%.180s/brightness", be->d_name);
             if (read_file_str(p, buf, sizeof(buf))) {
                 int v = atoi(buf);
+                int max_v = 255;
+                snprintf(mp, sizeof(mp), "/sys/class/backlight/%.180s/max_brightness", be->d_name);
+                if (read_file_str(mp, mbuf, sizeof(mbuf))) {
+                    int mv = atoi(mbuf);
+                    if (mv > 0) max_v = mv;
+                }
+                int pct = (v > 0) ? (int)(((long long)v * 100LL) / max_v) : 0;
+                if (v > 0 && pct == 0) pct = 1;
                 saw_any = true;
-                if (v > max_br) max_br = v;
+                if (pct > max_pct) max_pct = pct;
                 if (v > 0) { any_on = true; }
             }
         }
@@ -285,12 +312,20 @@ static bool check_sysfs_backlight(bool *out_on, int *out_brightness)
             while ((le = readdir(ld)) != NULL) {
                 if (le->d_name[0] == '.') continue;
                 if (!strstr(le->d_name, "backlight") && !strstr(le->d_name, "lcd")) continue;
-                char p[256];
+                char p[256], mp[256];
                 snprintf(p, sizeof(p), "/sys/class/leds/%.180s/brightness", le->d_name);
                 if (read_file_str(p, buf, sizeof(buf))) {
                     int v = atoi(buf);
+                    int max_v = 255;
+                    snprintf(mp, sizeof(mp), "/sys/class/leds/%.180s/max_brightness", le->d_name);
+                    if (read_file_str(mp, mbuf, sizeof(mbuf))) {
+                        int mv = atoi(mbuf);
+                        if (mv > 0) max_v = mv;
+                    }
+                    int pct = (v > 0) ? (int)(((long long)v * 100LL) / max_v) : 0;
+                    if (v > 0 && pct == 0) pct = 1;
                     saw_any = true;
-                    if (v > max_br) max_br = v;
+                    if (pct > max_pct) max_pct = pct;
                     if (v > 0) { any_on = true; }
                 }
             }
@@ -299,7 +334,7 @@ static bool check_sysfs_backlight(bool *out_on, int *out_brightness)
     }
     if (saw_any) {
         *out_on = any_on;
-        if (out_brightness) *out_brightness = max_br;
+        if (out_pct) *out_pct = max_pct;
     }
     return saw_any;
 }
@@ -325,13 +360,13 @@ static bool is_screen_on(void)
         }
     }
 
-    /* 2. Zero-fork sysfs backlight fallback.
-     *    NOTE: On OLED devices with AOD (e.g. vivo X300 / ColorOS / HyperOS), brightness stays
-     *    low (1..40) while Dozing! Only trust backlight directly when brightness == 0 or > 40. */
+    /* 2. Zero-fork sysfs backlight fallback (normalized by max_brightness).
+     *    NOTE: On high-bit OLED devices (4095/8191/16383) with AOD, brightness stays at ~1..8%
+     *    while Dozing! Only trust backlight directly when brightness == 0 or > 8% of max_brightness. */
     bool sysfs_on = false;
-    int sysfs_br = 0;
-    if (check_sysfs_backlight(&sysfs_on, &sysfs_br)) {
-        if (!sysfs_on || sysfs_br > 40) {
+    int sysfs_pct = 0;
+    if (check_sysfs_backlight(&sysfs_on, &sysfs_pct)) {
+        if (!sysfs_on || sysfs_pct > 8) {
             g_cached_screen_on = sysfs_on;
             return g_cached_screen_on;
         }
@@ -391,6 +426,24 @@ static bool update_bpf_frozen(int pid, int uid, bool frozen)
     } else {
         return bpf_map_delete_elem(g_frozen_map_fd, &k) == 0 || errno == ENOENT;
     }
+}
+
+/*
+ * Safe freeze ordering: register PID in BPF frozen_pids map BEFORE freezing cgroup,
+ * closing the race window where a synchronous Binder transaction arrives mid-freeze
+ * and misses the wake event. Roll back BPF map entry if cgroup write fails.
+ */
+static bool freeze_proc_safe(struct proc_entry *p)
+{
+    if (!update_bpf_frozen(p->pid, p->uid, true)) {
+        return false;
+    }
+    if (!write_cgroup_freeze(p->cg_path, true)) {
+        update_bpf_frozen(p->pid, p->uid, false);
+        return false;
+    }
+    p->frozen = true;
+    return true;
 }
 
 static int detect_top_app_uid(void)
@@ -808,10 +861,8 @@ static void process_commands(void)
                     if (g_procs[i].uid == uid && !g_procs[i].keep_push_alive) {
                         int live_adj = read_proc_oom_adj(g_procs[i].pid);
                         if (live_adj >= HARD_MIN_OOM_ADJ &&
-                            write_cgroup_freeze(g_procs[i].cg_path, true)) {
+                            freeze_proc_safe(&g_procs[i])) {
                             g_procs[i].oom_adj = live_adj;
-                            g_procs[i].frozen = true;
-                            update_bpf_frozen(g_procs[i].pid, uid, true);
                             any_frozen = true;
                         }
                     }
@@ -826,9 +877,38 @@ static void process_commands(void)
 
 static int g_sysfs_cur_is_ua = -1; /* -1=auto, 1=uA, 0=mA (Oplus/ColorOS/Honor) */
 static int g_low_cur_streak = 0;
+static int g_high_cur_streak = 0;
+static bool g_brand_prefers_ma = false;
+static bool g_brand_probed = false;
+
+static void probe_brand_current_unit(void)
+{
+    if (g_brand_probed) return;
+    g_brand_probed = true;
+    struct stat st;
+    if (stat("/sys/class/oplus_chg", &st) == 0) {
+        g_brand_prefers_ma = true;
+        g_sysfs_cur_is_ua = 0;
+        return;
+    }
+    FILE *fp = popen("getprop ro.product.brand 2>/dev/null", "r");
+    if (fp) {
+        char brand[64] = {0};
+        if (fgets(brand, sizeof(brand), fp)) {
+            if (strcasestr(brand, "oppo") || strcasestr(brand, "oneplus") ||
+                strcasestr(brand, "realme") || strcasestr(brand, "oplus") ||
+                strcasestr(brand, "honor") || strcasestr(brand, "huawei")) {
+                g_brand_prefers_ma = true;
+                g_sysfs_cur_is_ua = 0;
+            }
+        }
+        pclose(fp);
+    }
+}
 
 static void record_power_sample(bool screen_on, bool charging)
 {
+    probe_brand_current_unit();
     char buf[64];
     int level = read_file_str("/sys/class/power_supply/battery/capacity", buf, sizeof(buf)) ? atoi(buf) : 0;
     long raw_cur = read_file_str("/sys/class/power_supply/battery/current_now", buf, sizeof(buf)) ? atol(buf) : 0;
@@ -837,19 +917,29 @@ static void record_power_sample(bool screen_on, bool charging)
 
     int volt_mv = (raw_volt > 100000) ? (int)(raw_volt / 1000) : (int)raw_volt;
     long abs_cur = raw_cur < 0 ? -raw_cur : raw_cur;
-    if (abs_cur >= 15000) {
-        g_sysfs_cur_is_ua = 1;
+    long ua_thresh = g_brand_prefers_ma ? 50000L : 35000L;
+    int need_high = g_brand_prefers_ma ? 2 : 1;
+    if (abs_cur >= ua_thresh) {
+        g_high_cur_streak++;
         g_low_cur_streak = 0;
-    } else if (g_sysfs_cur_is_ua == -1 && screen_on && abs_cur >= 80 && abs_cur <= 12000) {
-        g_low_cur_streak++;
-        if (g_low_cur_streak >= 3) {
-            g_sysfs_cur_is_ua = 0;
+        if (g_high_cur_streak >= need_high) {
+            g_sysfs_cur_is_ua = 1;
+        }
+    } else {
+        g_high_cur_streak = 0;
+        if (g_sysfs_cur_is_ua != 0 && screen_on && abs_cur >= 80 && abs_cur <= 12000) {
+            g_low_cur_streak++;
+            int need_low = (g_sysfs_cur_is_ua == 1) ? 10 : 3;
+            if (g_low_cur_streak >= need_low) {
+                g_sysfs_cur_is_ua = 0;
+                g_low_cur_streak = 0;
+            }
         }
     }
     double ma = (g_sysfs_cur_is_ua == 0) ? (double)abs_cur : ((double)abs_cur / 1000.0);
-    if (g_cfg.dual_cell) ma *= 2.0;
     int signed_ma = (int)(charging ? -ma : ma);
-    int power_mw = (int)((double)signed_ma * ((double)volt_mv / 1000.0));
+    int eff_volt_mv = (g_cfg.dual_cell && volt_mv < 6000) ? (volt_mv * 2) : volt_mv;
+    int power_mw = (int)((double)signed_ma * ((double)eff_volt_mv / 1000.0));
 
     FILE *f = fopen(POWER_LOG_PATH, "a");
     if (!f) return;
@@ -883,23 +973,23 @@ static void record_power_sample(bool screen_on, bool charging)
     }
 }
 
-static bool is_app_process_alive(const char *pkg_name)
+static int find_app_process_pid(const char *pkg_name)
 {
     DIR *d = opendir("/proc");
-    if (!d) return true;
+    if (!d) return -1;
     struct dirent *de;
-    bool alive = false;
+    int found_pid = -1;
     char path[64], cmd[128];
     while ((de = readdir(d)) != NULL) {
         if (!isdigit((unsigned char)de->d_name[0])) continue;
         snprintf(path, sizeof(path), "/proc/%.16s/cmdline", de->d_name);
         if (read_file_str(path, cmd, sizeof(cmd)) && strcmp(cmd, pkg_name) == 0) {
-            alive = true;
+            found_pid = atoi(de->d_name);
             break;
         }
     }
     closedir(d);
-    return alive;
+    return found_pid;
 }
 
 static int64_t g_last_watchdog_launch = 0;
@@ -907,31 +997,35 @@ static int64_t g_last_watchdog_launch = 0;
 static void check_service_watchdog(void)
 {
     if (!g_cfg.keep_service_alive) return;
+    int app_pid = find_app_process_pid("dev.freezerx.app");
+    if (app_pid > 0) {
+        /* ColorOS Athena / OriginOS PEM freeze dev.freezerx.app via cgroup.freeze=1 without killing it.
+         * Proactively thaw our own UI/service process so micro-capsule & notifications never stall! */
+        thaw_pid_direct(app_pid);
+        return;
+    }
     int64_t now = mono_ms();
     if (now - g_last_watchdog_launch < 60000) return;
-    /* Zero-fork /proc check; only invoke am asynchronously if the UI app process was actually killed */
-    if (!is_app_process_alive("dev.freezerx.app")) {
-        g_last_watchdog_launch = now;
-        pid_t p1 = fork();
-        if (p1 == 0) {
-            pid_t p2 = fork();
-            if (p2 == 0) {
-                int devnull = open("/dev/null", O_RDWR);
-                if (devnull >= 0) {
-                    dup2(devnull, STDIN_FILENO);
-                    dup2(devnull, STDOUT_FILENO);
-                    dup2(devnull, STDERR_FILENO);
-                    if (devnull > 2) close(devnull);
-                }
-                execl("/system/bin/sh", "sh", "-c",
-                      "am start-foreground-service -n dev.freezerx.app/.power.PowerMonitorService",
-                      (char *)NULL);
-                _exit(127);
+    g_last_watchdog_launch = now;
+    pid_t p1 = fork();
+    if (p1 == 0) {
+        pid_t p2 = fork();
+        if (p2 == 0) {
+            int devnull = open("/dev/null", O_RDWR);
+            if (devnull >= 0) {
+                dup2(devnull, STDIN_FILENO);
+                dup2(devnull, STDOUT_FILENO);
+                dup2(devnull, STDERR_FILENO);
+                if (devnull > 2) close(devnull);
             }
-            _exit(0);
-        } else if (p1 > 0) {
-            waitpid(p1, NULL, 0);
+            execl("/system/bin/sh", "sh", "-c",
+                  "am start-foreground-service -n dev.freezerx.app/.power.PowerMonitorService",
+                  (char *)NULL);
+            _exit(127);
         }
+        _exit(0);
+    } else if (p1 > 0) {
+        waitpid(p1, NULL, 0);
     }
 }
 
@@ -1094,9 +1188,7 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
                         newly_frozen++;
                     } else if (!g_cfg.dry_run) {
                         if (m->bg_since_ms == 0) m->bg_since_ms = now;
-                        if (now - m->bg_since_ms >= social_delay_ms && write_cgroup_freeze(g_procs[j].cg_path, true)) {
-                            g_procs[j].frozen = true;
-                            update_bpf_frozen(g_procs[j].pid, m->uid, true);
+                        if (now - m->bg_since_ms >= social_delay_ms && freeze_proc_safe(&g_procs[j])) {
                             newly_frozen++;
                         }
                     }
@@ -1160,9 +1252,7 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
                     int ok_cnt = 0;
                     for (int j = 0; j < g_proc_count; j++) {
                         if (g_procs[j].uid != m->uid) continue;
-                        if (write_cgroup_freeze(g_procs[j].cg_path, true)) {
-                            g_procs[j].frozen = true;
-                            update_bpf_frozen(g_procs[j].pid, m->uid, true);
+                        if (freeze_proc_safe(&g_procs[j])) {
                             ok_cnt++;
                         }
                     }
@@ -1208,8 +1298,25 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
 
 int main(void)
 {
-    signal(SIGTERM, on_sig);
-    signal(SIGINT, on_sig);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_sig;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0; /* No SA_RESTART so poll() returns immediately on stop signals */
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGHUP, &sa, NULL);
+
+    struct sigaction crash_sa;
+    memset(&crash_sa, 0, sizeof(crash_sa));
+    crash_sa.sa_handler = on_crash_sig;
+    sigemptyset(&crash_sa.sa_mask);
+    crash_sa.sa_flags = SA_RESETHAND;
+    sigaction(SIGSEGV, &crash_sa, NULL);
+    sigaction(SIGABRT, &crash_sa, NULL);
+    sigaction(SIGBUS, &crash_sa, NULL);
+    sigaction(SIGFPE, &crash_sa, NULL);
+
     signal(SIGPIPE, SIG_IGN);
     mkdir(BASE_DIR, 0755);
 

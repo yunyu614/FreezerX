@@ -118,6 +118,7 @@ class ClientChannel private constructor(private val context: Context) {
                     snapshots.value = IpcPayloads.read<RuntimeSnapshot>(push.snapshotJson)
                 }
                 links.value = LinkState.CONNECTED
+                notifySnapshotListeners()
                 IpcEnvelope(method = request.method)
             }
             Ipc.Method.PUSH_LOGS -> {

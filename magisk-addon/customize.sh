@@ -7,7 +7,7 @@
 SKIPUNZIP=0
 SKIPMOUNT=1
 PROPFILE=false
-POSTFSDATA=false
+POSTFSDATA=true
 LATESTARTSERVICE=true
 
 ui_print "- FreezerX add-on"

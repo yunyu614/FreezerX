@@ -711,6 +711,7 @@ private fun PermissionCompactRow(
 
 @Composable
 fun PermissionsSheet(visible: Boolean, rootController: RootFreezerController, onDismiss: () -> Unit) {
+    if (!visible) return
     val context = LocalContext.current
     val hasRoot by rootController.hasRootFlow.collectAsStateWithLifecycle()
     var notifyOk by remember {
@@ -722,8 +723,12 @@ fun PermissionsSheet(visible: Boolean, rootController: RootFreezerController, on
     var overlayOk by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var batteryOk by remember { mutableStateOf(OemPermissionNavigator.isIgnoringBatteryOptimizations(context)) }
     var autoStartVisited by rememberSaveable { mutableStateOf(false) }
-    var appListCount by remember {
-        mutableIntStateOf(runCatching { context.packageManager.getInstalledApplications(0).size }.getOrDefault(0))
+    var appListCount by remember { mutableIntStateOf(0) }
+    var refreshEpoch by remember { mutableIntStateOf(0) }
+    LaunchedEffect(refreshEpoch) {
+        appListCount = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { context.packageManager.getInstalledApplications(0).size }.getOrDefault(0)
+        }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -733,7 +738,7 @@ fun PermissionsSheet(visible: Boolean, rootController: RootFreezerController, on
                     context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
                 overlayOk = Settings.canDrawOverlays(context)
                 batteryOk = OemPermissionNavigator.isIgnoringBatteryOptimizations(context)
-                appListCount = runCatching { context.packageManager.getInstalledApplications(0).size }.getOrDefault(0)
+                refreshEpoch++
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

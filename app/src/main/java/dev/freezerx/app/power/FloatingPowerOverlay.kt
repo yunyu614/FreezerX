@@ -7,20 +7,22 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
+import android.hardware.input.InputManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Display
 import android.view.Gravity
-import android.view.Surface
 import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import dev.freezerx.app.channel.ClientChannel
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -47,10 +49,16 @@ object FloatingPowerOverlay {
     private var view: TextView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var appContext: Context? = null
+    private var displayListener: DisplayManager.DisplayListener? = null
+    private val ramExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "freezerx-overlay-ram").apply { isDaemon = true }
+    }
 
     @Volatile
     private var cachedConfig: CapsuleConfig? = null
+    @Volatile
     private var lastRamPct: Int = 0
+    @Volatile
     private var lastRamReadAt: Long = 0L
 
     private const val PREF_OVERLAY = "freezerx_overlay_pos"
@@ -136,30 +144,46 @@ object FloatingPowerOverlay {
 
     private fun readRamPercent(): Int {
         val now = System.currentTimeMillis()
-        if (now - lastRamReadAt < 6_000L && lastRamPct > 0) return lastRamPct
-        lastRamReadAt = now
-        var total = 0L
-        var avail = 0L
-        runCatching {
-            File("/proc/meminfo").forEachLine { line ->
-                when {
-                    line.startsWith("MemTotal:") -> total = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
-                    line.startsWith("MemAvailable:") -> avail = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
+        if (now - lastRamReadAt >= 6_000L) {
+            lastRamReadAt = now
+            ramExecutor.execute {
+                var total = 0L
+                var avail = 0L
+                runCatching {
+                    File("/proc/meminfo").forEachLine { line ->
+                        when {
+                            line.startsWith("MemTotal:") -> total = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
+                            line.startsWith("MemAvailable:") -> avail = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
+                        }
+                    }
+                }
+                if (total > 0L) {
+                    lastRamPct = (((total - avail).coerceAtLeast(0L) * 100.0) / total).roundToInt().coerceIn(0, 100)
                 }
             }
-        }
-        if (total > 0L) {
-            lastRamPct = (((total - avail).coerceAtLeast(0L) * 100.0) / total).roundToInt().coerceIn(0, 100)
         }
         return lastRamPct
     }
 
+    private fun safeOverlayAlpha(ctx: Context): Float {
+        val maxOpacity = if (Build.VERSION.SDK_INT >= 31) {
+            runCatching {
+                ctx.getSystemService(InputManager::class.java)?.maximumObscuringOpacityForTouch ?: 0.8f
+            }.getOrDefault(0.8f)
+        } else {
+            0.8f
+        }
+        return minOf(0.78f, (maxOpacity - 0.02f).coerceAtLeast(0.1f))
+    }
+
     private fun isDisplayLandscape(ctx: Context): Boolean {
-        runCatching {
-            val dm = ctx.getSystemService(DisplayManager::class.java)
-            val rot = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
-            if (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270) return true
-            if (rot == Surface.ROTATION_0 || rot == Surface.ROTATION_180) return false
+        if (Build.VERSION.SDK_INT >= 30) {
+            runCatching {
+                val bounds = (wm ?: ctx.getSystemService(WindowManager::class.java))?.currentWindowMetrics?.bounds
+                if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                    return bounds.width() > bounds.height()
+                }
+            }
         }
         val m = ctx.resources.displayMetrics
         return m.widthPixels > m.heightPixels
@@ -169,23 +193,42 @@ object FloatingPowerOverlay {
         override fun run() {
             val tv = view ?: return
             val ctx = appContext ?: return
+            val pm = ctx.getSystemService(PowerManager::class.java)
+            if (pm != null && !pm.isInteractive) {
+                handler.postDelayed(this, 10_000L)
+                return
+            }
             val cfg = loadConfig(ctx)
             val isLandscape = isDisplayLandscape(ctx)
             if (cfg.hideInLandscape && isLandscape) {
-                // Use INVISIBLE + alpha=0f instead of GONE so OEM WindowManagers never tear down the overlay surface
+                // Set BOTH View visibility/alpha AND WindowManager.LayoutParams.alpha=0f so Android 12-17
+                // InputDispatcher never counts an invisible overlay toward maximumObscuringOpacityForTouch.
                 if (tv.visibility != View.INVISIBLE) tv.visibility = View.INVISIBLE
                 if (tv.alpha != 0f) tv.alpha = 0f
-                handler.postDelayed(this, 1_500L)
+                layoutParams?.let { lp ->
+                    if (lp.alpha != 0f) {
+                        lp.alpha = 0f
+                        runCatching { wm?.updateViewLayout(tv, lp) }
+                    }
+                }
+                handler.postDelayed(this, 2_000L)
                 return
             }
-            if (!tv.isAttachedToWindow) {
-                layoutParams?.let { lp -> runCatching { wm?.addView(tv, lp) } }
+            if (!tv.isAttachedToWindow || tv.parent == null) {
+                layoutParams?.let { lp ->
+                    lp.alpha = safeOverlayAlpha(ctx)
+                    runCatching { wm?.addView(tv, lp) }
+                }
             }
-            val wasHidden = tv.visibility != View.VISIBLE || tv.alpha < 0.99f
+            val targetAlpha = safeOverlayAlpha(ctx)
+            val wasHidden = tv.visibility != View.VISIBLE || tv.alpha < 0.99f || (layoutParams?.alpha ?: 0f) < 0.01f
             if (tv.visibility != View.VISIBLE) tv.visibility = View.VISIBLE
             if (tv.alpha != 1f) tv.alpha = 1f
             if (wasHidden) {
-                layoutParams?.let { lp -> runCatching { wm?.updateViewLayout(tv, lp) } }
+                layoutParams?.let { lp ->
+                    lp.alpha = targetAlpha
+                    runCatching { wm?.updateViewLayout(tv, lp) }
+                }
             }
 
             val st = PowerMonitor.get(ctx).state.value
@@ -264,9 +307,9 @@ object FloatingPowerOverlay {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             x = (cfg.offsetX * density).roundToInt()
             y = (cfg.offsetY * density).roundToInt()
-            // Stay below Android 12+ InputManager.getMaximumObscuringOpacityForTouch() (0.8f)
+            // Stay below Android 12+ InputManager.getMaximumObscuringOpacityForTouch()
             // so untrusted-touch protection NEVER blocks clicks on underlying apps or dialogs.
-            alpha = 0.78f
+            alpha = safeOverlayAlpha(ctx)
             if (Build.VERSION.SDK_INT >= 30) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             } else if (Build.VERSION.SDK_INT >= 28) {
@@ -288,6 +331,18 @@ object FloatingPowerOverlay {
         view = tv
         return runCatching {
             manager.addView(tv, lp)
+            val dm = ctx.getSystemService(DisplayManager::class.java)
+            if (dm != null && displayListener == null) {
+                val listener = object : DisplayManager.DisplayListener {
+                    override fun onDisplayAdded(displayId: Int) = Unit
+                    override fun onDisplayRemoved(displayId: Int) = Unit
+                    override fun onDisplayChanged(displayId: Int) {
+                        if (displayId == Display.DEFAULT_DISPLAY) refreshNow()
+                    }
+                }
+                displayListener = listener
+                dm.registerDisplayListener(listener, handler)
+            }
             handler.post(updater)
             true
         }.getOrElse {
@@ -305,6 +360,10 @@ object FloatingPowerOverlay {
         appContext?.let { ctx ->
             runCatching { PowerMonitor.get(ctx).removeSyncListener(syncCallback) }
             runCatching { ClientChannel.get().removeSnapshotListener(syncCallback) }
+            displayListener?.let { l ->
+                runCatching { ctx.getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(l) }
+            }
+            displayListener = null
         }
         handler.removeCallbacks(updater)
         val tv = view ?: return

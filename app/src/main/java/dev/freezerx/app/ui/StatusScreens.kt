@@ -931,7 +931,7 @@ fun AppsScreen(
                             compact = true,
                             prominent = rt.state != EngineState.FROZEN,
                             onClick = {
-                                dev.freezerx.app.root.RootFreezerController.get(appsCtx).freezePackageNow(app.packageName)
+                                send(ControlCommand(CommandType.FREEZE_NOW, app.packageName, app.userId))
                                 inspectedApp = null
                             },
                             modifier = Modifier.weight(1f),
@@ -939,7 +939,7 @@ fun AppsScreen(
                         LiquidActionButton(
                             compact = true,
                             onClick = {
-                                dev.freezerx.app.root.RootFreezerController.get(appsCtx).thawPackage(app.packageName)
+                                send(ControlCommand(CommandType.THAW, app.packageName, app.userId))
                                 inspectedApp = null
                             },
                             modifier = Modifier.weight(1f),
