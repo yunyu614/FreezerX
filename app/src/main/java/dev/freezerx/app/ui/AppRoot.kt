@@ -523,7 +523,6 @@ fun AppRoot(
                                         openActivationEpoch++
                                         selectPage(Page.Settings)
                                     },
-                                    onOpenRomDebloat = { showRomDebloatSheet = true },
                                     onSetIsolatedPackage = { pkg ->
                                         channel.updateConfig { cur ->
                                             val next = cur.rules.toMutableMap()
