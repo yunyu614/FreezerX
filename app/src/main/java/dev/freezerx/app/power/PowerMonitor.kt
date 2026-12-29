@@ -328,8 +328,11 @@ class PowerMonitor private constructor(private val context: Context) {
                             cycle = fresh.copy(id = newId)
                             cycleChanged = true
                         } else if (!charging && prevTs in 1 until ts) {
-                            val gapMs = (ts - prevTs).coerceAtMost(600_000L)
                             val intervalScreenOn = prevScreenOn ?: screenOn
+                            // During deep hardware sleep (screen OFF), the SoC suspends all processes for 30m..hours;
+                            // NEVER truncate real screen-off deep-sleep gaps to 3-10 minutes!
+                            val maxGap = if (intervalScreenOn) 300_000L else 12L * 3_600_000L
+                            val gapMs = (ts - prevTs).coerceAtMost(maxGap)
                             if (gapMs > 0L) {
                                 val base = cycle ?: run {
                                     val fresh = ChargeCycleRecord(
@@ -347,7 +350,11 @@ class PowerMonitor private constructor(private val context: Context) {
                                     val newId = db.saveCycle(fresh)
                                     fresh.copy(id = newId)
                                 }
-                                val effPowerMw = if (!intervalScreenOn) powerMw.coerceIn(0, 4_500) else powerMw.coerceAtLeast(0)
+                                val effPowerMw = when {
+                                    !intervalScreenOn && gapMs > 600_000L -> powerMw.coerceIn(0, 1_500)
+                                    !intervalScreenOn -> powerMw.coerceIn(0, 4_500)
+                                    else -> powerMw.coerceAtLeast(0)
+                                }
                                 val energyMwh = effPowerMw * (gapMs / 3_600_000.0)
                                 cycle = base.copy(
                                     endTs = maxOf(base.endTs, ts),
@@ -647,11 +654,16 @@ class PowerMonitor private constructor(private val context: Context) {
         }
 
         val windowStart = now - 6L * 3_600_000L
-        // Cache history cycles & 7-day trends (refresh at most every 5m instead of every 3s!)
+        // Cache history cycles & 7-day trends (refresh full DB every 5m, but keep active head cycle synced live)
         if (cachedCycles.isEmpty() || now - lastCyclesQueryTs >= 300_000L) {
             lastCyclesQueryTs = now
             cachedCycles = db.queryCycles(30)
             cachedTrends = buildDailyTrends(cachedCycles)
+        } else {
+            val active = currentCycle
+            if (active != null && cachedCycles.isNotEmpty() && cachedCycles[0].id == active.id) {
+                cachedCycles = listOf(active) + cachedCycles.drop(1)
+            }
         }
         val liveW = powerMw / 1000.0
         val nextPeakCharge = if (charging) maxOf(_state.value.peakChargeW, abs(liveW)) else 0.0

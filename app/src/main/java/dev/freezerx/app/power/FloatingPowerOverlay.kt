@@ -6,12 +6,15 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
+import android.view.Display
 import android.view.Gravity
+import android.view.Surface
 import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
@@ -151,24 +154,39 @@ object FloatingPowerOverlay {
         return lastRamPct
     }
 
+    private fun isDisplayLandscape(ctx: Context): Boolean {
+        runCatching {
+            val dm = ctx.getSystemService(DisplayManager::class.java)
+            val rot = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+            if (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270) return true
+            if (rot == Surface.ROTATION_0 || rot == Surface.ROTATION_180) return false
+        }
+        val m = ctx.resources.displayMetrics
+        return m.widthPixels > m.heightPixels
+    }
+
     private val updater = object : Runnable {
         override fun run() {
             val tv = view ?: return
             val ctx = appContext ?: return
             val cfg = loadConfig(ctx)
-            val isLandscape = if (Build.VERSION.SDK_INT >= 30) {
-                val b = wm?.currentWindowMetrics?.bounds
-                if (b != null) b.width() > b.height()
-                else ctx.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-            } else {
-                ctx.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-            }
+            val isLandscape = isDisplayLandscape(ctx)
             if (cfg.hideInLandscape && isLandscape) {
-                if (tv.visibility != View.GONE) tv.visibility = View.GONE
-                handler.postDelayed(this, 2_000L)
+                // Use INVISIBLE + alpha=0f instead of GONE so OEM WindowManagers never tear down the overlay surface
+                if (tv.visibility != View.INVISIBLE) tv.visibility = View.INVISIBLE
+                if (tv.alpha != 0f) tv.alpha = 0f
+                handler.postDelayed(this, 1_500L)
                 return
             }
+            if (!tv.isAttachedToWindow) {
+                layoutParams?.let { lp -> runCatching { wm?.addView(tv, lp) } }
+            }
+            val wasHidden = tv.visibility != View.VISIBLE || tv.alpha < 0.99f
             if (tv.visibility != View.VISIBLE) tv.visibility = View.VISIBLE
+            if (tv.alpha != 1f) tv.alpha = 1f
+            if (wasHidden) {
+                layoutParams?.let { lp -> runCatching { wm?.updateViewLayout(tv, lp) } }
+            }
 
             val st = PowerMonitor.get(ctx).state.value
             val snap = ClientChannel.get().snapshot.value
