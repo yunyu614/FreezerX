@@ -5,7 +5,7 @@
   <p><strong>静默压制后台 · 实时洞察能效</strong></p>
   <p>面向 Android 12–17 的原生 eBPF + cgroup v2 后台智冻与全链路能效分析中心</p>
   <p>
-    <img src="https://img.shields.io/badge/Version-v2.1.4-007AFF?style=flat-square" alt="Version v2.1.4" />
+    <img src="https://img.shields.io/badge/Version-v2.1.5-007AFF?style=flat-square" alt="Version v2.1.5" />
     <img src="https://img.shields.io/badge/Android-12--17-10B981?style=flat-square&logo=android&logoColor=white" alt="Android 12-17" />
     <img src="https://img.shields.io/badge/APK-4.1MB-F59E0B?style=flat-square" alt="APK Size" />
     <img src="https://img.shields.io/badge/Engine-Native%20eBPF-6366F1?style=flat-square" alt="Native eBPF" />
@@ -13,9 +13,9 @@
   <p>
     <a href="https://freezerx.liancan.top/"><strong>🌐 项目官网</strong></a>
     &nbsp;&nbsp;|&nbsp;&nbsp;
-    <a href="https://github.com/yunyu614/FreezerX/releases/latest"><strong>📦 GitHub 正式版下载 (v2.1.4)</strong></a>
+    <a href="https://github.com/yunyu614/FreezerX/releases/latest"><strong>📦 GitHub 正式版下载 (v2.1.5)</strong></a>
     &nbsp;&nbsp;|&nbsp;&nbsp;
-    <a href="https://wwbko.lanzn.com/it47U4l7msxg"><strong>☁️ 蓝奏云下载（提取码 5h1a）</strong></a>
+    <a href="https://wwbko.lanzn.com/i44Ot4l7zqxc"><strong>☁️ 蓝奏云下载（提取码 bwnn）</strong></a>
     &nbsp;&nbsp;|&nbsp;&nbsp;
     <a href="https://www.coolapk.com/u/39429613"><strong>💬 酷安主页</strong></a>
   </p>
@@ -26,7 +26,7 @@
 > [!TIP]
 > **即装即用，全 Root 管理器适配**：无需 LSPosed、无需刷第三方 ReKernel 内核、无需重启；仅需 Root 权限（Magisk / KernelSU / SukiSU / KernelSU Next / APatch 全适配）即可 1 秒激活原生 ARM64 静态 eBPF 守护进程。本仓库为**源码可见专有许可（Source-Available，非开源）**，详见 [LICENSE](LICENSE)。
 
-## ✨ 核心特性（v2.1.4）
+## ✨ 核心特性（v2.1.5）
 
 - **🧊 轻量液态玻璃 UI（4.1 MB 极速小包）**：基于 `Kyant0/AndroidLiquidGlass` 与 `Capsule` 打造，悬浮四底栏支持液态透镜折射、单次刻度震动、再点回顶与平板横屏适配，内置 **6 套浅/深色自适应流光壁纸**。
 - **⚡ 原生 eBPF 毫秒级唤醒与防死锁守护**：独立 ARM64 静态 C 守护进程（独立高优先级唤醒线程）挂载内核 `binder_transaction` 探针，**先写 BPF map 再冻结 cgroup** 消除同步调用死锁；内置 `oom_adj ≥ 250` 保护（不误冻语音/视频通话与音乐）、崩溃异步全量自解冻，以及 ColorOS Athena / OriginOS PEM 主动自解冻防假死。
