@@ -162,8 +162,6 @@ fun SettingsScreen(
     var helperInstalled by remember { mutableStateOf(false) }
     var helperVersionCode by remember { mutableIntStateOf(0) }
     var helperInstalling by remember { mutableStateOf(false) }
-    var legacyDebloatInstalled by remember { mutableStateOf(false) }
-    var restoringLegacyDebloat by remember { mutableStateOf(false) }
     val helperScope = rememberCoroutineScope()
     LaunchedEffect(Unit) {
         val ver = withContext(Dispatchers.IO) {
@@ -171,9 +169,6 @@ fun SettingsScreen(
         }
         helperVersionCode = ver
         helperInstalled = ver > 0
-        legacyDebloatInstalled = withContext(Dispatchers.IO) {
-            rootController.runRootCommand("[ -d /data/adb/modules/freezerx_debloat ] || [ -d /data/adb/modules_update/freezerx_debloat ] && echo YES || echo NO").trim() == "YES"
-        }
     }
 
     val requestNotifyPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -1296,32 +1291,6 @@ fun SettingsScreen(
                     showDivider = true,
                     onClick = { activeSheet = SettingsSheetTarget.HELPER_MODULE },
                 )
-                if (legacyDebloatInstalled) {
-                    SettingsNavLine(
-                        icon = Icons.Rounded.Tune,
-                        title = "移除旧版 ROM 精简模块",
-                        subtitle = if (restoringLegacyDebloat) "正在安全恢复全部已禁用系统应用…" else "该实验功能已下线，点击一键移除模块并恢复原厂状态",
-                        badge = "建议移除",
-                        badgeColor = palette.warning,
-                        showDivider = true,
-                        onClick = {
-                            if (restoringLegacyDebloat) return@SettingsNavLine
-                            restoringLegacyDebloat = true
-                            helperScope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    dev.freezerx.app.root.RomDebloatManager.restoreAllDebloat(context, rootController)
-                                }
-                                restoringLegacyDebloat = false
-                                res.onSuccess {
-                                    legacyDebloatInstalled = false
-                                    message = it
-                                }.onFailure {
-                                    message = "移除失败：${it.message}"
-                                }
-                            }
-                        },
-                    )
-                }
                 SettingsNavLine(
                     icon = Icons.Rounded.NotificationsActive,
                     title = "通知栏与微胶囊监控",

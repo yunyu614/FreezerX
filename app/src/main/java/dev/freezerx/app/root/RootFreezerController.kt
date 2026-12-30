@@ -293,7 +293,7 @@ class RootFreezerController private constructor(private val context: Context) {
         lastConfigSyncAt = 0L
     }
 
-    /** Executes a command on the shared hardened Root shell (used by RomDebloatManager). */
+    /** Executes a command on the shared hardened Root shell. */
     fun runRootCommand(cmd: String): String = execRoot(cmd)
 
     /** Returns installed helper module versionCode (0 if not installed), checking both active and pending update dirs. */
