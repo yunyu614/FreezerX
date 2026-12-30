@@ -160,6 +160,7 @@ fun SettingsScreen(
     var overlayOn by remember(power.overlayEnabled) { mutableStateOf(FloatingPowerOverlay.isShowing || power.overlayEnabled) }
     LaunchedEffect(activeSheet) { message = null }
 
+    val rootEnv by rootController.rootEnv.collectAsStateWithLifecycle()
     var helperInstalled by remember { mutableStateOf(false) }
     var helperVersionCode by remember { mutableIntStateOf(0) }
     var helperInstalling by remember { mutableStateOf(false) }
