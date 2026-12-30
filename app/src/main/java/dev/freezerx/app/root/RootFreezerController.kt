@@ -151,8 +151,7 @@ class RootFreezerController private constructor(private val context: Context) {
         loadPersistedWakes()
     }
 
-    private fun todayDayKey(): String =
-        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+    private fun todayDayKey(): String = java.time.LocalDate.now().toString()
 
     private fun loadPersistedWakes() {
         val today = todayDayKey()

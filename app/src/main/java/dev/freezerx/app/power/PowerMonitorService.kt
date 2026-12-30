@@ -207,11 +207,15 @@ class PowerMonitorService : Service() {
     }
 }
 
+private val receiverExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+    Thread(r, "freezerx-receiver").apply { isDaemon = true }
+}
+
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action
         val pending = goAsync()
-        Thread {
+        receiverExecutor.execute {
             try {
                 dev.freezerx.app.root.RootFreezerController.get(context).startAsync()
                 val channel = ClientChannel.get()
@@ -227,7 +231,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
             } finally {
                 pending.finish()
             }
-        }.start()
+        }
     }
 
     companion object {
@@ -240,7 +244,7 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
         val pending = goAsync()
-        Thread {
+        receiverExecutor.execute {
             try {
                 dev.freezerx.app.root.RootFreezerController.get(context).startAsync()
                 val st = PowerMonitor.get(context).state.value
@@ -250,7 +254,7 @@ class BootReceiver : BroadcastReceiver() {
             } finally {
                 pending.finish()
             }
-        }.start()
+        }
     }
 }
 

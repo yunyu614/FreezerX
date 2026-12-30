@@ -451,13 +451,14 @@ fun PowerScreen(
             }
             PowerSubTab.CYCLES -> {
                 val threeDaysAgo = now - 3L * 86_400_000L
+                val cleanCycles = PowerMonitor.filterDisplayCycles(power.historyCycles, power.activeCycle?.id)
                 val visibleCycles = if (hasProAccess) {
-                    power.historyCycles
+                    cleanCycles
                 } else {
-                    power.historyCycles.filter { it.endTs >= threeDaysAgo }
+                    cleanCycles.filter { it.endTs >= threeDaysAgo }
                 }
                 if (visibleCycles.isEmpty()) {
-                    item { EmptyPowerHint("拔掉充电器后会自动开始记录本次充放电周期。") }
+                    item { EmptyPowerHint("拔掉充电器后会自动开始记录本次充放电周期（充电期间不计入放电续航）。") }
                 } else {
                     items(visibleCycles, key = { "cycle:${it.id}:${it.startTs}" }) { cycle ->
                         LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp, onClick = { inspectedCycle = cycle }) {

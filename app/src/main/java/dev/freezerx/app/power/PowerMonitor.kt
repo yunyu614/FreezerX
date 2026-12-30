@@ -338,21 +338,30 @@ class PowerMonitor private constructor(private val context: Context) {
                     if (!pointOverlapped || uncoveredMs > 5_000L) {
                         if (prevCharging && !charging) {
                             flushDaemonSlice()
-                            val fresh = ChargeCycleRecord(
-                                id = 0,
-                                startTs = ts,
-                                endTs = ts,
-                                startLevel = level,
-                                endLevel = level,
-                                screenOnMs = 0,
-                                screenOffMs = 0,
-                                screenOnMwh = 0.0,
-                                screenOffMwh = 0.0,
-                                maxTempDeciC = tempDeciC,
-                            )
-                            val newId = db.saveCycle(fresh)
-                            cycle = fresh.copy(id = newId)
-                            cycleChanged = true
+                            val existing = cycle
+                            val alreadyFresh = existing != null && kotlin.math.abs(ts - existing.startTs) < 120_000L
+                            if (!alreadyFresh) {
+                                val reuseId = if (existing != null && (existing.screenOnMs + existing.screenOffMs) < 60_000L) {
+                                    existing.id
+                                } else {
+                                    0L
+                                }
+                                val fresh = ChargeCycleRecord(
+                                    id = reuseId,
+                                    startTs = ts,
+                                    endTs = ts,
+                                    startLevel = level,
+                                    endLevel = level,
+                                    screenOnMs = 0,
+                                    screenOffMs = 0,
+                                    screenOnMwh = 0.0,
+                                    screenOffMwh = 0.0,
+                                    maxTempDeciC = tempDeciC,
+                                )
+                                val newId = db.saveCycle(fresh)
+                                cycle = fresh.copy(id = newId)
+                                cycleChanged = true
+                            }
                         } else if (!charging && prevTs in 1 until ts && uncoveredMs > 0L) {
                             val intervalScreenOn = prevScreenOn ?: screenOn
                             // During deep hardware sleep (screen OFF), the SoC suspends all processes for 30m..hours;
@@ -750,9 +759,11 @@ class PowerMonitor private constructor(private val context: Context) {
     }
 
     private fun buildDailyTrends(cycles: List<ChargeCycleRecord>): List<DailyPowerTrend> {
-        val fmt = java.text.SimpleDateFormat("MM/dd", java.util.Locale.getDefault())
+        val fmt = java.time.format.DateTimeFormatter.ofPattern("MM/dd")
+        val zone = java.time.ZoneId.systemDefault()
         return cycles
-            .groupBy { fmt.format(java.util.Date(it.startTs)) }
+            .filter { (it.screenOnMs + it.screenOffMs) >= 60_000L }
+            .groupBy { java.time.Instant.ofEpochMilli(it.startTs).atZone(zone).format(fmt) }
             .entries
             .take(7)
             .map { (day, list) ->
@@ -790,8 +801,14 @@ class PowerMonitor private constructor(private val context: Context) {
         if (existing != null && kotlin.math.abs(now - existing.startTs) < 120_000L) {
             return
         }
+        // Overwrite an empty (<1m) ghost/flicker cycle row in-place instead of stranding 0m junk rows.
+        val reuseId = if (existing != null && (existing.screenOnMs + existing.screenOffMs) < 60_000L) {
+            existing.id
+        } else {
+            0L
+        }
         val fresh = ChargeCycleRecord(
-            id = 0,
+            id = reuseId,
             startTs = now,
             endTs = now,
             startLevel = level,
@@ -966,6 +983,14 @@ class PowerMonitor private constructor(private val context: Context) {
             }
             coveredSum += (curE - curS)
             return ((endTs - startTs) - coveredSum).coerceAtLeast(0L)
+        }
+
+        /** Filters out historical (<1 min) ghost/flicker cycles while keeping the active head cycle visible. */
+        internal fun filterDisplayCycles(
+            cycles: List<ChargeCycleRecord>,
+            activeCycleId: Long?,
+        ): List<ChargeCycleRecord> = cycles.filter { c ->
+            (activeCycleId != null && c.id == activeCycleId) || (c.screenOnMs + c.screenOffMs) >= 60_000L
         }
 
         @Volatile

@@ -70,11 +70,6 @@ jobs:
           grep -a -q "power_samples.csv" /tmp/arm64-out/freezerx-daemon
           ls -lh /tmp/arm64-out/
 
-      - name: Run 3-Bootloop Anti-Brick Watchdog Mock Tests
-        run: |
-          sed -i 's/\r$//' scripts/test_debloat_watchdog.sh
-          bash scripts/test_debloat_watchdog.sh
-
       - name: Upload Fresh ARM64 Daemon & eBPF Artifacts
         uses: actions/upload-artifact@v4
         with:

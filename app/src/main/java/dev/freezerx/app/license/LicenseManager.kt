@@ -87,7 +87,7 @@ class LicenseManager private constructor(private val context: Context) {
     /** Silently backs up rules to cloud at most once per calendar day when Pro & auto-backup is on. */
     suspend fun maybeRunDailyAutoBackup(configJsonProvider: () -> String) {
         if (!_state.value.isPro || !_autoCloudBackupEnabled.value) return
-        val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        val today = java.time.LocalDate.now().toString()
         if (prefs.getString(KEY_LAST_AUTO_BACKUP_DATE, null) == today) return
         val json = runCatching { configJsonProvider() }.getOrNull().orEmpty()
         if (json.isBlank() || json.toByteArray().size > 131_072) return
