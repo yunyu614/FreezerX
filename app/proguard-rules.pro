@@ -27,7 +27,7 @@
 -keep public class dev.freezerx.app.power.NotificationActionReceiver { *; }
 -keep public class dev.freezerx.app.power.BootReceiver { *; }
 -keep public class dev.freezerx.app.channel.ModuleProvider { *; }
--keep public class dev.freezerx.app.tile.FreezerTileService { *; }
+-keep public class dev.freezerx.app.power.FreezerTileService { *; }
 
 # Suppress harmless warnings from compileOnly Xposed API
 -dontwarn de.robv.android.xposed.**

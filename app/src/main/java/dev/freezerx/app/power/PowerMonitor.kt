@@ -149,7 +149,7 @@ class PowerMonitor private constructor(private val context: Context) {
                 try {
                     when (action) {
                         Intent.ACTION_POWER_DISCONNECTED -> {
-                            sampleNow(force = true)
+                            finalizeCurrentSlice(System.currentTimeMillis())
                             startNewCycle()
                             sampleNow(force = true)
                         }
@@ -184,7 +184,14 @@ class PowerMonitor private constructor(private val context: Context) {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
         }
-        runCatching { context.registerReceiver(receiver, filter) }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 33) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                context.registerReceiver(receiver, filter)
+            }
+        }
         workerExecutor.execute {
             val latestCycles = db.queryCycles(30)
             synchronized(this) {
@@ -212,7 +219,8 @@ class PowerMonitor private constructor(private val context: Context) {
     fun setDualCell(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_DUAL_CELL, enabled).apply()
         _state.value = _state.value.copy(dualCellEnabled = enabled)
-        workerExecutor.execute { sampleNow() }
+        dev.freezerx.app.root.RootFreezerController.get(context).syncConfigNow()
+        workerExecutor.execute { sampleNow(force = true) }
     }
 
     fun setNotificationEnabled(enabled: Boolean) {
@@ -243,6 +251,8 @@ class PowerMonitor private constructor(private val context: Context) {
         var maxTs = lastIngested
         var prevTs = lastIngested
         var prevCharging = prefs.getBoolean(KEY_LAST_DAEMON_CHARGING, false)
+        var prevPowerMw = 0
+        val bootWallMs = System.currentTimeMillis() - android.os.SystemClock.elapsedRealtime()
         var prevScreenOn: Boolean? = if (prefs.contains(KEY_LAST_DAEMON_SCREEN_ON)) {
             prefs.getBoolean(KEY_LAST_DAEMON_SCREEN_ON, true)
         } else {
@@ -364,10 +374,13 @@ class PowerMonitor private constructor(private val context: Context) {
                             }
                         } else if (!charging && prevTs in 1 until ts && uncoveredMs > 0L) {
                             val intervalScreenOn = prevScreenOn ?: screenOn
+                            // Never credit powered-off duration before the current boot into screenOffMs
+                            val crossedReboot = prevTs < bootWallMs && ts >= bootWallMs
+                            val effectiveUncovered = if (crossedReboot) (ts - bootWallMs).coerceAtMost(uncoveredMs) else uncoveredMs
                             // During deep hardware sleep (screen OFF), the SoC suspends all processes for 30m..hours;
                             // NEVER truncate real screen-off deep-sleep gaps to 3-10 minutes!
                             val maxGap = if (intervalScreenOn) 300_000L else 12L * 3_600_000L
-                            val gapMs = uncoveredMs.coerceAtMost(maxGap)
+                            val gapMs = effectiveUncovered.coerceAtMost(maxGap)
                             if (gapMs > 0L) {
                                 val base = cycle ?: run {
                                     val fresh = ChargeCycleRecord(
@@ -385,7 +398,12 @@ class PowerMonitor private constructor(private val context: Context) {
                                     val newId = db.saveCycle(fresh)
                                     fresh.copy(id = newId)
                                 }
+                                // For long Deep Doze gaps (>15m), avoid multiplying a post-wake spike across hours of sleep
                                 val effPowerMw = when {
+                                    !intervalScreenOn && gapMs > 900_000L -> {
+                                        val ref = if (prevPowerMw > 0) minOf(prevPowerMw, powerMw.coerceAtLeast(0)) else powerMw.coerceAtLeast(0)
+                                        ref.coerceIn(0, 350)
+                                    }
                                     !intervalScreenOn && gapMs > 600_000L -> powerMw.coerceIn(0, 1_500)
                                     !intervalScreenOn -> powerMw.coerceIn(0, 4_500)
                                     else -> powerMw.coerceAtLeast(0)
@@ -423,6 +441,7 @@ class PowerMonitor private constructor(private val context: Context) {
                     }
 
                     prevTs = ts
+                    prevPowerMw = powerMw.coerceAtLeast(0)
                     prevCharging = charging
                     prevScreenOn = screenOn
                     if (ts > maxTs) maxTs = ts
@@ -592,31 +611,33 @@ class PowerMonitor private constructor(private val context: Context) {
     private var highUaStreak: Int = 0
     private var lowScreenOnStreak: Int = 0
 
-    private fun toMilliAmps(rawCurrent: Int, screenOn: Boolean): Double {
+    private fun toMilliAmps(rawCurrent: Int, screenOn: Boolean, charging: Boolean): Double {
         if (rawCurrent == Int.MIN_VALUE || rawCurrent == Int.MAX_VALUE) return 0.0
         val absRaw = abs(rawCurrent.toLong())
         val uaThreshold = if (brandPrefersMa) 50_000L else 35_000L
         val neededUaStreak = if (brandPrefersMa) 2 else 1
-        if (absRaw >= uaThreshold) {
+        if (absRaw >= uaThreshold || (!charging && absRaw > 20_000L)) {
             highUaStreak++
             lowScreenOnStreak = 0
-            if (highUaStreak >= neededUaStreak && (!detectedMicroAmps || !everSawUa)) {
+            if ((highUaStreak >= neededUaStreak || absRaw > 45_000L) && (!detectedMicroAmps || !everSawUa)) {
                 detectedMicroAmps = true
                 everSawUa = true
                 prefs.edit().putBoolean(KEY_UNIT_UA, true).putBoolean(KEY_UNIT_UA_LOCKED, true).apply()
             }
         } else {
             highUaStreak = 0
-            if (detectedMicroAmps && screenOn && absRaw in 80L..12_000L) {
+            // Gate low-current mA healing strictly on DISCHARGING + screen ON (never flip during bypass/trickle charge)
+            if (detectedMicroAmps && !charging && screenOn && absRaw in 80L..12_000L) {
                 lowScreenOnStreak++
                 val neededLowStreak = if (everSawUa) 10 else 3
                 if (lowScreenOnStreak >= neededLowStreak) {
-                    // Self-heal if a transient fast-charge spike falsely locked uA on an mA-reporting device
                     detectedMicroAmps = false
                     everSawUa = false
                     lowScreenOnStreak = 0
                     prefs.edit().putBoolean(KEY_UNIT_UA, false).putBoolean(KEY_UNIT_UA_LOCKED, false).apply()
                 }
+            } else {
+                lowScreenOnStreak = 0
             }
         }
         return if (detectedMicroAmps) absRaw / 1000.0 else absRaw.toDouble()
@@ -635,8 +656,17 @@ class PowerMonitor private constructor(private val context: Context) {
         val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100)?.takeIf { it > 0 } ?: 100
         val pct = ((level * 100f) / scale).roundToInt().coerceIn(0, 100)
         val rawVoltage = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 3850) ?: 3850
-        val voltageMv = if (rawVoltage in 1..20) rawVoltage * 1000 else rawVoltage
-        val tempDeciC = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 300) ?: 300
+        val voltageMv = when {
+            rawVoltage > 100_000 -> rawVoltage / 1000
+            rawVoltage in 1..20 -> rawVoltage * 1000
+            else -> rawVoltage
+        }
+        val rawTemp = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 300) ?: 300
+        val tempDeciC = when {
+            rawTemp > 1500 -> rawTemp / 100
+            rawTemp < -200 -> 300
+            else -> rawTemp
+        }
         val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_DISCHARGING)
             ?: BatteryManager.BATTERY_STATUS_DISCHARGING
         val plugged = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
@@ -649,7 +679,7 @@ class PowerMonitor private constructor(private val context: Context) {
         val snap = ClientChannel.get().snapshot.value
         val screenOn = powerManager?.isInteractive ?: (snap?.screenOn != false)
         val rawCurrent = batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0
-        val magnitudeMa = toMilliAmps(rawCurrent, screenOn)
+        val magnitudeMa = toMilliAmps(rawCurrent, screenOn, charging)
         val signedMa = (if (charging) -magnitudeMa else magnitudeMa).roundToInt()
         // For dual-cell 2S batteries: if kernel reports single-cell voltage (< 6.0V), double voltage;
         // if kernel already reports 2S pack voltage (~7.6-9.0V), do NOT double again!
@@ -846,7 +876,7 @@ class PowerMonitor private constructor(private val context: Context) {
     }
 
     private fun updateAppSlice(now: Long, pkg: String?, powerMw: Int, tempDeciC: Int, screenOn: Boolean, charging: Boolean, deltaMs: Long) {
-        if (!screenOn || pkg.isNullOrBlank()) {
+        if (!screenOn || charging || pkg.isNullOrBlank()) {
             finalizeCurrentSlice(now)
             return
         }

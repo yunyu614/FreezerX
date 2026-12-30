@@ -134,8 +134,27 @@ static uint64_t g_blocked_total = 0;
 static int g_reclaim_supported = -1; /* -1=unknown, 0=no, 1=yes */
 static bool g_has_pending_freeze = false;
 #define MAX_PENDING_RECLAIM 32
-static char g_pending_reclaim[MAX_PENDING_RECLAIM][256];
+static char g_pending_reclaim[MAX_PENDING_RECLAIM][320];
 static int g_pending_reclaim_count = 0;
+static char g_cg2_mount[128] = "/sys/fs/cgroup";
+static bool g_cg2_mount_probed = false;
+
+static void probe_cgroup2_mount(void)
+{
+    if (g_cg2_mount_probed) return;
+    g_cg2_mount_probed = true;
+    FILE *f = fopen("/proc/mounts", "r");
+    if (!f) return;
+    char dev[128], mnt[128], fstype[64], line[512];
+    while (fgets(line, sizeof(line), f)) {
+        if (sscanf(line, "%127s %127s %63s", dev, mnt, fstype) == 3 &&
+            strcmp(fstype, "cgroup2") == 0) {
+            snprintf(g_cg2_mount, sizeof(g_cg2_mount), "%s", mnt);
+            break;
+        }
+    }
+    fclose(f);
+}
 
 static void on_sig(int sig) { (void)sig; g_stop = 1; }
 
@@ -197,6 +216,7 @@ static bool write_cgroup_freeze(const char *cg_path, bool freeze)
 
 static bool thaw_pid_direct(int pid)
 {
+    probe_cgroup2_mount();
     char path[64], line[512], cg[640];
     snprintf(path, sizeof(path), "/proc/%d/cgroup", pid);
     FILE *f = fopen(path, "r");
@@ -205,7 +225,7 @@ static bool thaw_pid_direct(int pid)
     while (fgets(line, sizeof(line), f)) {
         if (strncmp(line, "0::", 3) != 0) continue;
         line[strcspn(line, "\r\n")] = '\0';
-        snprintf(cg, sizeof(cg), "/sys/fs/cgroup%s/cgroup.freeze", line + 3);
+        snprintf(cg, sizeof(cg), "%s%s/cgroup.freeze", g_cg2_mount, line + 3);
         ok = write_cgroup_freeze(cg, false);
         break;
     }
@@ -277,9 +297,22 @@ static bool is_charging(void)
     if (read_file_str("/sys/class/power_supply/battery/status", buf, sizeof(buf))) {
         if (strcasecmp(buf, "Charging") == 0 || strcasecmp(buf, "Full") == 0) return true;
         if (strcasecmp(buf, "Not charging") == 0) {
+            static const char *online_paths[] = {
+                "/sys/class/power_supply/usb/online",
+                "/sys/class/power_supply/wireless/online",
+                "/sys/class/power_supply/wls/online",
+                "/sys/class/power_supply/ac/online",
+                "/sys/class/power_supply/dc/online",
+                "/sys/class/power_supply/main/online",
+                "/sys/class/power_supply/mains/online",
+                "/sys/class/power_supply/pc_port/online",
+                "/sys/class/power_supply/mtk-master-charger/online",
+            };
             char online[16];
-            if (read_file_str("/sys/class/power_supply/usb/online", online, sizeof(online)) && atoi(online) == 1) {
-                return true; /* 80% charge-limit / bypass charging */
+            for (size_t i = 0; i < sizeof(online_paths) / sizeof(online_paths[0]); i++) {
+                if (read_file_str(online_paths[i], online, sizeof(online)) && atoi(online) == 1) {
+                    return true; /* 80% charge-limit / bypass / wireless charging */
+                }
             }
         }
     }
@@ -478,7 +511,7 @@ static int detect_top_app_uid(void)
             int pid = atoi(line);
             if (pid <= 0) continue;
             int uid = read_proc_uid(pid);
-            if (uid >= 10000) {
+            if (uid >= 10000 && (uid % 100000) >= 10000) {
                 int adj = read_proc_oom_adj(pid);
                 /* Exact FOREGROUND_APP_ADJ (0) so SystemUI (-800) or persistent services never hijack fg_uid */
                 if (adj == 0) {
@@ -833,15 +866,81 @@ static void scan_cgroup_root(const char *root)
     closedir(d);
 }
 
+static void scan_proc_cgroup_fallback(void)
+{
+    DIR *d = opendir("/proc");
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL && g_proc_count < MAX_PROCS) {
+        if (!isdigit((unsigned char)de->d_name[0])) continue;
+        int pid = atoi(de->d_name);
+        if (pid <= 1 || has_scanned_pid(pid)) continue;
+
+        char ppath[64];
+        snprintf(ppath, sizeof(ppath), "/proc/%d", pid);
+        struct stat st;
+        if (stat(ppath, &st) != 0) continue;
+        int uid = (int)st.st_uid;
+        if (uid < 10000 || (uid % 100000) < 10000) continue;
+        struct managed_uid *m = find_managed(uid);
+        if (!m) continue;
+
+        char cg_proc[64], line[512], cg_file[320], frz_buf[8];
+        snprintf(cg_proc, sizeof(cg_proc), "/proc/%d/cgroup", pid);
+        FILE *f = fopen(cg_proc, "r");
+        if (!f) continue;
+        bool got_cg = false;
+        while (fgets(line, sizeof(line), f)) {
+            if (strncmp(line, "0::", 3) != 0) continue;
+            line[strcspn(line, "\r\n")] = '\0';
+            if (line[3] == '\0' || strcmp(line + 3, "/") == 0) continue;
+            int n = snprintf(cg_file, sizeof(cg_file), "%.120s%.170s/cgroup.freeze", g_cg2_mount, line + 3);
+            if (n > 0 && (size_t)n < sizeof(cg_file) && read_file_str(cg_file, frz_buf, sizeof(frz_buf))) {
+                got_cg = true;
+            }
+            break;
+        }
+        fclose(f);
+        if (!got_cg) continue;
+
+        int adj = read_proc_oom_adj(pid);
+        if (adj <= -1000) continue;
+
+        struct proc_entry *e = &g_procs[g_proc_count++];
+        e->uid = uid;
+        e->pid = pid;
+        e->oom_adj = adj;
+        e->rss_kb = read_proc_rss_kb(pid);
+        e->frozen = (frz_buf[0] == '1');
+        snprintf(e->cg_path, sizeof(e->cg_path), "%s", cg_file);
+
+        if (e->frozen && g_frozen_map_fd >= 0) {
+            if (!update_bpf_frozen(pid, uid, true)) {
+                if (write_cgroup_freeze(e->cg_path, false)) e->frozen = false;
+            }
+        }
+        char cmd_path[64];
+        snprintf(cmd_path, sizeof(cmd_path), "/proc/%d/cmdline", pid);
+        if (!read_file_str(cmd_path, e->cmdline, sizeof(e->cmdline))) e->cmdline[0] = '\0';
+        e->keep_push_alive = (m->profile == 4 && is_push_keeper_cmdline(e->cmdline));
+    }
+    closedir(d);
+}
+
 static void scan_cgroup_procs(void)
 {
+    probe_cgroup2_mount();
     g_proc_count = 0;
-    scan_cgroup_root("/sys/fs/cgroup/apps");
-    scan_cgroup_root("/sys/fs/cgroup/background");
-    scan_cgroup_root("/sys/fs/cgroup/restricted");
-    scan_cgroup_root("/sys/fs/cgroup/foreground");
-    scan_cgroup_root("/sys/fs/cgroup/top-app");
-    scan_cgroup_root("/sys/fs/cgroup");
+    char sub[192];
+    static const char *subdirs[] = { "/apps", "/background", "/restricted", "/foreground", "/top-app", "" };
+    for (size_t i = 0; i < sizeof(subdirs) / sizeof(subdirs[0]); i++) {
+        snprintf(sub, sizeof(sub), "%s%s", g_cg2_mount, subdirs[i]);
+        scan_cgroup_root(sub);
+    }
+    /* Fallback for OEM kernels placing uid/pid cgroups under non-standard subtrees */
+    if (g_proc_count == 0 && g_uid_count > 0) {
+        scan_proc_cgroup_fallback();
+    }
     prune_dead_bpf_pids();
 }
 
@@ -951,26 +1050,31 @@ static void record_power_sample(bool screen_on, bool charging)
     long raw_cur = read_file_str("/sys/class/power_supply/battery/current_now", buf, sizeof(buf)) ? atol(buf) : 0;
     long raw_volt = read_file_str("/sys/class/power_supply/battery/voltage_now", buf, sizeof(buf)) ? atol(buf) : 3850000;
     int temp_dc = read_file_str("/sys/class/power_supply/battery/temp", buf, sizeof(buf)) ? atoi(buf) : 300;
+    if (temp_dc > 1500) temp_dc /= 100; /* millidegree C kernels -> deci-C */
+    else if (temp_dc < -200) temp_dc = 300;
 
     int volt_mv = (raw_volt > 100000) ? (int)(raw_volt / 1000) : (int)raw_volt;
     long abs_cur = raw_cur < 0 ? -raw_cur : raw_cur;
     long ua_thresh = g_brand_prefers_ma ? 50000L : 35000L;
     int need_high = g_brand_prefers_ma ? 2 : 1;
-    if (abs_cur >= ua_thresh) {
+    if (abs_cur >= ua_thresh || (!charging && abs_cur > 20000L)) {
         g_high_cur_streak++;
         g_low_cur_streak = 0;
-        if (g_high_cur_streak >= need_high) {
+        if (g_high_cur_streak >= need_high || abs_cur > 45000L) {
             g_sysfs_cur_is_ua = 1;
         }
     } else {
         g_high_cur_streak = 0;
-        if (g_sysfs_cur_is_ua != 0 && screen_on && abs_cur >= 80 && abs_cur <= 12000) {
+        /* Only treat low current as mA indicator when DISCHARGING with screen ON (avoid trickle/bypass charging flip) */
+        if (g_sysfs_cur_is_ua != 0 && !charging && screen_on && abs_cur >= 80 && abs_cur <= 12000) {
             g_low_cur_streak++;
             int need_low = (g_sysfs_cur_is_ua == 1) ? 10 : 3;
             if (g_low_cur_streak >= need_low) {
                 g_sysfs_cur_is_ua = 0;
                 g_low_cur_streak = 0;
             }
+        } else {
+            g_low_cur_streak = 0;
         }
     }
     double ma = (g_sysfs_cur_is_ua == 0) ? (double)abs_cur : ((double)abs_cur / 1000.0);
@@ -1056,7 +1160,7 @@ static void check_service_watchdog(void)
                 if (devnull > 2) close(devnull);
             }
             execl("/system/bin/sh", "sh", "-c",
-                  "am start-foreground-service -n dev.freezerx.app/.power.PowerMonitorService",
+                  "am start-foreground-service --user 0 -n dev.freezerx.app/.power.PowerMonitorService",
                   (char *)NULL);
             _exit(127);
         }
@@ -1231,8 +1335,12 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
                         newly_frozen++;
                     } else if (!g_cfg.dry_run) {
                         if (m->bg_since_ms == 0) m->bg_since_ms = now;
-                        if (now - m->bg_since_ms >= social_delay_ms && freeze_proc_safe(&g_procs[j])) {
-                            newly_frozen++;
+                        if (now - m->bg_since_ms >= social_delay_ms) {
+                            int live_adj = read_proc_oom_adj(g_procs[j].pid);
+                            if (live_adj >= HARD_MIN_OOM_ADJ && freeze_proc_safe(&g_procs[j])) {
+                                g_procs[j].oom_adj = live_adj;
+                                newly_frozen++;
+                            }
                         }
                     }
                 }
@@ -1247,9 +1355,11 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
                     frozen_apps_total++;
                     if (g_cfg.zram_reclaim && !m->reclaimed_this_freeze &&
                         total_rss >= 153600L && (now - m->frozen_since_ms) >= 30000LL) {
-                        for (int j = 0; j < g_proc_count; j++) {
+                        for (int j = 0; j < g_proc_count && g_pending_reclaim_count < MAX_PENDING_RECLAIM; j++) {
                             if (g_procs[j].uid == m->uid && g_procs[j].frozen && g_procs[j].rss_kb >= 65536L) {
-                                try_reclaim_cgroup_cold_pages(g_procs[j].cg_path);
+                                snprintf(g_pending_reclaim[g_pending_reclaim_count],
+                                         sizeof(g_pending_reclaim[0]), "%s", g_procs[j].cg_path);
+                                g_pending_reclaim_count++;
                             }
                         }
                         m->reclaimed_this_freeze = true;
@@ -1298,7 +1408,10 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
                     int ok_cnt = 0;
                     for (int j = 0; j < g_proc_count; j++) {
                         if (g_procs[j].uid != m->uid) continue;
+                        int live_adj = read_proc_oom_adj(g_procs[j].pid);
+                        if (live_adj < eff_min_adj) continue;
                         if (freeze_proc_safe(&g_procs[j])) {
+                            g_procs[j].oom_adj = live_adj;
                             ok_cnt++;
                         }
                     }

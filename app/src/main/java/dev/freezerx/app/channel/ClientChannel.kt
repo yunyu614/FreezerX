@@ -154,16 +154,18 @@ class ClientChannel private constructor(private val context: Context) {
     /** Sends a command to the Root controller (if active) and also to LSPosed if loaded. */
     fun send(command: ControlCommand) {
         val root = dev.freezerx.app.root.RootFreezerController.get(context)
-        if (root.hasRoot) {
-            when (command.type) {
-                CommandType.THAW -> if (command.packageName.isNotBlank()) root.thawPackage(command.packageName)
-                CommandType.FREEZE_NOW -> if (command.packageName.isNotBlank()) root.freezePackageNow(command.packageName)
-                CommandType.CONFIG_CHANGED -> {
-                    root.syncConfigNow()
-                    if (!store.current().global.masterEnabled) root.thawAll()
-                }
-                CommandType.SYNC -> Unit
+        when (command.type) {
+            CommandType.THAW -> if (root.hasRoot && command.packageName.isNotBlank()) {
+                root.thawPackage(command.packageName, command.userId)
             }
+            CommandType.FREEZE_NOW -> if (root.hasRoot && command.packageName.isNotBlank()) {
+                root.freezePackageNow(command.packageName, command.userId)
+            }
+            CommandType.CONFIG_CHANGED -> {
+                root.syncConfigNow()
+                if (!store.current().global.masterEnabled) root.thawAll()
+            }
+            CommandType.SYNC -> Unit
         }
         val envelope = IpcEnvelope(method = "control", payload = IpcPayloads.write(command))
         val intent = Intent(Ipc.ACTION_CONTROL)

@@ -7,10 +7,21 @@ import dev.freezerx.app.channel.ClientChannel
 /** Quick Settings tile so users can pause or resume FreezerX right from the shade. */
 class FreezerTileService : TileService() {
 
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val snapshotListener: () -> Unit = {
+        mainHandler.post { syncTile() }
+    }
+
     override fun onStartListening() {
         super.onStartListening()
         dev.freezerx.app.root.RootFreezerController.get(this).startAsync()
+        ClientChannel.get().addSnapshotListener(snapshotListener)
         syncTile()
+    }
+
+    override fun onStopListening() {
+        ClientChannel.get().removeSnapshotListener(snapshotListener)
+        super.onStopListening()
     }
 
     override fun onClick() {

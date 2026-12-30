@@ -157,13 +157,14 @@ fun SettingsScreen(
     }
     var message by remember { mutableStateOf<String?>(null) }
     var minLevel by rememberSaveable { mutableStateOf(LogLevel.INFO) }
-    var overlayOn by remember { mutableStateOf(FloatingPowerOverlay.isShowing || power.overlayEnabled) }
+    var overlayOn by remember(power.overlayEnabled) { mutableStateOf(FloatingPowerOverlay.isShowing || power.overlayEnabled) }
+    LaunchedEffect(activeSheet) { message = null }
 
     var helperInstalled by remember { mutableStateOf(false) }
     var helperVersionCode by remember { mutableIntStateOf(0) }
     var helperInstalling by remember { mutableStateOf(false) }
     val helperScope = rememberCoroutineScope()
-    LaunchedEffect(Unit) {
+    LaunchedEffect(rootEnv.rootProvider, rootEnv.helperVersionCode) {
         val ver = withContext(Dispatchers.IO) {
             rootController.getInstalledHelperVersionCode()
         }
@@ -724,7 +725,7 @@ fun SettingsScreen(
                 GlassSwitchLine(
                     title = "低电量自动切极致省电（Pro）",
                     subtitle = "电量 ≤ ${power.lowBatteryThreshold}% 自动切极致，充电或恢复后自动还原",
-                    checked = power.lowBatteryAutoExtreme,
+                    checked = power.lowBatteryAutoExtreme && licenseState.hasProAccess,
                     onCheckedChange = { on ->
                         if (on && !licenseState.hasProAccess) {
                             activeSheet = SettingsSheetTarget.ACTIVATION

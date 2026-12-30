@@ -42,22 +42,25 @@ class PowerMonitorService : Service() {
 
     private val ticker = object : Runnable {
         override fun run() {
-            val now = System.currentTimeMillis()
-            val gap = if (lastTickAt > 0L) now - lastTickAt else 0L
-            lastTickAt = now
-            // After deep sleep or OEM freeze gap, ingest daemon CSV first so unplug / overnight stats sync
-            // even without opening the app UI.
-            if (gap > 45_000L) {
-                runCatching { monitor.ingestDaemonPowerLog() }
+            var delay = 3_000L
+            runCatching {
+                val now = System.currentTimeMillis()
+                val gap = if (lastTickAt > 0L) now - lastTickAt else 0L
+                lastTickAt = now
+                // After deep sleep or OEM freeze gap, trigger Root-backed daemon CSV ingestion
+                // so unplug / overnight stats sync even without opening the app UI.
+                if (gap > 45_000L) {
+                    dev.freezerx.app.root.RootFreezerController.get(this@PowerMonitorService).ingestDaemonPowerAsync()
+                }
+                val sample = monitor.sampleNow()
+                if (lastTickCharging != null && lastTickCharging != sample.charging) {
+                    dev.freezerx.app.root.RootFreezerController.get(this@PowerMonitorService).ingestDaemonPowerAsync()
+                }
+                lastTickCharging = sample.charging
+                val st = monitor.state.value
+                nm.notify(NOTIFY_ID, buildNotification(st))
+                delay = if (sample.screenOn) 3_000L else 30_000L
             }
-            val sample = monitor.sampleNow()
-            if (lastTickCharging != null && lastTickCharging != sample.charging) {
-                runCatching { monitor.ingestDaemonPowerLog() }
-            }
-            lastTickCharging = sample.charging
-            val st = monitor.state.value
-            nm.notify(NOTIFY_ID, buildNotification(st))
-            val delay = if (sample.screenOn) 3_000L else 30_000L
             handler.postDelayed(this, delay)
         }
     }
@@ -78,7 +81,15 @@ class PowerMonitorService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startForeground(NOTIFY_ID, buildNotification(monitor.state.value))
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            startForeground(
+                NOTIFY_ID,
+                buildNotification(monitor.state.value),
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            )
+        } else {
+            startForeground(NOTIFY_ID, buildNotification(monitor.state.value))
+        }
         // Ensure RootFreezerController is alive whenever the service is revived in a fresh process,
         // so the micro-capsule & notification never get stuck showing ❄0 with a null snapshot.
         dev.freezerx.app.root.RootFreezerController.get(this).startAsync()
@@ -108,8 +119,10 @@ class PowerMonitorService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Keep power telemetry & floating overlay alive when the user swipes the UI card away.
-        if (monitor.state.value.notificationEnabled || FloatingPowerOverlay.isShowing) {
+        // Keep power telemetry & floating overlay alive when the user swipes the UI card away (pre-API 34).
+        if (android.os.Build.VERSION.SDK_INT < 34 &&
+            (monitor.state.value.notificationEnabled || FloatingPowerOverlay.isShowing)
+        ) {
             runCatching { start(applicationContext) }
         }
         super.onTaskRemoved(rootIntent)
@@ -176,9 +189,15 @@ class PowerMonitorService : Service() {
             .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
             .setContentTitle(title)
             .setContentText(st.abnormalStandbyMessage ?: subtitle)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openApp)
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        builder
             .addAction(
                 Notification.Action.Builder(
                     null,
@@ -217,15 +236,20 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val pending = goAsync()
         receiverExecutor.execute {
             try {
-                dev.freezerx.app.root.RootFreezerController.get(context).startAsync()
+                val ctrl = dev.freezerx.app.root.RootFreezerController.get(context)
+                ctrl.startAsync()
                 val channel = ClientChannel.get()
                 when (action) {
                     ACTION_TOGGLE_MASTER -> {
-                        channel.updateConfig { it.copy(global = it.global.copy(masterEnabled = !it.global.masterEnabled)) }
+                        val nextEnabled = !channel.config.value.global.masterEnabled
+                        channel.updateConfig { it.copy(global = it.global.copy(masterEnabled = nextEnabled)) }
+                        if (!nextEnabled) ctrl.thawAll()
+                        PowerMonitor.get(context).sampleNow(force = true)
                     }
                     ACTION_SYNC -> {
                         channel.send(ControlCommand(CommandType.SYNC))
-                        PowerMonitor.get(context).sampleNow()
+                        ctrl.ingestDaemonPowerAsync()
+                        PowerMonitor.get(context).sampleNow(force = true)
                     }
                 }
             } finally {
@@ -242,19 +266,17 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
-        val pending = goAsync()
-        receiverExecutor.execute {
-            try {
-                dev.freezerx.app.root.RootFreezerController.get(context).startAsync()
-                val st = PowerMonitor.get(context).state.value
-                if (st.notificationEnabled || st.overlayEnabled) {
-                    runCatching { PowerMonitorService.start(context) }
-                }
-            } finally {
-                pending.finish()
-            }
+        val act = intent.action
+        if (act != Intent.ACTION_BOOT_COMPLETED &&
+            act != Intent.ACTION_MY_PACKAGE_REPLACED &&
+            act != "android.intent.action.QUICKBOOT_POWERON"
+        ) return
+        // Start FGS synchronously inside onReceive while the broadcast FGS exemption is active on Android 14-16
+        val st = PowerMonitor.get(context).state.value
+        if (st.notificationEnabled || st.overlayEnabled) {
+            runCatching { PowerMonitorService.start(context) }
         }
+        dev.freezerx.app.root.RootFreezerController.get(context).startAsync()
     }
 }
 

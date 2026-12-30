@@ -232,15 +232,40 @@ class AppListSource(context: Context) {
     fun apps(profile: UserHandle): List<InstalledApp> {
         val pm = appContext.packageManager
         val uid = userIdOf(profile)
-        return installedApplications(pm, uid).map { info ->
-            InstalledApp(
-                packageName = info.packageName,
-                label = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(info.packageName),
-                userId = uid,
-                isSystem = info.flags and ApplicationInfo.FLAG_SYSTEM != 0,
-                isEnabled = info.enabled,
-            )
-        }.sortedBy { it.label.lowercase() }
+        val fromHidden = installedApplications(pm, uid)
+        if (fromHidden.isNotEmpty()) {
+            return fromHidden.map { info ->
+                InstalledApp(
+                    packageName = info.packageName,
+                    label = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(info.packageName),
+                    userId = uid,
+                    isSystem = info.flags and ApplicationInfo.FLAG_SYSTEM != 0,
+                    isEnabled = info.enabled,
+                )
+            }.sortedBy { it.label.lowercase() }
+        }
+        // Secondary user / dual-app (e.g. User 999 / Work Profile): getInstalledApplicationsAsUser
+        // throws SecurityException without INTERACT_ACROSS_USERS_FULL on Android 12+.
+        // Use official LauncherApps.getActivityList(null, profile) as public non-root fallback.
+        if (uid != 0) {
+            val activities = runCatching { launcherApps.getActivityList(null, profile) }.getOrDefault(emptyList())
+            val seen = HashSet<String>()
+            return activities.mapNotNull { act ->
+                val info = act.applicationInfo
+                if (!seen.add(info.packageName)) return@mapNotNull null
+                val label = runCatching { act.label.toString() }
+                    .getOrNull()?.takeIf { it.isNotBlank() }
+                    ?: runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(info.packageName)
+                InstalledApp(
+                    packageName = info.packageName,
+                    label = label,
+                    userId = uid,
+                    isSystem = info.flags and ApplicationInfo.FLAG_SYSTEM != 0,
+                    isEnabled = info.enabled,
+                )
+            }.sortedBy { it.label.lowercase() }
+        }
+        return emptyList()
     }
 
     private fun installedApplications(pm: PackageManager, userId: Int): List<ApplicationInfo> {
@@ -365,7 +390,7 @@ fun AppRoot(
                 val safeList = apps.apps(handle).filter { app ->
                     if (!app.isSystem) true
                     else !RootFreezerController.isCoreProtected(app.packageName) &&
-                        pm.getLaunchIntentForPackage(app.packageName) != null
+                        (uid != 0 || pm.getLaunchIntentForPackage(app.packageName) != null)
                 }
                 uid to safeList
             }
@@ -524,14 +549,15 @@ fun AppRoot(
                                     },
                                     onRequestRoot = { rootController.requestRootAndStart() },
                                     onThawAll = ::requestThawAll,
-                                    onFreezePackage = { rootController.freezePackageNow(it) },
-                                    onSetStrictPackage = { pkg ->
+                                    onFreezePackage = { pkg, uid -> rootController.freezePackageNow(pkg, uid) },
+                                    onSetStrictPackage = { pkg, uid ->
+                                        val rKey = if (uid > 0) "$pkg@$uid" else pkg
                                         channel.updateConfig { cur ->
                                             val next = cur.rules.toMutableMap()
-                                            next[pkg] = HostingProfile.AGGRESSIVE.toAppRule(pkg)
+                                            next[rKey] = HostingProfile.AGGRESSIVE.toAppRule(rKey)
                                             cur.copy(rules = next)
                                         }
-                                        rootController.freezePackageNow(pkg)
+                                        rootController.freezePackageNow(pkg, uid)
                                         Toast.makeText(context, "已设为强力省电并立即冻结", Toast.LENGTH_SHORT).show()
                                     },
                                     onOpenUpdate = { showUpdateDialog = true },
@@ -589,7 +615,10 @@ fun AppRoot(
                                     externalFilterSignal = appsFilterSignal,
                                     scrollToTopEpoch = scrollToTopEpochs[Page.Apps] ?: 0,
                                     bottomPadding = bottomContentPadding,
-                                    onReloadApps = { appReloadEpoch++ },
+                                    onReloadApps = {
+                                        rootController.rescanDualApps()
+                                        appReloadEpoch++
+                                    },
                                     onOpenActivation = {
                                         openActivationEpoch++
                                         selectPage(Page.Settings)

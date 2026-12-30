@@ -262,7 +262,7 @@ fun PowerScreen(
                     if (power.charging && power.peakChargeW > 0.5) {
                         String.format(Locale.US, "快充峰值 +%.1fW · 电流 %d mA", power.peakChargeW, power.currentMa)
                     } else {
-                        "实时电流 ${power.currentMa} mA${if (power.dualCellEnabled) "（双电芯 ×2）" else ""}"
+                        "实时电流 ${power.currentMa} mA${if (power.dualCellEnabled && power.voltageV < 6.0) "（双电芯 ×2）" else ""}"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.secondaryContent,

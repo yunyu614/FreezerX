@@ -28,6 +28,11 @@ is_daemon_running() {
   return 1
 }
 
+# Re-apply Doze / background keep-alive exemptions on boot so strict Chinese OEMs don't kill the service
+dumpsys deviceidle whitelist +dev.freezerx.app >/dev/null 2>&1 || true
+cmd appops set dev.freezerx.app RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true
+cmd appops set dev.freezerx.app RUN_IN_BACKGROUND allow >/dev/null 2>&1 || true
+
 if [ -f "$DIR/freezerx-daemon" ]; then
   chmod 0755 "$DIR/freezerx-daemon" 2>/dev/null
   if ! is_daemon_running; then

@@ -234,27 +234,35 @@ object UpdateChecker {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun extractCertSha256s(info: android.content.pm.PackageInfo): Set<String> {
+        val fromSigningInfo = info.signingInfo?.let { si ->
+            signingCertSha256s(si.apkContentsSigners).ifEmpty {
+                signingCertSha256s(si.signingCertificateHistory)
+            }
+        }.orEmpty()
+        if (fromSigningInfo.isNotEmpty()) return fromSigningInfo
+        return signingCertSha256s(info.signatures)
+    }
+
+    @Suppress("DEPRECATION")
     private fun verifyDownloadedApk(context: Context, apkFile: File) {
         val pm = context.packageManager
-        val archiveInfo = pm.getPackageArchiveInfo(
-            apkFile.absolutePath,
-            PackageManager.GET_SIGNING_CERTIFICATES,
-        ) ?: throw IllegalStateException("安装包解析失败，文件可能已损坏")
+        val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+        val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+            ?: throw IllegalStateException("安装包解析失败，文件可能已损坏")
 
         if (archiveInfo.packageName != context.packageName) {
             throw IllegalStateException("安装包应用 ID 不匹配，已拦截安装")
         }
 
-        val currentInfo = pm.getPackageInfo(
-            context.packageName,
-            PackageManager.GET_SIGNING_CERTIFICATES,
-        )
+        val currentInfo = pm.getPackageInfo(context.packageName, flags)
         if (archiveInfo.longVersionCode < currentInfo.longVersionCode) {
             throw IllegalStateException("安装包版本低于当前版本，已拦截降级安装")
         }
 
-        val installedSigs = signingCertSha256s(currentInfo.signingInfo?.apkContentsSigners)
-        val archiveSigs = signingCertSha256s(archiveInfo.signingInfo?.apkContentsSigners)
+        val installedSigs = extractCertSha256s(currentInfo)
+        val archiveSigs = extractCertSha256s(archiveInfo)
         if (installedSigs.isEmpty() || archiveSigs.isEmpty() || installedSigs.intersect(archiveSigs).isEmpty()) {
             throw IllegalStateException("安装包签名证书与当前应用不一致，已拦截安装")
         }
@@ -275,30 +283,48 @@ object UpdateChecker {
             }
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
             val outFile = File(dir, "FreezerX-update.apk")
-            val tmpFile = File(dir, "FreezerX-update.apk.part")
-            val conn = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                instanceFollowRedirects = true
-                connectTimeout = 10_000
-                readTimeout = 20_000
-                setRequestProperty("User-Agent", "FreezerX-Updater/2.1.1")
-            }
+            val tmpFile = File(dir, "FreezerX-update.tmp.apk")
+            var currentUrl = downloadUrl
+            var conn: HttpURLConnection? = null
             try {
-                if (conn.responseCode !in 200..299) {
-                    throw IllegalStateException("下载失败 (HTTP ${conn.responseCode})")
+                var hops = 0
+                while (true) {
+                    val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        instanceFollowRedirects = false
+                        connectTimeout = 10_000
+                        readTimeout = 20_000
+                        setRequestProperty("User-Agent", "FreezerX-Updater/2.1.5")
+                    }
+                    conn = c
+                    val code = c.responseCode
+                    if (code in setOf(301, 302, 303, 307, 308)) {
+                        val loc = c.getHeaderField("Location")
+                            ?: throw IllegalStateException("下载重定向缺少目标地址 (HTTP $code)")
+                        val resolved = URL(URL(currentUrl), loc).toString()
+                        c.disconnect()
+                        conn = null
+                        if (!isAllowedDownloadUrl(resolved)) {
+                            throw IllegalStateException("重定向目标不在受信任的 HTTPS 域名白名单内")
+                        }
+                        if (++hops > 5) throw IllegalStateException("下载重定向次数过多")
+                        currentUrl = resolved
+                        continue
+                    }
+                    if (code !in 200..299) {
+                        throw IllegalStateException("下载失败 (HTTP $code)")
+                    }
+                    break
                 }
-                val finalUrl = conn.url?.toString().orEmpty()
-                if (finalUrl.isNotBlank() && !isAllowedDownloadUrl(finalUrl)) {
-                    throw IllegalStateException("重定向目标不在受信任的 HTTPS 域名白名单内")
-                }
-                val total = conn.contentLengthLong
+                val activeConn = conn ?: throw IllegalStateException("下载连接异常")
+                val total = activeConn.contentLengthLong
                 if (total > MAX_APK_BYTES) {
                     throw IllegalStateException("安装包体积超过 50 MB 上限，已中止下载")
                 }
                 var downloaded = 0L
                 var checkedMagic = false
                 var lastProgressAt = 0L
-                conn.inputStream.use { input ->
+                activeConn.inputStream.use { input ->
                     tmpFile.outputStream().use { output ->
                         val buf = ByteArray(16 * 1024)
                         while (true) {
@@ -339,7 +365,7 @@ object UpdateChecker {
                 }
                 outFile
             } finally {
-                conn.disconnect()
+                conn?.disconnect()
             }
         }
     }
@@ -352,12 +378,19 @@ object UpdateChecker {
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:${context.packageName}"),
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(permIntent)
+            runCatching { context.startActivity(permIntent) }.onFailure {
+                context.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
             throw IllegalStateException("请先允许 FreezerX 安装未知来源应用，授权后再次点击安装")
         }
-        val uri = FileProvider.getUriForFile(context, "dev.freezerx.app.fileprovider", apkFile)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
+            addCategory(Intent.CATEGORY_DEFAULT)
+            clipData = android.content.ClipData.newRawUri(null, uri)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(intent)

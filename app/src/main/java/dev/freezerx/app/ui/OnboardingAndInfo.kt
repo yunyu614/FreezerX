@@ -173,7 +173,7 @@ object OemPermissionNavigator {
     /** Opens OEM-specific app permission editor (for "读取应用列表") with guaranteed App Details fallback. */
     fun openAppListPermission(context: Context) {
         val pkg = context.packageName
-        val mfr = Build.MANUFACTURER.lowercase()
+        val mfr = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
         val candidates = buildList {
             if (mfr.contains("xiaomi") || mfr.contains("redmi") || mfr.contains("poco")) {
                 add(
@@ -206,7 +206,24 @@ object OemPermissionNavigator {
                         ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.SoftPermissionDetailActivity"),
                     ).putExtra("packagename", pkg),
                 )
+                add(
+                    Intent().setComponent(
+                        ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.PurviewTabActivity"),
+                    ),
+                )
             }
+            if (mfr.contains("meizu") || mfr.contains("flyme")) {
+                add(
+                    Intent().setComponent(
+                        ComponentName("com.meizu.safe", "com.meizu.safe.security.AppSecActivity"),
+                    ).putExtra("packageName", pkg),
+                )
+            }
+            add(
+                Intent("android.intent.action.MANAGE_APP_PERMISSIONS").apply {
+                    putExtra(Intent.EXTRA_PACKAGE_NAME, pkg)
+                },
+            )
             add(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
         }
         if (!tryStart(context, *candidates.toTypedArray())) {
@@ -216,7 +233,8 @@ object OemPermissionNavigator {
 
     /** Opens OEM-specific Auto-Start settings with safe fallback to App Details. */
     fun openAutoStartSettings(context: Context) {
-        val mfr = Build.MANUFACTURER.lowercase()
+        val pkg = context.packageName
+        val mfr = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
         val candidates = buildList {
             if (mfr.contains("xiaomi") || mfr.contains("redmi") || mfr.contains("poco")) {
                 add(Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")))
@@ -225,22 +243,29 @@ object OemPermissionNavigator {
                 add(Intent().setComponent(ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity")))
                 add(Intent().setComponent(ComponentName("com.oplus.safecenter", "com.oplus.safecenter.startupapp.StartupAppListActivity")))
                 add(Intent().setComponent(ComponentName("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity")))
+                add(Intent().setComponent(ComponentName("com.oplus.battery", "com.oplus.powermanager.fuelgaue.PowerControlActivity")).putExtra("packageName", pkg))
             }
             if (mfr.contains("vivo") || mfr.contains("iqoo")) {
                 add(Intent().setComponent(ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity")))
                 add(Intent().setComponent(ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager")))
+                add(Intent().setComponent(ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.PurviewTabActivity")))
             }
             if (mfr.contains("huawei") || mfr.contains("honor")) {
+                add(Intent().setComponent(ComponentName("com.hihonor.systemmanager", "com.hihonor.systemmanager.appcontrol.activity.StartupAppControlActivity")))
+                add(Intent().setComponent(ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity")))
                 add(Intent().setComponent(ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity")))
                 add(Intent().setComponent(ComponentName("com.hihonor.systemmanager", "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity")))
             }
-            if (mfr.contains("meizu")) {
+            if (mfr.contains("meizu") || mfr.contains("flyme")) {
                 add(Intent().setComponent(ComponentName("com.meizu.safe", "com.meizu.safe.permission.SmartBGActivity")))
+                add(Intent().setComponent(ComponentName("com.meizu.safe", "com.meizu.safe.permission.PermissionMainActivity")))
             }
             if (mfr.contains("samsung")) {
+                add(Intent().setComponent(ComponentName("com.samsung.android.sm_cn", "com.samsung.android.sm.ui.ram.AutoRunActivity")))
+                add(Intent().setComponent(ComponentName("com.samsung.android.sm_cn", "com.samsung.android.sm.ui.app.SmartManagerDashBoardActivity")))
                 add(Intent().setComponent(ComponentName("com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity")))
             }
-            add(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+            add(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
         }
         tryStart(context, *candidates.toTypedArray())
     }
@@ -254,7 +279,7 @@ object OemPermissionNavigator {
     @SuppressLint("BatteryLife")
     fun openBatteryOptimization(context: Context) {
         val pkg = context.packageName
-        val mfr = Build.MANUFACTURER.lowercase()
+        val mfr = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
         val candidates = buildList {
             if (!isIgnoringBatteryOptimizations(context)) {
                 add(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$pkg")))
@@ -265,6 +290,20 @@ object OemPermissionNavigator {
                         ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"),
                     ).putExtra("package_name", pkg).putExtra("package_label", "FreezerX"),
                 )
+            }
+            if (mfr.contains("oppo") || mfr.contains("oneplus") || mfr.contains("realme")) {
+                add(Intent().setComponent(ComponentName("com.oplus.battery", "com.oplus.powermanager.fuelgaue.PowerControlActivity")).putExtra("packageName", pkg))
+            }
+            if (mfr.contains("vivo") || mfr.contains("iqoo")) {
+                add(Intent().setComponent(ComponentName("com.iqoo.powersaving", "com.iqoo.powersaving.PowerSavingManagerActivity")))
+            }
+            if (mfr.contains("huawei") || mfr.contains("honor")) {
+                add(Intent().setComponent(ComponentName("com.hihonor.systemmanager", "com.hihonor.systemmanager.power.ui.HwPowerManagerActivity")))
+                add(Intent().setComponent(ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.power.ui.HwPowerManagerActivity")))
+            }
+            if (mfr.contains("samsung")) {
+                add(Intent().setComponent(ComponentName("com.samsung.android.sm_cn", "com.samsung.android.sm.ui.battery.BatteryActivity")))
+                add(Intent().setComponent(ComponentName("com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity")))
             }
             add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             add(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))

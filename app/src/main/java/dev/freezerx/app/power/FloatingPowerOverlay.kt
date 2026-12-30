@@ -193,9 +193,13 @@ object FloatingPowerOverlay {
         override fun run() {
             val tv = view ?: return
             val ctx = appContext ?: return
+            if (!Settings.canDrawOverlays(ctx)) {
+                hide()
+                return
+            }
             val pm = ctx.getSystemService(PowerManager::class.java)
             if (pm != null && !pm.isInteractive) {
-                handler.postDelayed(this, 10_000L)
+                // Pause periodic timer while screen is off; syncCallback / screen-on will wake updater
                 return
             }
             val cfg = loadConfig(ctx)
@@ -287,8 +291,6 @@ object FloatingPowerOverlay {
         }
         if (view != null) return true
         appContext = ctx
-        PowerMonitor.get(ctx).addSyncListener(syncCallback)
-        ClientChannel.get().addSnapshotListener(syncCallback)
         val manager = ctx.getSystemService(WindowManager::class.java) ?: return false
         wm = manager
         val cfg = loadConfig(ctx)
@@ -331,6 +333,8 @@ object FloatingPowerOverlay {
         view = tv
         return runCatching {
             manager.addView(tv, lp)
+            PowerMonitor.get(ctx).addSyncListener(syncCallback)
+            ClientChannel.get().addSnapshotListener(syncCallback)
             val dm = ctx.getSystemService(DisplayManager::class.java)
             if (dm != null && displayListener == null) {
                 val listener = object : DisplayManager.DisplayListener {

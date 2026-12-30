@@ -106,15 +106,24 @@ private data class MemorySnapshot(
 private fun readProcMemInfo(): MemorySnapshot = runCatching {
     var memTotal = 0L
     var memAvail = 0L
+    var memFree = 0L
+    var buffers = 0L
+    var cached = 0L
     var swapTotal = 0L
     var swapFree = 0L
     File("/proc/meminfo").forEachLine { line ->
         when {
             line.startsWith("MemTotal:") -> memTotal = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
             line.startsWith("MemAvailable:") -> memAvail = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
+            line.startsWith("MemFree:") -> memFree = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
+            line.startsWith("Buffers:") -> buffers = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
+            line.startsWith("Cached:") -> cached = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
             line.startsWith("SwapTotal:") -> swapTotal = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
             line.startsWith("SwapFree:") -> swapFree = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
         }
+    }
+    if (memAvail <= 0L && memTotal > 0L) {
+        memAvail = (memFree + buffers + cached).coerceAtMost(memTotal)
     }
     MemorySnapshot(memTotal, memAvail, swapTotal, swapFree)
 }.getOrDefault(MemorySnapshot())
@@ -214,8 +223,8 @@ fun OverviewScreen(
     onToggleMaster: (Boolean) -> Unit,
     onRequestRoot: () -> Unit,
     onThawAll: () -> Unit,
-    onFreezePackage: (String) -> Unit = {},
-    onSetStrictPackage: (String) -> Unit = {},
+    onFreezePackage: (String, Int) -> Unit = { _, _ -> },
+    onSetStrictPackage: (String, Int) -> Unit = { _, _ -> },
     onOpenUpdate: () -> Unit = {},
     onOpenPower: () -> Unit,
     onOpenApps: () -> Unit,
@@ -291,12 +300,12 @@ fun OverviewScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 LiquidActionButton(
                                     compact = true,
-                                    onClick = { onSetStrictPackage(app.packageName) },
+                                    onClick = { onSetStrictPackage(app.packageName, app.userId) },
                                 ) { Text("强力", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                                 LiquidActionButton(
                                     compact = true,
                                     prominent = true,
-                                    onClick = { onFreezePackage(app.packageName) },
+                                    onClick = { onFreezePackage(app.packageName, app.userId) },
                                 ) { Text("冻结", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                             }
                         } else if (isFrozen) {
@@ -751,22 +760,41 @@ fun AppsScreen(
     val profile = profiles.getOrNull(profileIndex) ?: return
     val profileUid = remember(profile) { userIdOf(profile) }
     val baseInstalled = cachedAppsByProfile[profileUid].orEmpty()
-    // Append independent dual-app entries (e.g. user 999 WeChat/QQ) on primary profile so users can set separate rules!
-    val safeInstalled = remember(baseInstalled, dualUserApps, profileUid) {
-        if (profileUid != 0 || dualUserApps.isEmpty()) {
-            baseInstalled
+    val primaryByPkg = remember(cachedAppsByProfile) {
+        cachedAppsByProfile[0].orEmpty().associateBy { it.packageName }
+    }
+    // Primary profile appends independent dual-app entries; secondary profile merges LauncherApps + Root dualUserApps.
+    val safeInstalled = remember(baseInstalled, dualUserApps, profileUid, primaryByPkg) {
+        if (profileUid == 0) {
+            if (dualUserApps.isEmpty()) {
+                baseInstalled
+            } else {
+                val dualExtras = dualUserApps.mapNotNull { (uid, pkg) ->
+                    val userId = uid / 100_000
+                    if (userId <= 0) return@mapNotNull null
+                    val baseApp = primaryByPkg[pkg] ?: return@mapNotNull null
+                    baseApp.copy(
+                        label = "${baseApp.label} · 分身",
+                        userId = userId,
+                    )
+                }.distinctBy { "${it.userId}:${it.packageName}" }
+                baseInstalled + dualExtras
+            }
         } else {
-            val baseByPkg = baseInstalled.associateBy { it.packageName }
-            val dualExtras = dualUserApps.mapNotNull { (uid, pkg) ->
-                val userId = uid / 100_000
-                if (userId <= 0) return@mapNotNull null
-                val baseApp = baseByPkg[pkg] ?: return@mapNotNull null
-                baseApp.copy(
-                    label = "${baseApp.label} · 分身",
-                    userId = userId,
-                )
-            }.distinctBy { "${it.userId}:${it.packageName}" }
-            baseInstalled + dualExtras
+            val merged = LinkedHashMap<String, InstalledApp>()
+            for (app in baseInstalled) {
+                merged[app.packageName] = app
+            }
+            for ((uid, pkg) in dualUserApps) {
+                if (uid / 100_000 != profileUid) continue
+                if (pkg in merged) continue
+                if (dev.freezerx.app.root.RootFreezerController.isCoreProtected(pkg) || pkg == appsCtx.packageName) continue
+                val primary = primaryByPkg[pkg]
+                if (primary != null) {
+                    merged[pkg] = primary.copy(userId = profileUid)
+                }
+            }
+            merged.values.sortedBy { it.label.lowercase() }
         }
     }
     LaunchedEffect(profiles.size) { if (profiles.size <= profileIndex) profileIndex = 0 }
@@ -985,7 +1013,7 @@ fun AppsScreen(
                         subtitle = if (hasProAccess) "保留 :push / :MSF 推送进程，冻结小程序与冗余进程" else "Pro 专属功能",
                         checked = socialOn && hasProAccess,
                         onCheckedChange = { on ->
-                            if (hasProAccess) onToggleSocialPush(rKey, on)
+                            if (hasProAccess) onToggleSocialPush(rKey, on) else onOpenActivation()
                         },
                     )
                 }
@@ -1178,7 +1206,11 @@ fun AppsScreen(
             items = AppTabMode.entries,
             selected = mode,
             labelOf = { item ->
-                val count = if (item == AppTabMode.RUNNING) runtimeByKey.size else safeInstalled.size
+                val count = if (item == AppTabMode.RUNNING) {
+                    safeInstalled.count { ruleKeyOf(it) in runtimeByKey }
+                } else {
+                    safeInstalled.size
+                }
                 "${item.label} ($count)"
             },
             onSelect = { next ->
@@ -1194,10 +1226,20 @@ fun AppsScreen(
         if (profiles.size > 1) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
                 profiles.forEachIndexed { idx, handle ->
+                    val uid = userIdOf(handle)
                     IosPillChip(
-                        label = if (idx == 0) "主用户" else "工作资料 ${userIdOf(handle)}",
+                        label = when {
+                            idx == 0 -> "主用户"
+                            uid == 999 || uid == 95 || uid >= 128 -> "应用分身 $uid"
+                            else -> "工作资料 $uid"
+                        },
                         selected = idx == profileIndex,
-                        onClick = { profileIndex = idx },
+                        onClick = {
+                            if (profileIndex != idx) {
+                                profileIndex = idx
+                                selectedPkgs = emptySet()
+                            }
+                        },
                     )
                 }
             }
@@ -1343,10 +1385,11 @@ fun AppsScreen(
             label = "appsTabAnim",
             modifier = Modifier.fillMaxSize(),
         ) { _ ->
-            if (displayed.isEmpty() || (safeInstalled.size <= 3 && query.isEmpty())) {
+            val isPrimaryPermissionBlocked = profileUid == 0 && safeInstalled.size <= 3 && query.isEmpty()
+            if (displayed.isEmpty() || isPrimaryPermissionBlocked) {
                 val ctx = androidx.compose.ui.platform.LocalContext.current
                 Box(Modifier.fillMaxSize().padding(bottom = bottomPadding), contentAlignment = Alignment.Center) {
-                    if (safeInstalled.size <= 3) {
+                    if (isPrimaryPermissionBlocked) {
                         LiquidGlassCard(radius = 24.dp, contentPadding = 20.dp) {
                             Text("应用列表权限受限", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
                             Spacer(Modifier.height(6.dp))
@@ -1369,6 +1412,28 @@ fun AppsScreen(
                                     modifier = Modifier.weight(1f),
                                 ) { Text("重新扫描", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
                             }
+                        }
+                    } else if (profileUid != 0 && safeInstalled.isEmpty()) {
+                        LiquidGlassCard(radius = 24.dp, contentPadding = 20.dp) {
+                            Text(
+                                if (profileUid == 999 || profileUid == 95) "暂无已检测到的分身应用" else "工作资料暂无应用",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.content,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "未检测到用户 $profileUid 下的已托管应用。若刚创建分身或刚授予 Root 权限，请点击下方重新扫描。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondaryContent,
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            LiquidActionButton(
+                                onClick = onReloadApps,
+                                prominent = true,
+                                compact = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("重新扫描", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
                         }
                     } else {
                         Text(
@@ -1412,7 +1477,8 @@ fun AppsScreen(
                                 update { current ->
                                     val ruleWithKey = newRule.copy(packageName = rKey)
                                     val defaultRule = if (isSysOrOem) HostingProfile.FREE.toAppRule(rKey) else AppRule(rKey)
-                                    val rules = if (ruleWithKey == defaultRule) {
+                                    val mustKeepOverride = app.userId > 0 && app.packageName in current.rules
+                                    val rules = if (ruleWithKey == defaultRule && !mustKeepOverride) {
                                         current.rules - rKey
                                     } else {
                                         current.rules + (rKey to ruleWithKey)
@@ -1475,7 +1541,7 @@ private fun UnifiedAppCard(
     val palette = LocalFreezerPalette.current
     val activeProfile = rule.toHostingProfile()
     val accent = profileColor(activeProfile)
-    var expanded by rememberSaveable(app.packageName) { mutableStateOf(false) }
+    var expanded by rememberSaveable(app.userId, app.packageName) { mutableStateOf(false) }
 
     LiquidGlassCard(
         radius = 22.dp,
