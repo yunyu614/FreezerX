@@ -116,7 +116,7 @@ const val AUTHOR_QQ = "13928487"
 const val GITHUB_URL = "https://github.com/yunyu614/FreezerX"
 const val AFDIAN_URL = "https://afdian.com/a/liancan"
 const val BACKDROP_URL = "https://github.com/Kyant0/AndroidLiquidGlass"
-const val APP_VERSION = "2.1.1"
+const val APP_VERSION = "2.1.2"
 private const val SITE_HOME_URL = "https://liancan.top"
 private const val SITE_PROJECT_URL = "https://freezerx.liancan.top"
 private const val COOLAPK_URL = "https://www.coolapk.com/u/39429613"
@@ -889,13 +889,9 @@ fun TutorialBottomSheet(visible: Boolean, onDismiss: () -> Unit) {
                 "• 偏好页「场景联动与安全保护」可独立开关：eBPF 互拉拦截、息屏深度低耗、ZRAM 冷页回写、≥40°C 高温控温及移动数据收紧。\n" +
                 "• 唤醒榜：点开任意应用可查看唤醒来源与次数，并一键设为「严格隔离」。\n" +
                 "• 周期与趋势：支持夜间 Deep Doze 完整息屏统计；7 日趋势对比每日亮/息屏均耗，历史周期保留 30 天应用明细与 48 小时逐点曲线。"),
-            "debloat" to ("ROM 专属精简与防冲突（Beta）怎么用？" to
-                "• 入口在「偏好 → ROM 专属精简 & 防冲突 (Beta)」，采用独立模块 freezerx_debloat（与守护模块隔离），首次安装后后续增减勾选支持实时热同步，无需重刷模块。\n" +
-                "• 内置 420 条核心保护红线与替代应用校验（未装替代浏览器/相册/文件管理/日历时自动锁定）；「关闭自带冻结冲突项」采用内存级属性/系统开关，不删改原厂分区。\n" +
-                "• 防砖兜底：内置 3 次未开机自动回滚（自动禁用模块、移除屏蔽并恢复已停用包）；随时可点「一键恢复全部」。属 Beta 实验功能，操作前请先备份重要数据。"),
             "free_vs_pro" to ("免费版与 Pro 的功能区别" to
-                "• 永久免费：原生 eBPF 冻结引擎、双开分身独立策略、互拉拦截/息屏低耗/ZRAM 回写/高温控温、三大省电方案、本地 ROM 精简与热同步/防回滚/匿名上报、基础微胶囊、实时功耗图表、近 3 天历史周期、本地 JSON 导入导出。\n" +
-                "• Pro 专属（新设备 7 天试用）：微信/QQ 保通知专项、云端一键推荐与 ROM 规则云端热更新、高级微调、低电量/夜间/流量自动切极致、唤醒溯源明细、7 日趋势、完整 30 天历史周期、微胶囊进阶定制、6 款液态玻璃壁纸；云端 3 日备份为正式 Pro 专属。"),
+                "• 永久免费：原生 eBPF 冻结引擎、双开分身独立策略、互拉拦截/息屏低耗/ZRAM 回写/高温控温、三大省电方案、基础微胶囊、实时功耗图表、近 3 天历史周期、本地 JSON 导入导出。\n" +
+                "• Pro 专属（新设备 7 天试用）：微信/QQ 保通知专项、云端一键推荐、高级微调、低电量/夜间/流量自动切极致、唤醒溯源明细、7 日趋势、完整 30 天历史周期、微胶囊进阶定制、6 款液态玻璃壁纸；云端 3 日备份为正式 Pro 专属。"),
             "activate_backup" to ("激活 Pro、刷机恢复、换机解绑与云备份" to
                 "• 开通 Pro：在激活页复制设备码，付款备注粘贴设备码，提交订单号后 6 位，核实后自动解锁并下发激活码。\n" +
                 "• 刷机免输码：采用硬件级设备码，重装授权 Root 联网即可自动恢复，或点「刷机恢复授权」。\n" +
@@ -904,7 +900,6 @@ fun TutorialBottomSheet(visible: Boolean, onDismiss: () -> Unit) {
             "troubleshoot" to ("漏通知、杀后台与异常自救" to
                 "• 某软件漏通知：在托管页设为「自由运行」，或点主页「一键全部解冻」临时放行 60 秒。\n" +
                 "• 小米/一加/OPPO/vivo 后台被杀：放行自启动与电池无限制，并安装内置防掉模块（守护进程会主动解冻 FreezerX 自身）。\n" +
-                "• 精简后若遇卡开机：强制重启 3 次触发自动回滚，或开机按音量键进 Magisk / KernelSU 安全模式禁用 freezerx_debloat 模块即可恢复。\n" +
                 "• 内存显示略低于标称（如 16G 显示 14.7G）为 GPU/基带硬件预留，属内核真实值。"),
         )
     }
