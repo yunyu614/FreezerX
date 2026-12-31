@@ -314,15 +314,27 @@ class RootFreezerController private constructor(private val context: Context) {
         _gameFocusPackages.value = next
     }
 
-    fun detectInstalledGamePackages(): List<String> = runCatching {
+    fun listSelectableUserApps(): List<Triple<String, String, Boolean>> = runCatching {
+        val gameHints = listOf(
+            "tmgp", "mihoyo", "hypergryph", "kurogame", "netease", "lilithgame",
+            "tencent.ig", "tencent.lolm", "tencent.jkchess", "tencent.mf", "tencent.kiyou",
+            "pubg", "genshin", "yuanshen", "starrail", "zzz", "naraka", "wuthering",
+        )
         pm.getInstalledApplications(0)
             .filter { info ->
-                (info.flags and ApplicationInfo.FLAG_SYSTEM) == 0 &&
-                    info.category == ApplicationInfo.CATEGORY_GAME
+                (info.flags and ApplicationInfo.FLAG_SYSTEM) == 0 && info.packageName != context.packageName
             }
-            .map { it.packageName }
-            .sorted()
+            .map { info ->
+                val pkg = info.packageName
+                val lbl = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(pkg)
+                val isGame = info.category == ApplicationInfo.CATEGORY_GAME ||
+                    gameHints.any { pkg.lowercase().contains(it) }
+                Triple(pkg, lbl, isGame)
+            }
+            .sortedWith(compareByDescending<Triple<String, String, Boolean>> { it.third }.thenBy { it.second.lowercase() })
     }.getOrDefault(emptyList())
+
+    fun detectInstalledGamePackages(): List<String> = listSelectableUserApps().filter { it.third }.map { it.first }
 
     private fun isGameTarget(pkg: String?): Boolean {
         if (pkg.isNullOrBlank()) return false
@@ -1275,7 +1287,7 @@ class RootFreezerController private constructor(private val context: Context) {
                 .getOrNull()?.let { fgPkg ->
                     lastFgPkg = fgPkg
                     lastFgPollAt = System.currentTimeMillis()
-                    if (_gameFocusEnabled.value) {
+                    if (_gameFocusEnabled.value && dev.freezerx.app.license.LicenseManager.get(context).state.value.hasProAccess) {
                         val inGame = isGameTarget(fgPkg)
                         if (inGame && !_gameFocusActive.value) {
                             _gameFocusActive.value = true

@@ -441,19 +441,29 @@ fun PowerScreen(
                                 )
                             }
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            String.format(
-                                Locale.US,
-                                "息屏均耗 %.2fW · 息屏累计 %s (%.0f mWh) · 今日拦截互拉 %d 次",
-                                offW,
-                                formatShortDuration(offMs),
-                                offMwh,
-                                blockedWakesToday,
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.secondaryContent,
-                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(Modifier.weight(1f)) {
+                                Text("息屏均耗", style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent)
+                                Text(String.format(Locale.US, "%.2f W", offW), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = statusColor)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text("息屏时长", style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent)
+                                Text(formatShortDuration(offMs), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text("拦截互拉", style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent)
+                                Text("${blockedWakesToday} 次", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.accent)
+                            }
+                        }
+                        if (offMwh > 1.0) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                String.format(Locale.US, "本周期息屏累计耗能约 %.0f mWh", offMwh),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryContent,
+                            )
+                        }
                     }
                 }
 

@@ -309,10 +309,42 @@ fun OverviewScreen(
                 }
             }
         } else {
+            item(key = "memtop-header") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                ) {
+                    Text(
+                        "列表已锁定排序防跳动 · 共 ${topMemApps.size} 项",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.secondaryContent,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "重新排序",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.accent,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable {
+                                pinnedTopKeys = snapshot?.apps.orEmpty()
+                                    .distinctBy { it.uid to it.packageName }
+                                    .map { app -> app to app.processes.sumOf { it.rssKb.coerceAtLeast(0L) } }
+                                    .filter { it.second > 0L }
+                                    .sortedByDescending { it.second }
+                                    .take(10)
+                                    .map { it.first.uid to it.first.packageName }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
             itemsIndexed(topMemApps, key = { idx, (app, _) -> "memtop:$idx:${app.uid}:${app.packageName}" }) { _, (app, rssKb) ->
                 val rawLabel = rememberAppLabel(app.packageName)
                 val appLabel = if (app.userId > 0) "$rawLabel (分身)" else rawLabel
                 val isFrozen = app.state == EngineState.FROZEN
+                val isExempted = app.state == EngineState.EXEMPTED
                 LiquidGlassCard(radius = 20.dp, contentPadding = 14.dp) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         AppIconBadge(app.packageName, appLabel, size = 38.dp)
@@ -325,7 +357,15 @@ fun OverviewScreen(
                                 color = if (isFrozen) palette.success else palette.secondaryContent,
                             )
                         }
-                        if (!isFrozen && isConnected) {
+                        if (isFrozen) {
+                            Surface(shape = CircleShape, color = palette.success.copy(alpha = 0.14f)) {
+                                Text("已冻结", style = MaterialTheme.typography.labelSmall, color = palette.success, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                            }
+                        } else if (isExempted) {
+                            Surface(shape = CircleShape, color = palette.accent.copy(alpha = 0.12f)) {
+                                Text("已保活", style = MaterialTheme.typography.labelSmall, color = palette.accent, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                            }
+                        } else if (isConnected) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 LiquidActionButton(
                                     compact = true,
@@ -337,8 +377,6 @@ fun OverviewScreen(
                                     onClick = { onFreezePackage(app.packageName, app.userId) },
                                 ) { Text("冻结", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                             }
-                        } else if (isFrozen) {
-                            Text("已冻结", style = MaterialTheme.typography.labelSmall, color = palette.success, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }

@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -45,9 +46,12 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -644,6 +648,88 @@ fun SettingsScreen(
     val gameFocusPackages by rootController.gameFocusPackages.collectAsStateWithLifecycle()
     val gameFocusActive by rootController.gameFocusActive.collectAsStateWithLifecycle()
     val reclaimSupported by rootController.reclaimSupported.collectAsStateWithLifecycle()
+    var showGamePickerSheet by remember { mutableStateOf(false) }
+    var gamePickerQuery by remember { mutableStateOf("") }
+    var allSelectableApps by remember { mutableStateOf<List<Triple<String, String, Boolean>>>(emptyList()) }
+
+    LaunchedEffect(showGamePickerSheet) {
+        if (showGamePickerSheet) {
+            allSelectableApps = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                rootController.listSelectableUserApps()
+            }
+        } else {
+            gamePickerQuery = ""
+        }
+    }
+
+    FreezerModalSheet(
+        visible = showGamePickerSheet,
+        title = "选择游戏专注名单",
+        fullHeight = true,
+        onDismiss = { showGamePickerSheet = false },
+    ) {
+        item(key = "game-picker-search") {
+            OutlinedTextField(
+                value = gamePickerQuery,
+                onValueChange = { gamePickerQuery = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                shape = ContinuousRoundedRectangle(16.dp),
+                placeholder = { Text("搜索游戏或应用名称 / 包名…") },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = palette.accent,
+                    unfocusedBorderColor = palette.separator,
+                ),
+            )
+        }
+        item(key = "game-picker-hint") {
+            Text(
+                if (gameFocusPackages.isEmpty()) {
+                    "当前未指定应用：开启后将自动识别常见游戏；勾选任意应用后仅对已选名单生效。"
+                } else {
+                    "已选择 ${gameFocusPackages.size} 个应用（已选项目置顶显示），进入前台自动冻结其余后台。"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.secondaryContent,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+        val filteredGames = allSelectableApps
+            .filter { (pkg, lbl, _) ->
+                val q = gamePickerQuery.trim().lowercase()
+                q.isEmpty() || lbl.lowercase().contains(q) || pkg.lowercase().contains(q)
+            }
+            .sortedWith(
+                compareByDescending<Triple<String, String, Boolean>> { it.first in gameFocusPackages }
+                    .thenByDescending { it.third }
+                    .thenBy { it.second.lowercase() },
+            )
+        items(filteredGames, key = { "gamepick:${it.first}" }) { (pkg, lbl, isGame) ->
+            val checked = pkg in gameFocusPackages
+            LiquidGlassCard(
+                radius = 18.dp,
+                contentPadding = 12.dp,
+                onClick = { rootController.toggleGameFocusPackage(pkg) },
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    AppIconBadge(pkg, lbl, size = 36.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(lbl, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = palette.content, maxLines = 1)
+                            if (isGame) {
+                                Surface(shape = CircleShape, color = palette.accent.copy(alpha = 0.14f)) {
+                                    Text("游戏", style = MaterialTheme.typography.labelSmall, color = palette.accent, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
+                                }
+                            }
+                        }
+                        Text(pkg, style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent, maxLines = 1)
+                    }
+                    Checkbox(checked = checked, onCheckedChange = { rootController.toggleGameFocusPackage(pkg) })
+                }
+            }
+        }
+    }
 
     FreezerModalSheet(
         visible = activeSheet == SettingsSheetTarget.SCENE_SAFETY,
@@ -688,13 +774,15 @@ fun SettingsScreen(
             }
         }
         item {
-            val detectedGames = remember(activeSheet) {
-                if (activeSheet == SettingsSheetTarget.SCENE_SAFETY) rootController.detectInstalledGamePackages() else emptyList()
-            }
             LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text("游戏专注模式（自动加压）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = palette.content, modifier = Modifier.weight(1f))
-                    if (gameFocusActive) {
+                    Text("游戏专注模式（自动加压）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = palette.content)
+                    Spacer(Modifier.width(6.dp))
+                    Surface(shape = CircleShape, color = palette.accent.copy(alpha = 0.14f)) {
+                        Text("Pro", style = MaterialTheme.typography.labelSmall, color = palette.accent, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (gameFocusActive && licenseState.hasProAccess) {
                         Surface(shape = CircleShape, color = palette.success.copy(alpha = 0.16f)) {
                             Text("游戏加压中", style = MaterialTheme.typography.labelSmall, color = palette.success, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
                         }
@@ -703,41 +791,63 @@ fun SettingsScreen(
                 Spacer(Modifier.height(8.dp))
                 GlassSwitchLine(
                     title = "进游戏自动冻结全部后台",
-                    subtitle = if (gameFocusPackages.isEmpty()) {
-                        "未手动指定时自动识别已安装游戏；进入前台立即冻结其余后台释放内存"
-                    } else {
-                        "已指定 ${gameFocusPackages.size} 款游戏，进入前台自动冻结其余非白名单后台"
+                    subtitle = when {
+                        !licenseState.hasProAccess -> "Pro 专属功能（7 天试用可用）· 进游戏瞬间冻结其余后台释放内存"
+                        gameFocusPackages.isEmpty() -> "未手动指定时自动识别游戏；也可点击下方按钮自定义任意游戏名单"
+                        else -> "已指定 ${gameFocusPackages.size} 款游戏，进入前台自动冻结其余非白名单后台"
                     },
-                    checked = gameFocusEnabled,
-                    onCheckedChange = { rootController.setGameFocusEnabled(it) },
+                    checked = gameFocusEnabled && licenseState.hasProAccess,
+                    onCheckedChange = { on ->
+                        if (on && !licenseState.hasProAccess) {
+                            activeSheet = SettingsSheetTarget.ACTIVATION
+                        } else {
+                            rootController.setGameFocusEnabled(on)
+                        }
+                    },
                 )
-                if (gameFocusEnabled && detectedGames.isNotEmpty()) {
+                if (gameFocusPackages.isNotEmpty() && licenseState.hasProAccess) {
                     Spacer(Modifier.height(10.dp))
-                    Text("已探测到的游戏（点选可单独指定，全不选则对全部游戏生效）：", style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent)
-                    Spacer(Modifier.height(6.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        for (gPkg in detectedGames.take(15)) {
-                            val selected = gPkg in gameFocusPackages
+                        for (gPkg in gameFocusPackages.sorted()) {
                             val gName = rememberAppLabel(gPkg)
                             Surface(
                                 shape = CircleShape,
-                                color = if (selected) palette.accent.copy(alpha = 0.18f) else palette.elevatedBackground,
-                                border = BorderStroke(0.8.dp, if (selected) palette.accent else palette.separator),
+                                color = palette.accent.copy(alpha = 0.15f),
+                                border = BorderStroke(0.8.dp, palette.accent.copy(alpha = 0.5f)),
                                 modifier = Modifier.clip(CircleShape).clickable { rootController.toggleGameFocusPackage(gPkg) },
                             ) {
                                 Text(
-                                    gName,
+                                    "$gName ×",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) palette.accent else palette.content,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = palette.accent,
+                                    fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                 )
                             }
                         }
                     }
+                }
+                Spacer(Modifier.height(12.dp))
+                LiquidActionButton(
+                    compact = true,
+                    prominent = gameFocusEnabled && licenseState.hasProAccess,
+                    onClick = {
+                        if (!licenseState.hasProAccess) {
+                            activeSheet = SettingsSheetTarget.ACTIVATION
+                        } else {
+                            showGamePickerSheet = true
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        if (gameFocusPackages.isEmpty()) "选择 / 自定义游戏名单" else "管理游戏名单（已选 ${gameFocusPackages.size} 款）",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
         }
