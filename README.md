@@ -15,7 +15,7 @@
     &nbsp;&nbsp;|&nbsp;&nbsp;
     <a href="https://github.com/yunyu614/FreezerX/releases/latest"><strong>📦 GitHub 正式版下载 (v2.3.0)</strong></a>
     &nbsp;&nbsp;|&nbsp;&nbsp;
-    <a href="https://wwbko.lanzn.com/ibxsg4lc1m0b"><strong>☁️ 蓝奏云下载（提取码 7xu2）</strong></a>
+    <a href="https://wwbko.lanzn.com/iancp4ldtoif"><strong>☁️ 蓝奏云下载（提取码 e87d）</strong></a>
     &nbsp;&nbsp;|&nbsp;&nbsp;
     <a href="https://www.coolapk.com/u/39429613"><strong>💬 酷安主页</strong></a>
   </p>
