@@ -414,7 +414,7 @@ private fun AppIconTimelineStrip(
             for ((pkg, a, b) in segments) {
                 val x0 = ((a - startTs).toFloat() / totalMs) * size.width
                 val x1 = ((b - startTs).toFloat() / totalMs) * size.width
-                val color = palette[abs(pkg.hashCode()) % palette.size]
+                val color = palette[(pkg.hashCode() and 0x7fffffff) % palette.size]
                 drawRect(color, Offset(x0, 0f), Size((x1 - x0).coerceAtLeast(3f), size.height))
             }
         }

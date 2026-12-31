@@ -36,6 +36,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
 
 /** One row in the eBPF background wake leaderboard (with per-caller breakdown). */
+data class DiagCheckItem(
+    val title: String,
+    val status: String,
+    val detail: String,
+    val ok: Boolean,
+)
+
 data class WakeLeaderboardItem(
     val packageName: String,
     val wakeCount: Int,
@@ -346,28 +353,98 @@ class RootFreezerController private constructor(private val context: Context) {
         }.getOrDefault(false)
     }
 
-    /** Immediately freezes all non-exempt, non-foreground managed background apps (used by Game Focus Mode & App Shortcuts). */
-    fun freezeAllBackgroundNow(excludePkg: String? = null) {
-        if (!hasRoot) return
+    /** Opens Root shell on demand if needed and appends an atomic command to daemon cmd.txt (works even on cold-start Widget/Shortcuts). */
+    fun sendDirectDaemonCmd(cmd: String) {
         Thread({
-            val snap = ClientChannel.get().snapshot.value ?: return@Thread
-            val protectedSet = protectedRolePackages()
-            val fgPkg = excludePkg ?: lastFgPkg
-            var count = 0
-            val cmds = StringBuilder()
-            for (app in snap.apps) {
-                if (app.state == EngineState.FROZEN || app.state == EngineState.EXEMPTED) continue
-                if (app.packageName == fgPkg || app.packageName == context.packageName) continue
-                if (app.packageName in protectedSet || isCoreProtected(app.packageName)) continue
-                cmds.append("FREEZE ").append(app.uid).append('\n')
-                count++
+            if (!hasRoot) {
+                if (openRootShell()) {
+                    hasRoot = true
+                    _hasRootFlow.value = true
+                } else {
+                    return@Thread
+                }
             }
-            if (count > 0) {
-                val safe = cmds.toString().replace("'", "")
-                execRoot("printf '%s' '$safe' >> /data/adb/freezerx/cmd.txt 2>/dev/null")
-                addLog(LogLevel.INFO, "freeze", "已触发一键后台冻结（目标 $count 个应用）")
+            val safe = cmd.replace("'", "").trim()
+            if (safe.isNotBlank()) {
+                execRoot("printf '%s\\n' '$safe' >> /data/adb/freezerx/cmd.txt 2>/dev/null")
             }
-        }, "freezerx-freeze-all-bg").apply { isDaemon = true; start() }
+        }, "freezerx-direct-cmd").apply { isDaemon = true; start() }
+    }
+
+    /** Immediately freezes all non-exempt, non-foreground managed background apps via native daemon command (works on cold start). */
+    fun freezeAllBackgroundNow(excludePkg: String? = null) {
+        val excludeUid = if (!excludePkg.isNullOrBlank()) {
+            runCatching { pm.getApplicationInfo(excludePkg, 0).uid }.getOrDefault(-1)
+        } else {
+            -1
+        }
+        val cmd = if (excludeUid > 0) "FREEZE_ALL_BG $excludeUid" else "FREEZE_ALL_BG"
+        sendDirectDaemonCmd(cmd)
+        addLog(LogLevel.INFO, "freeze", "已触发一键后台冻结（原生守护进程即时执行）")
+    }
+
+    /** Runs a 6-point cross-ROM environment & daemon latency diagnostic. */
+    fun runEnvironmentDiagnostics(includeLatencyTest: Boolean): List<DiagCheckItem> {
+        val out = ArrayList<DiagCheckItem>()
+        if (!hasRoot && openRootShell()) {
+            hasRoot = true
+            _hasRootFlow.value = true
+        }
+        val env = _rootEnv.value
+        out += DiagCheckItem(
+            title = "Root 通道与管理器",
+            status = if (hasRoot) "正常 (${env.rootProvider})" else "未授权",
+            detail = if (hasRoot) "su 常驻通道已连通，可直接读写 cgroup v2 与守护进程" else "请先在主页授予 Magisk / KernelSU / APatch Root 权限",
+            ok = hasRoot,
+        )
+        out += DiagCheckItem(
+            title = "原生 eBPF Binder 唤醒探针",
+            status = if (ebpfAttached) "已挂载" else "未挂载",
+            detail = if (ebpfAttached) "tracepoint/binder_transaction 正常运行，支持毫秒级同步唤醒" else "未挂载 eBPF 探针（守护进程已默认开启防死锁保护）",
+            ok = ebpfAttached,
+        )
+        val cg2Check = if (hasRoot) execRoot("grep -m1 ' cgroup2 ' /proc/mounts 2>/dev/null | awk '{print \$2}'").trim() else ""
+        out += DiagCheckItem(
+            title = "内核 cgroup v2 冻结器",
+            status = if (cg2Check.isNotBlank()) "就绪" else "未检测到",
+            detail = if (cg2Check.isNotBlank()) "挂载点：$cg2Check" else "未能读取 cgroup2 挂载路径",
+            ok = cg2Check.isNotBlank(),
+        )
+        val helperOk = env.helperInstalled && env.helperVersionCode >= BUNDLED_HELPER_VERSION_CODE
+        out += DiagCheckItem(
+            title = "开机自启与看门狗模块",
+            status = if (helperOk) "最新 v$BUNDLED_HELPER_VERSION_NAME" else if (env.helperInstalled) "有新版可升" else "未安装",
+            detail = if (helperOk) "已安装最新防掉与崩溃恢复看门狗模块" else "建议在「开机自启与防掉模块」一键刷入 v$BUNDLED_HELPER_VERSION_NAME",
+            ok = helperOk,
+        )
+        val batteryOk = dev.freezerx.app.ui.OemPermissionNavigator.isIgnoringBatteryOptimizations(context)
+        out += DiagCheckItem(
+            title = "系统电池优化白名单",
+            status = if (batteryOk) "已放行" else "受限",
+            detail = if (batteryOk) "已忽略系统电池优化，息屏采样与微胶囊更稳定" else "建议前往「权限管理」放行电池无限制",
+            ok = batteryOk,
+        )
+        if (includeLatencyTest && hasRoot) {
+            val pingId = System.currentTimeMillis()
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            execRoot("rm -f /data/adb/freezerx/ping_ack; printf 'PING %d\\n' $pingId >> /data/adb/freezerx/cmd.txt 2>/dev/null")
+            var rttMs = -1L
+            for (attempt in 0 until 20) {
+                Thread.sleep(25L)
+                val ack = execRoot("cat /data/adb/freezerx/ping_ack 2>/dev/null").trim()
+                if (ack.startsWith("$pingId ")) {
+                    rttMs = android.os.SystemClock.elapsedRealtime() - t0
+                    break
+                }
+            }
+            out += DiagCheckItem(
+                title = "守护进程指令响应延迟（Pro 实测）",
+                status = if (rttMs >= 0L) "${rttMs} ms" else "超时",
+                detail = if (rttMs >= 0L) "原生 C 守护进程在线且响应迅速，冻结/解冻通道健康" else "未收到守护进程回执，请重启守护进程后重试",
+                ok = rttMs in 0L..500L,
+            )
+        }
+        return out
     }
 
     fun syncConfigNow() {
@@ -1072,6 +1149,23 @@ class RootFreezerController private constructor(private val context: Context) {
             android.provider.Telephony.Sms.getDefaultSmsPackage(context)
                 ?.takeIf { it.isNotBlank() }?.let(set::add)
         }
+        // Protect active VPN app (cross-ROM: AdGuard, Clash, sing-box, Tailscale, etc.) so VPN never drops!
+        runCatching {
+            val cm = context.getSystemService(android.net.ConnectivityManager::class.java)
+            val activeVpn = cm?.allNetworks?.any { net ->
+                cm.getNetworkCapabilities(net)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
+            } == true
+            if (activeVpn && hasRoot) {
+                val vpnOut = execRoot("dumpsys connectivity 2>/dev/null | grep -iE 'VpnInfo|ownerUid|VPN' | head -n 12")
+                val uidRegex = Regex("""ownerUid[=:](\d+)""")
+                for (m in uidRegex.findAll(vpnOut)) {
+                    val u = m.groupValues[1].toIntOrNull() ?: continue
+                    if (u >= 10_000) {
+                        pm.getPackagesForUid(u % 100_000)?.forEach { set += it }
+                    }
+                }
+            }
+        }
         // Protect hidden/random-package Root managers (Magisk stub, hidden KSU/SukiSU/APatch) by label heuristic
         runCatching {
             val rootKeywords = listOf("magisk", "kernelsu", "sukisu", "apatch", "kitsune")
@@ -1206,7 +1300,7 @@ class RootFreezerController private constructor(private val context: Context) {
                         HostingProfile.AGGRESSIVE -> 2
                         HostingProfile.ISOLATED -> 3
                     }
-                    pkg in pkgToProfileCode -> pkgToProfileCode[pkg]!!
+                    pkg in pkgToProfileCode -> pkgToProfileCode[pkg] ?: 1
                     pkg in socialSet -> 4
                     !isOemOrSystemPackage(pkg, false) -> when (config.ruleFor(pkg).toHostingProfile()) {
                         HostingProfile.FREE -> 0

@@ -136,11 +136,11 @@ class AppearanceStore private constructor(context: Context) {
     val wallpaper: StateFlow<WallpaperPreset> = _wallpaper.asStateFlow()
 
     private fun loadMode(): AppearanceMode =
-        runCatching { AppearanceMode.valueOf(prefs.getString(KEY_MODE, AppearanceMode.SYSTEM.name)!!) }
+        runCatching { AppearanceMode.valueOf(prefs.getString(KEY_MODE, AppearanceMode.SYSTEM.name) ?: AppearanceMode.SYSTEM.name) }
             .getOrDefault(AppearanceMode.SYSTEM)
 
     private fun loadWallpaper(): WallpaperPreset =
-        runCatching { WallpaperPreset.valueOf(prefs.getString(KEY_WALLPAPER, WallpaperPreset.SILK_SAND.name)!!) }
+        runCatching { WallpaperPreset.valueOf(prefs.getString(KEY_WALLPAPER, WallpaperPreset.SILK_SAND.name) ?: WallpaperPreset.SILK_SAND.name) }
             .getOrDefault(WallpaperPreset.SILK_SAND)
 
     fun set(mode: AppearanceMode) {

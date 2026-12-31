@@ -337,7 +337,7 @@ class MainActivity : ComponentActivity() {
                 Toast.makeText(this, "正在冻结全部非白名单后台", Toast.LENGTH_SHORT).show()
             }
             "dev.freezerx.app.ACTION_SHORTCUT_THAW_ALL" -> {
-                rootController.thawAll()
+                rootController.sendDirectDaemonCmd("THAW_ALL")
                 Toast.makeText(this, "已触发一键全部解冻", Toast.LENGTH_SHORT).show()
             }
             "dev.freezerx.app.ACTION_SHORTCUT_EXTREME" -> {

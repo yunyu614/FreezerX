@@ -29,14 +29,32 @@ class FreezerWidgetProvider : AppWidgetProvider() {
         super.onReceive(context, intent)
         when (intent.action) {
             ACTION_WIDGET_FREEZE_BG -> {
-                RootFreezerController.get(context).freezeAllBackgroundNow()
+                val pending = goAsync()
                 Toast.makeText(context, "FreezerX：正在冻结全部后台", Toast.LENGTH_SHORT).show()
-                requestUpdate(context, force = true)
+                Thread({
+                    try {
+                        val ctrl = RootFreezerController.get(context)
+                        ctrl.startAsync()
+                        ctrl.freezeAllBackgroundNow()
+                        requestUpdate(context, force = true)
+                    } finally {
+                        pending.finish()
+                    }
+                }, "freezerx-widget-freeze").apply { isDaemon = true; start() }
             }
             ACTION_WIDGET_THAW_ALL -> {
-                RootFreezerController.get(context).thawAll()
+                val pending = goAsync()
                 Toast.makeText(context, "FreezerX：已触发一键全部解冻", Toast.LENGTH_SHORT).show()
-                requestUpdate(context, force = true)
+                Thread({
+                    try {
+                        val ctrl = RootFreezerController.get(context)
+                        ctrl.startAsync()
+                        ctrl.sendDirectDaemonCmd("THAW_ALL")
+                        requestUpdate(context, force = true)
+                    } finally {
+                        pending.finish()
+                    }
+                }, "freezerx-widget-thaw").apply { isDaemon = true; start() }
             }
         }
     }

@@ -38,6 +38,8 @@
 #define CFG_PATH          BASE_DIR "/daemon_config.txt"
 #define UIDS_PATH         BASE_DIR "/managed_uids.txt"
 #define CMD_PATH          BASE_DIR "/cmd.txt"
+#define CMD_RUN_PATH      BASE_DIR "/cmd.txt.run"
+#define PING_ACK_PATH     BASE_DIR "/ping_ack"
 #define SCREEN_STATE_PATH BASE_DIR "/screen_state"
 #define STATUS_TMP_PATH   BASE_DIR "/status.json.tmp"
 #define STATUS_PATH       BASE_DIR "/status.json"
@@ -1047,14 +1049,52 @@ static void thaw_all_managed(void)
 
 static void process_commands(void)
 {
-    FILE *f = fopen(CMD_PATH, "r");
-    if (!f) return;
+    /* Atomic rename prevents losing commands appended while daemon is reading cmd.txt */
+    if (rename(CMD_PATH, CMD_RUN_PATH) != 0) return;
+    FILE *f = fopen(CMD_RUN_PATH, "r");
+    if (!f) {
+        unlink(CMD_RUN_PATH);
+        return;
+    }
     if (g_proc_count == 0) scan_cgroup_procs();
     char line[128];
     while (fgets(line, sizeof(line), f)) {
         int uid = 0;
-        if (strncmp(line, "THAW_ALL", 8) == 0) {
+        long long ping_id = 0;
+        if (sscanf(line, "PING %lld", &ping_id) == 1) {
+            FILE *pf = fopen(PING_ACK_PATH, "w");
+            if (pf) {
+                fprintf(pf, "%lld %lld\n", ping_id, (long long)now_ms());
+                fclose(pf);
+                chmod(PING_ACK_PATH, 0644);
+            }
+        } else if (strncmp(line, "THAW_ALL", 8) == 0) {
             thaw_all_managed();
+        } else if (strncmp(line, "FREEZE_ALL_BG", 13) == 0) {
+            int exclude_uid = -1;
+            sscanf(line + 13, "%d", &exclude_uid);
+            scan_cgroup_procs();
+            int fg_now = detect_top_app_uid();
+            if (!g_cfg.dry_run) {
+                int64_t now_t = mono_ms();
+                for (int i = 0; i < g_uid_count; i++) {
+                    struct managed_uid *m = &g_uids[i];
+                    if (m->profile == 0 || m->uid == fg_now || (exclude_uid > 0 && m->uid == exclude_uid)) continue;
+                    m->temp_thaw_until_ms = 0;
+                    bool any_frozen = false;
+                    for (int j = 0; j < g_proc_count; j++) {
+                        if (g_procs[j].uid == m->uid && !g_procs[j].frozen && !g_procs[j].keep_push_alive) {
+                            int live_adj = read_proc_oom_adj(g_procs[j].pid);
+                            if (live_adj >= HARD_MIN_OOM_ADJ && freeze_proc_safe(&g_procs[j])) {
+                                g_procs[j].oom_adj = live_adj;
+                                any_frozen = true;
+                            }
+                        }
+                    }
+                    if (any_frozen && m->frozen_since_ms == 0) m->frozen_since_ms = now_t;
+                }
+                persist_frozen_paths();
+            }
         } else if (sscanf(line, "THAW %d", &uid) == 1) {
             struct managed_uid *m = find_managed(uid);
             if (m) {
@@ -1064,9 +1104,10 @@ static void process_commands(void)
             }
             for (int i = 0; i < g_proc_count; i++) {
                 if (g_procs[i].uid == uid) {
-                    write_cgroup_freeze(g_procs[i].cg_path, false);
-                    g_procs[i].frozen = false;
-                    update_bpf_frozen(g_procs[i].pid, uid, false);
+                    if (write_cgroup_freeze(g_procs[i].cg_path, false)) {
+                        g_procs[i].frozen = false;
+                        update_bpf_frozen(g_procs[i].pid, uid, false);
+                    }
                 }
             }
         } else if (sscanf(line, "FREEZE %d", &uid) == 1) {
@@ -1087,11 +1128,12 @@ static void process_commands(void)
                     }
                 }
                 if (any_frozen && m->frozen_since_ms == 0) m->frozen_since_ms = mono_ms();
+                if (any_frozen) persist_frozen_paths();
             }
         }
     }
     fclose(f);
-    unlink(CMD_PATH);
+    unlink(CMD_RUN_PATH);
 }
 
 static int g_sysfs_cur_is_ua = -1; /* -1=auto, 1=uA, 0=mA (Oplus/ColorOS/Honor) */
@@ -1395,9 +1437,10 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
             if (min_adj < HARD_MIN_OOM_ADJ) {
                 for (int j = 0; j < g_proc_count; j++) {
                     if (g_procs[j].uid == m->uid && g_procs[j].frozen) {
-                        write_cgroup_freeze(g_procs[j].cg_path, false);
-                        g_procs[j].frozen = false;
-                        update_bpf_frozen(g_procs[j].pid, m->uid, false);
+                        if (write_cgroup_freeze(g_procs[j].cg_path, false)) {
+                            g_procs[j].frozen = false;
+                            update_bpf_frozen(g_procs[j].pid, m->uid, false);
+                        }
                     }
                 }
                 frozen_cnt = 0;
@@ -1459,9 +1502,10 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
         } else if (min_adj < eff_min_adj) {
             for (int j = 0; j < g_proc_count; j++) {
                 if (g_procs[j].uid == m->uid && g_procs[j].frozen) {
-                    write_cgroup_freeze(g_procs[j].cg_path, false);
-                    g_procs[j].frozen = false;
-                    update_bpf_frozen(g_procs[j].pid, m->uid, false);
+                    if (write_cgroup_freeze(g_procs[j].cg_path, false)) {
+                        g_procs[j].frozen = false;
+                        update_bpf_frozen(g_procs[j].pid, m->uid, false);
+                    }
                 }
             }
             frozen_cnt = 0;

@@ -60,6 +60,10 @@ object FloatingPowerOverlay {
     private var lastRamPct: Int = 0
     @Volatile
     private var lastRamReadAt: Long = 0L
+    @Volatile
+    private var lastCpuMaxGhz: Double = 0.0
+    @Volatile
+    private var lastCpuReadAt: Long = 0L
 
     private const val PREF_OVERLAY = "freezerx_overlay_pos"
     private const val KEY_X = "pos_x"
@@ -165,6 +169,30 @@ object FloatingPowerOverlay {
         return lastRamPct
     }
 
+    private fun readMaxCpuGhz(): Double {
+        val now = System.currentTimeMillis()
+        if (now - lastCpuReadAt >= 3_000L) {
+            lastCpuReadAt = now
+            ramExecutor.execute {
+                var maxKhz = 0L
+                runCatching {
+                    val cpuDir = File("/sys/devices/system/cpu")
+                    cpuDir.listFiles()?.forEach { f ->
+                        if (f.name.startsWith("cpu") && f.name.drop(3).all { it.isDigit() }) {
+                            val freqFile = File(f, "cpufreq/scaling_cur_freq")
+                            if (freqFile.canRead()) {
+                                val khz = freqFile.readText().trim().toLongOrNull() ?: 0L
+                                if (khz > maxKhz) maxKhz = khz
+                            }
+                        }
+                    }
+                }
+                if (maxKhz > 0L) lastCpuMaxGhz = maxKhz / 1_000_000.0
+            }
+        }
+        return lastCpuMaxGhz
+    }
+
     private fun safeOverlayAlpha(ctx: Context): Float {
         val maxOpacity = if (Build.VERSION.SDK_INT >= 31) {
             runCatching {
@@ -203,8 +231,11 @@ object FloatingPowerOverlay {
                 return
             }
             val cfg = loadConfig(ctx)
+            val rootCtrl = dev.freezerx.app.root.RootFreezerController.get(ctx)
+            val hasPro = dev.freezerx.app.license.LicenseManager.get(ctx).state.value.hasProAccess
+            val gameBarActive = hasPro && rootCtrl.gameFocusActive.value
             val isLandscape = isDisplayLandscape(ctx)
-            if (cfg.hideInLandscape && isLandscape) {
+            if (cfg.hideInLandscape && isLandscape && !gameBarActive) {
                 // Set BOTH View visibility/alpha AND WindowManager.LayoutParams.alpha=0f so Android 12-17
                 // InputDispatcher never counts an invisible overlay toward maximumObscuringOpacityForTouch.
                 if (tv.visibility != View.INVISIBLE) tv.visibility = View.INVISIBLE
@@ -237,29 +268,39 @@ object FloatingPowerOverlay {
 
             val st = PowerMonitor.get(ctx).state.value
             val snap = ClientChannel.get().snapshot.value
-            val parts = ArrayList<String>(5)
-            if (cfg.showPower) {
+            val parts = ArrayList<String>(6)
+            if (gameBarActive) {
+                parts += "🎮"
                 parts += String.format(Locale.US, "%s%.1fW", if (st.charging) "+" else "", abs(st.powerW))
-            }
-            if (cfg.showCurrent) {
-                parts += "${abs(st.currentMa)}mA"
-            }
-            if (cfg.showTemp) {
                 parts += String.format(Locale.US, "%.0f°", st.tempC)
-            }
-            if (cfg.showRamPct) {
+                val ghz = readMaxCpuGhz()
+                if (ghz > 0.1) parts += String.format(Locale.US, "%.1fG", ghz)
                 parts += "R${readRamPercent()}%"
-            }
-            if (cfg.showFrozen || parts.isEmpty()) {
-                val chargingRelax = dev.freezerx.app.root.RootFreezerController.get(ctx).chargingRelax.value
-                parts += when {
-                    snap == null -> "❄-"
-                    st.charging && chargingRelax && snap.stats.frozen == 0 -> "❄缓"
-                    else -> "❄${snap.stats.frozen}"
+                parts += "❄${snap?.stats?.frozen ?: 0}"
+            } else {
+                if (cfg.showPower) {
+                    parts += String.format(Locale.US, "%s%.1fW", if (st.charging) "+" else "", abs(st.powerW))
+                }
+                if (hasPro && cfg.showCurrent) {
+                    parts += "${abs(st.currentMa)}mA"
+                }
+                if (cfg.showTemp) {
+                    parts += String.format(Locale.US, "%.0f°", st.tempC)
+                }
+                if (hasPro && cfg.showRamPct) {
+                    parts += "R${readRamPercent()}%"
+                }
+                if (cfg.showFrozen || parts.isEmpty()) {
+                    val chargingRelax = rootCtrl.chargingRelax.value
+                    parts += when {
+                        snap == null -> "❄-"
+                        st.charging && chargingRelax && snap.stats.frozen == 0 -> "❄缓"
+                        else -> "❄${snap.stats.frozen}"
+                    }
                 }
             }
             tv.text = parts.joinToString("·")
-            val textColor = if (cfg.thermalColorAlert) {
+            val textColor = if (hasPro && (cfg.thermalColorAlert || gameBarActive)) {
                 when {
                     st.tempC >= 42.0 -> Color.argb(250, 255, 107, 107)
                     !st.charging && abs(st.powerW) >= 6.0 -> Color.argb(250, 251, 191, 36)

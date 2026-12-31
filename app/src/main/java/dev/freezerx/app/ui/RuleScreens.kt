@@ -108,8 +108,10 @@ private enum class SettingsSheetTarget {
     NONE,
     POWER_PRESET,
     SOCIAL_PUSH,
+    GAME_FOCUS,
     APPEARANCE,
     HELPER_MODULE,
+    DIAGNOSTICS,
     MONITORING,
     SCENE_SAFETY,
     PERMISSIONS,
@@ -726,6 +728,173 @@ fun SettingsScreen(
                         Text(pkg, style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent, maxLines = 1)
                     }
                     Checkbox(checked = checked, onCheckedChange = { rootController.toggleGameFocusPackage(pkg) })
+                }
+            }
+        }
+    }
+
+    // Sheet: One-Tap Environment & Daemon Diagnostics
+    var diagItems by remember { mutableStateOf<List<dev.freezerx.app.root.DiagCheckItem>>(emptyList()) }
+    var diagRunning by remember { mutableStateOf(false) }
+    LaunchedEffect(activeSheet) {
+        if (activeSheet == SettingsSheetTarget.DIAGNOSTICS) {
+            diagRunning = true
+            diagItems = withContext(Dispatchers.IO) {
+                rootController.runEnvironmentDiagnostics(includeLatencyTest = licenseState.hasProAccess)
+            }
+            diagRunning = false
+        }
+    }
+    FreezerModalSheet(
+        visible = activeSheet == SettingsSheetTarget.DIAGNOSTICS,
+        title = "一键墓碑体检与诊断",
+        fullHeight = true,
+        onDismiss = { activeSheet = SettingsSheetTarget.NONE },
+    ) {
+        item(key = "diag-banner") {
+            val okCount = diagItems.count { it.ok }
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (diagRunning) "正在全面体检…" else "通过 $okCount / ${diagItems.size} 项核心检测",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.content,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            if (licenseState.hasProAccess) {
+                                "包含 Pro 守护进程指令往返延迟实测，全 ROM 通用。"
+                            } else {
+                                "免费版覆盖 5 项基础环境体检；激活 Pro 解锁守护响应延迟实测。"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryContent,
+                        )
+                    }
+                    LiquidActionButton(
+                        compact = true,
+                        enabled = !diagRunning,
+                        prominent = true,
+                        onClick = {
+                            diagRunning = true
+                            helperScope.launch {
+                                diagItems = withContext(Dispatchers.IO) {
+                                    rootController.runEnvironmentDiagnostics(includeLatencyTest = licenseState.hasProAccess)
+                                }
+                                diagRunning = false
+                            }
+                        },
+                    ) { Text(if (diagRunning) "检测中" else "重新检测", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                }
+            }
+        }
+        items(diagItems, key = { "diag:${it.title}" }) { item ->
+            LiquidGlassCard(radius = 20.dp, contentPadding = 14.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text(item.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
+                        Spacer(Modifier.height(2.dp))
+                        Text(item.detail, style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    val c = if (item.ok) palette.success else palette.warning
+                    Surface(shape = CircleShape, color = c.copy(alpha = 0.16f)) {
+                        Text(
+                            item.status,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Sheet: Dedicated Game Focus Mode (Pro, 7-day trial supported)
+    FreezerModalSheet(
+        visible = activeSheet == SettingsSheetTarget.GAME_FOCUS,
+        title = "游戏专注模式",
+        onDismiss = { activeSheet = SettingsSheetTarget.NONE },
+    ) {
+        item {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("自动加压 & 游戏性能悬浮条", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = palette.content)
+                    Spacer(Modifier.width(6.dp))
+                    Surface(shape = CircleShape, color = palette.accent.copy(alpha = 0.14f)) {
+                        Text("Pro", style = MaterialTheme.typography.labelSmall, color = palette.accent, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (gameFocusActive && licenseState.hasProAccess) {
+                        Surface(shape = CircleShape, color = palette.success.copy(alpha = 0.16f)) {
+                            Text("加压中", style = MaterialTheme.typography.labelSmall, color = palette.success, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                GlassSwitchLine(
+                    title = "进游戏自动冻结全部后台",
+                    subtitle = when {
+                        !licenseState.hasProAccess -> "Pro 专属功能（7 天试用可用）· 进游戏瞬间冻结其余后台释放内存，并联动顶部游戏性能条"
+                        gameFocusPackages.isEmpty() -> "未手动指定时自动识别游戏；开启微胶囊后进游戏自动切换为「功耗·温度·CPU主频·内存」游戏性能条"
+                        else -> "已指定 ${gameFocusPackages.size} 款游戏，进入前台自动冻结其余非白名单后台并联动性能条"
+                    },
+                    checked = gameFocusEnabled && licenseState.hasProAccess,
+                    onCheckedChange = { on ->
+                        if (on && !licenseState.hasProAccess) {
+                            activeSheet = SettingsSheetTarget.ACTIVATION
+                        } else {
+                            rootController.setGameFocusEnabled(on)
+                        }
+                    },
+                )
+                if (gameFocusPackages.isNotEmpty() && licenseState.hasProAccess) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (gPkg in gameFocusPackages.sorted()) {
+                            val gName = rememberAppLabel(gPkg)
+                            Surface(
+                                shape = CircleShape,
+                                color = palette.accent.copy(alpha = 0.15f),
+                                border = BorderStroke(0.8.dp, palette.accent.copy(alpha = 0.5f)),
+                                modifier = Modifier.clip(CircleShape).clickable { rootController.toggleGameFocusPackage(gPkg) },
+                            ) {
+                                Text(
+                                    "$gName ×",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.accent,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                LiquidActionButton(
+                    compact = true,
+                    prominent = gameFocusEnabled && licenseState.hasProAccess,
+                    onClick = {
+                        if (!licenseState.hasProAccess) {
+                            activeSheet = SettingsSheetTarget.ACTIVATION
+                        } else {
+                            showGamePickerSheet = true
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        if (gameFocusPackages.isEmpty()) "选择 / 自定义游戏名单" else "管理游戏名单（已选 ${gameFocusPackages.size} 款）",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
         }
@@ -1422,6 +1591,19 @@ fun SettingsScreen(
                     onClick = { activeSheet = SettingsSheetTarget.SOCIAL_PUSH },
                 )
                 SettingsNavLine(
+                    icon = Icons.Rounded.Bolt,
+                    title = "游戏专注模式（自动加压）",
+                    subtitle = when {
+                        !licenseState.hasProAccess -> "Pro 功能（7 天试用可用）· 进游戏一键压制后台 + 性能悬浮条"
+                        gameFocusEnabled -> if (gameFocusPackages.isEmpty()) "已开启 · 自动识别游戏并联动性能悬浮条" else "已开启 · 已指定 ${gameFocusPackages.size} 款游戏"
+                        else -> "未开启 · 进游戏瞬间冻结其余后台释放内存"
+                    },
+                    badge = if (gameFocusActive && licenseState.hasProAccess) "加压中" else "Pro",
+                    badgeColor = if (gameFocusActive && licenseState.hasProAccess) palette.success else palette.accent,
+                    showDivider = true,
+                    onClick = { activeSheet = SettingsSheetTarget.GAME_FOCUS },
+                )
+                SettingsNavLine(
                     icon = Icons.Rounded.Tune,
                     title = "高级微调",
                     subtitle = if (licenseState.hasProAccess) {
@@ -1454,21 +1636,28 @@ fun SettingsScreen(
                 SettingsNavLine(
                     icon = Icons.Rounded.Shield,
                     title = "开机自启与防掉模块",
-                    subtitle = if (helperInstalled) "已安装 · 自动守护" else "APK 已内置 · 一键刷入",
+                    subtitle = if (helperInstalled) "已安装 · 看门狗防掉与卸载清理" else "APK 已内置 v${RootFreezerController.BUNDLED_HELPER_VERSION_NAME} · 一键刷入",
                     badge = if (helperInstalled) "已就绪" else "推荐",
                     badgeColor = if (helperInstalled) palette.success else palette.accent,
                     showDivider = true,
                     onClick = { activeSheet = SettingsSheetTarget.HELPER_MODULE },
                 )
                 SettingsNavLine(
+                    icon = Icons.Rounded.VerifiedUser,
+                    title = "一键墓碑体检与诊断",
+                    subtitle = "检测 Root、eBPF、cgroup v2、白名单与守护响应延迟",
+                    showDivider = true,
+                    onClick = { activeSheet = SettingsSheetTarget.DIAGNOSTICS },
+                )
+                SettingsNavLine(
                     icon = Icons.Rounded.NotificationsActive,
                     title = "通知栏与微胶囊监控",
-                    subtitle = "常驻功耗通知、镜头微胶囊、息屏告警、双电芯校准",
+                    subtitle = "常驻功耗通知、微胶囊与游戏性能条、息屏告警、双电芯校准",
                     showDivider = true,
                     onClick = { activeSheet = SettingsSheetTarget.MONITORING },
                 )
                 SettingsNavLine(
-                    icon = Icons.Rounded.VerifiedUser,
+                    icon = Icons.Rounded.Security,
                     title = "权限管理中心",
                     subtitle = "Root、应用列表、通知与悬浮窗状态",
                     showDivider = false,
@@ -1510,14 +1699,14 @@ fun SettingsScreen(
                 SettingsNavLine(
                     icon = Icons.Rounded.AutoStories,
                     title = "新手使用教程",
-                    subtitle = "省电方案、托管策略与 2.0 新功能说明",
+                    subtitle = "省电方案、游戏专注、体检诊断与 2.3 新功能说明",
                     showDivider = true,
                     onClick = { activeSheet = SettingsSheetTarget.TUTORIAL },
                 )
                 SettingsNavLine(
                     icon = Icons.Rounded.Info,
-                    title = "关于 FreezerX 与致谢",
-                    subtitle = "v$APP_VERSION · 检查更新 · 开源项目致谢",
+                    title = "关于 FreezerX 与更新内容",
+                    subtitle = "v$APP_VERSION · 更新内容 · 检查更新 · 致谢",
                     showDivider = true,
                     onClick = { activeSheet = SettingsSheetTarget.ABOUT },
                 )
