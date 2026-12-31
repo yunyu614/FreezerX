@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -256,6 +257,7 @@ fun OverviewScreen(
     val topMemApps = remember(snapshot, showMemTopSheet) {
         if (!showMemTopSheet) emptyList()
         else snapshot?.apps.orEmpty()
+            .distinctBy { it.uid to it.packageName }
             .map { app -> app to app.processes.sumOf { it.rssKb.coerceAtLeast(0L) } }
             .filter { it.second > 0L }
             .sortedByDescending { it.second }
@@ -267,6 +269,7 @@ fun OverviewScreen(
     FreezerModalSheet(
         visible = showMemTopSheet,
         title = "内存占用 Top 10",
+        fullHeight = true,
         onDismiss = { showMemTopSheet = false },
     ) {
         if (topMemApps.isEmpty()) {
@@ -280,7 +283,7 @@ fun OverviewScreen(
                 }
             }
         } else {
-            items(topMemApps, key = { "memtop:${it.first.uid}:${it.first.packageName}" }) { (app, rssKb) ->
+            itemsIndexed(topMemApps, key = { idx, (app, _) -> "memtop:$idx:${app.uid}:${app.packageName}" }) { _, (app, rssKb) ->
                 val rawLabel = rememberAppLabel(app.packageName)
                 val appLabel = if (app.userId > 0) "$rawLabel (分身)" else rawLabel
                 val isFrozen = app.state == EngineState.FROZEN
@@ -1384,8 +1387,8 @@ fun AppsScreen(
             },
             label = "appsTabAnim",
             modifier = Modifier.fillMaxSize(),
-        ) { _ ->
-            val isPrimaryPermissionBlocked = profileUid == 0 && safeInstalled.size <= 3 && query.isEmpty()
+        ) { currentTab ->
+            val isPrimaryPermissionBlocked = currentTab == AppTabMode.ALL_APPS && profileUid == 0 && safeInstalled.size <= 3 && query.isEmpty()
             if (displayed.isEmpty() || isPrimaryPermissionBlocked) {
                 val ctx = androidx.compose.ui.platform.LocalContext.current
                 Box(Modifier.fillMaxSize().padding(bottom = bottomPadding), contentAlignment = Alignment.Center) {

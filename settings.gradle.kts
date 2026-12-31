@@ -16,11 +16,9 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        // Hosts the Xposed API artifact (compile-only; nothing from it is packaged).
-        maven("https://api.xposed.info/")
     }
 }
 
 rootProject.name = "FreezerX"
 
-include(":app", ":common", ":engine", ":xposed", ":kernel")
+include(":app", ":common")

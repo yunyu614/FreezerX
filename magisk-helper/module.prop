@@ -1,6 +1,6 @@
 id=freezerx_helper
 name=FreezerX Helper (eBPF & Boot Auto-Start)
-version=2.0.0
-versionCode=200
+version=2.2.1
+versionCode=221
 author=yunyu614
-description=Starts freezerx-daemon at boot for continuous eBPF wake-up, background power curve logging, and overlay/notification persistence. Compatible with Magisk, KernelSU (Next/SukiSU/Zayu/MKSU/RKSU), and APatch.
+description=Starts freezerx-daemon at boot with crash recovery watchdog, uninstall cleanup, eBPF wake-up, and continuous power curve logging. Compatible with Magisk, KernelSU (Next/SukiSU/Zayu/MKSU/RKSU), and APatch.

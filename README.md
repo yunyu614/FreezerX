@@ -5,15 +5,15 @@
   <p><strong>静默压制后台 · 实时洞察能效</strong></p>
   <p>面向 Android 12–17 的原生 eBPF + cgroup v2 后台智冻与全链路能效分析中心</p>
   <p>
-    <img src="https://img.shields.io/badge/Version-v2.1.5-007AFF?style=flat-square" alt="Version v2.1.5" />
+    <img src="https://img.shields.io/badge/Version-v2.2.1-007AFF?style=flat-square" alt="Version v2.2.1" />
     <img src="https://img.shields.io/badge/Android-12--17-10B981?style=flat-square&logo=android&logoColor=white" alt="Android 12-17" />
-    <img src="https://img.shields.io/badge/APK-4.1MB-F59E0B?style=flat-square" alt="APK Size" />
+    <img src="https://img.shields.io/badge/APK-~4.5MB-F59E0B?style=flat-square" alt="APK Size" />
     <img src="https://img.shields.io/badge/Engine-Native%20eBPF-6366F1?style=flat-square" alt="Native eBPF" />
   </p>
   <p>
     <a href="https://freezerx.liancan.top/"><strong>🌐 项目官网</strong></a>
     &nbsp;&nbsp;|&nbsp;&nbsp;
-    <a href="https://github.com/yunyu614/FreezerX/releases/latest"><strong>📦 GitHub 正式版下载 (v2.1.5)</strong></a>
+    <a href="https://github.com/yunyu614/FreezerX/releases/latest"><strong>📦 GitHub 正式版下载 (v2.2.1)</strong></a>
     &nbsp;&nbsp;|&nbsp;&nbsp;
     <a href="https://wwbko.lanzn.com/i44Ot4l7zqxc"><strong>☁️ 蓝奏云下载（提取码 bwnn）</strong></a>
     &nbsp;&nbsp;|&nbsp;&nbsp;
@@ -26,15 +26,15 @@
 > [!TIP]
 > **即装即用，全 Root 管理器适配**：无需 LSPosed、无需刷第三方 ReKernel 内核、无需重启；仅需 Root 权限（Magisk / KernelSU / SukiSU / KernelSU Next / APatch 全适配）即可 1 秒激活原生 ARM64 静态 eBPF 守护进程。本仓库为**源码可见专有许可（Source-Available，非开源）**，详见 [LICENSE](LICENSE)。
 
-## ✨ 核心特性（v2.1.5）
+## ✨ 核心特性（v2.2.1）
 
-- **🧊 轻量液态玻璃 UI（4.1 MB 极速小包）**：基于 `Kyant0/AndroidLiquidGlass` 与 `Capsule` 打造，悬浮四底栏支持液态透镜折射、单次刻度震动、再点回顶与平板横屏适配，内置 **6 套浅/深色自适应流光壁纸**。
-- **⚡ 原生 eBPF 毫秒级唤醒与防死锁守护**：独立 ARM64 静态 C 守护进程（独立高优先级唤醒线程）挂载内核 `binder_transaction` 探针，**先写 BPF map 再冻结 cgroup** 消除同步调用死锁；内置 `oom_adj ≥ 250` 保护（不误冻语音/视频通话与音乐）、崩溃异步全量自解冻，以及 ColorOS Athena / OriginOS PEM 主动自解冻防假死。
+- **🧊 轻量液态玻璃 UI**：基于 `Kyant0/AndroidLiquidGlass` 与 `Capsule` 打造，悬浮四底栏支持液态透镜折射、单次刻度震动、再点回顶与平板横屏适配，内置 **6 套浅/深色自适应主题壁纸**。
+- **⚡ 原生 eBPF 毫秒级唤醒与守护加固**：独立 ARM64 静态 C 守护进程挂载内核 `binder_transaction` 探针，内置单实例锁、异常重启/卸载前全量自解冻、无 eBPF 时默认安全保护、`oom_adj ≥ 250` 保护及隐藏包名 Root 管理器防误冻。
 - **💬 微信 / QQ 保通知与双开分身独立托管**：退后台保留 `:push` / `:MSF` 消息通道，冻结小程序与冗余子进程；双开/工作空间分身支持独立策略；四大厂商系统推送（MiPush / 欢太 MCS / vivo / 荣耀华为）默认免冻保护。
-- **📊 跨 ROM 全链路实时能效中心**：完整统计夜间 Deep Doze 息屏待机时长，自适应 µA/mA 单位、双电芯串联电压与 80% 旁路充电；覆盖 HyperOS / ColorOS / OriginOS / OneUI / 联发科天玑电池健康度与循环次数；提供功耗/电量/温度三线叠加图、前台应用时间轴、唤醒榜溯源（一键严格隔离）、7 日趋势与 30 天历史周期明细。
-- **💊 极简磨砂微胶囊（永久免费）**：支持**单独开启微胶囊而不挂常驻通知栏**，后台持续实时同步功耗、温度与已冻数；支持高温/高耗预警变色、全屏横屏瞬时隐藏与 Android 12–17 触控穿透保护。
-- **☁️ 本地免费 + Pro 云端 3 日滚动备份**：本地 JSON 导入/导出永久免费；Pro 云端备份单条上限 **128 KB**，按最近 3 个有备份日期滚动保留，卸载不自动清空，支持按日恢复及单条/一键清空。
-- **🧩 内置防掉模块与正式版多源更新**：App 内一键自动适配刷入 KernelSU / APatch / Magisk 开机自启防掉模块；更新检测采用多源择优机制（仅推送正式版），确保新正式版及时触达。
+- **📊 跨 ROM 全链路实时能效中心**：基于框架层屏态验证与持久化增量游标统计亮屏与 Deep Doze 息屏待机时长，支持 15 秒拔线防抖、自适应 µA/mA 单位、双电芯串联电压与 Android 14+ 原生循环次数读取；提供功耗/电量/温度三线叠加图、前台应用时间轴、唤醒榜溯源、7 日趋势与近 30 个历史周期明细。
+- **💊 极简磨砂微胶囊（永久免费）**：通过系统前台服务持续实时同步功耗、温度与已冻数；支持高温/高耗预警变色、全屏横屏瞬时隐藏与 Android 12–17 触控穿透保护。
+- **☁️ 本地免费 + Pro 云端 3 日滚动备份**：本地 JSON 导入/导出永久免费；Pro 云端备份默认关闭、需手动开启，单条上限 **128 KB**，按最近 3 个有备份日期滚动保留，卸载不自动清空，支持按日恢复及单条/一键清空。
+- **🧩 内置防掉模块与前台自动更新提醒**：App 内一键自动适配刷入 KernelSU / APatch / Magisk 开机自启防掉模块（含看门狗与卸载清理）；切回前台自动检测新正式版并弹窗展示完整更新内容，关于页同步提供更新内容专栏。
 
 ---
 
@@ -78,10 +78,8 @@
 
 - `app/` — Android Jetpack Compose 客户端（液态玻璃 UI、能效监控、权限中心、守护控制）
 - `common/` — 跨模块配置模型、运行时快照与 IPC 协议
-- `engine/` — 后台冻结状态机、豁免规则与核心单元测试
 - `daemon/` — 独立 ARM64 C + eBPF 守护进程源码
-- `kernel/` & `xposed/` — 内核事件桥接与可选 Hook 适配层
-- `magisk-addon/` — 内置开机自启防掉模块
+- `magisk-helper/` — 内置开机自启保活与崩溃恢复/卸载清理模块
 - `docs/` — 项目官网与自动更新清单
 
 ---
@@ -100,6 +98,6 @@
 > [!IMPORTANT]
 > Copyright © 2026 **连灿 (yunyu614 / [liancan.top](https://liancan.top))**. All Rights Reserved.
 >
-> FreezerX 核心冻结引擎、能效分析模块、原生 eBPF 守护进程与品牌图标均为作者原创作品，未经书面许可禁止二次打包、绕过授权校验或商业倒卖；第三方 UI 开源库保留其各自 Apache-2.0 许可。本软件所有功耗与进程数据均在设备本地处理，绝不上传任何个人隐私。
+> FreezerX 核心冻结引擎、能效分析模块、原生 eBPF 守护进程与品牌图标均为作者原创作品，未经书面许可禁止二次打包、绕过授权校验或商业倒卖；第三方 UI 开源库保留其各自 Apache-2.0 许可。本软件的功耗与进程数据均在设备本地处理，仅在用户主动激活 Pro 授权、提交订单或手动开启云备份时与授权服务器通信。
 >
 > **高权限免责提示**：Root 后台冻结属于高权限系统操作，不同品牌 ROM 与系统更新存在个体差异，请按需配置白名单与策略；继续使用即表示您已了解并自愿承担操作后果。

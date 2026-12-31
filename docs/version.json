@@ -1,6 +1,6 @@
 {
-  "versionName": "2.0.0",
-  "versionCode": 200,
-  "changelog": "• 全主流 Root 分支深度适配：重构内置防掉/开机自启模块（v2.0.0），补齐 customize.sh 与无 nohup/unzip 依赖部署，全面适配 Magisk（官方/Alpha/Kitsune）、KernelSU（官方/Next/SukiSU/杂鱼 KSU/MKSU/RKSU）与 APatch（官方/Next）\n• 新增 v2.0.0 升级后一次性模块更新弹窗提醒，并支持在设置页一键导出模块 ZIP 至 Download 手动刷入\n• 全 ROM 跨厂商防护与 Root Shell 加固：兼容 su --mount-master/-mm 全局挂载命名空间、统一注入各家 busybox PATH，补全全主流 Root 管理器与 HyperOS/ColorOS/OriginOS/OneUI/MagicOS/Flyme 关键防误冻白名单\n• 2.0 正式版全新体验：三卡中枢总览、双开/分身独立策略、eBPF 唤醒源穿透排行、云端智能预设与零常驻动画超低自耗",
-  "downloadUrl": "https://freezerx.liancan.top/downloads/FreezerX-v2.0.0-release.apk"
+  "versionName": "2.2.1",
+  "versionCode": 221,
+  "changelog": "• 修复部分机型亮屏/待机时长不准：屏态增加超时校验与框架层验证防 AOD 误判，持久化已计入游标防重启双计，Deep Doze 兜底回填，15 秒拔线防抖防旁路/无线充误重置，Android 14+ 支持系统原生循环次数读取\n• 修复首页「内存占用 Top 10」点开闪退：列表去重、稳定 Key、弹窗高度约束及图标安全解码加固\n• 新增前台自动检测新版本并弹窗展示完整更新内容，关于页新增「更新内容」专栏\n• 守护进程与安全加固：单实例锁、异常重启/卸载前自动全量解冻、无 eBPF 时默认安全保护、隐藏包名 Root 管理器防误冻、试用到期实时重算、免费 JSON 导入 Pro 门控校验\n• 清理历史遗留 Xposed/engine/kernel 死代码模块，同步最新开机保活模块（v2.2.1）与带 BTF 的 eBPF 资产",
+  "downloadUrl": "https://freezerx.liancan.top/downloads/FreezerX-v2.2.1-release.apk"
 }

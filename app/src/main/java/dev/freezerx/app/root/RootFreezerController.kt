@@ -234,13 +234,14 @@ class RootFreezerController private constructor(private val context: Context) {
         }
     }
 
-    /** Writes authoritative screen state + app PID so freezerx-daemon reads screen state with 0 forks. */
+    /** Writes authoritative screen state + app PID + wall timestamp so freezerx-daemon reads screen state with 0 forks and detects stale state. */
     fun notifyScreenState(screenOn: Boolean) {
         if (!hasRoot) return
         val stateVal = if (screenOn) 1 else 0
         val myPid = android.os.Process.myPid()
+        val nowMs = System.currentTimeMillis()
         Thread({
-            execRoot("printf '%d %d\\n' $stateVal $myPid > /data/adb/freezerx/screen_state 2>/dev/null")
+            execRoot("printf '%d %d %d\\n' $stateVal $myPid $nowMs > /data/adb/freezerx/screen_state 2>/dev/null")
         }, "freezerx-screen-state").apply { isDaemon = true; start() }
     }
 
@@ -991,6 +992,17 @@ class RootFreezerController private constructor(private val context: Context) {
             android.provider.Telephony.Sms.getDefaultSmsPackage(context)
                 ?.takeIf { it.isNotBlank() }?.let(set::add)
         }
+        // Protect hidden/random-package Root managers (Magisk stub, hidden KSU/SukiSU/APatch) by label heuristic
+        runCatching {
+            val rootKeywords = listOf("magisk", "kernelsu", "sukisu", "apatch", "kitsune")
+            for (app in pm.getInstalledApplications(0)) {
+                if ((app.flags and ApplicationInfo.FLAG_SYSTEM) != 0) continue
+                val lbl = pm.getApplicationLabel(app).toString().lowercase()
+                if (rootKeywords.any { lbl.contains(it) }) {
+                    set += app.packageName
+                }
+            }
+        }
         return set
     }
 
@@ -1441,7 +1453,7 @@ class RootFreezerController private constructor(private val context: Context) {
     }
 
     companion object {
-        const val BUNDLED_HELPER_VERSION_CODE = 200
+        const val BUNDLED_HELPER_VERSION_CODE = 221
         const val BUNDLED_HELPER_VERSION_NAME = "2.0.0"
 
         private const val KEY_CHARGING_RELAX = "charging_relax_v2"

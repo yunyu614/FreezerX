@@ -31,7 +31,7 @@ object UpdateChecker {
     private const val PREF = "freezerx_update"
     private const val KEY_LAST_CHECK = "last_check_ts"
     private const val KEY_IGNORED_VER = "ignored_version"
-    private const val AUTO_CHECK_INTERVAL_MS = 4L * 3_600_000L
+    private const val AUTO_CHECK_INTERVAL_MS = 10L * 60_000L
 
     @Volatile
     private var dismissedThisSession: String? = null

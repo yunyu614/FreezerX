@@ -29,7 +29,7 @@ jobs:
           mkdir -p /tmp/arm64-out
           ARCH_INC="/usr/include/$(uname -m)-linux-gnu"
           clang -O2 -g -target bpf -I"$ARCH_INC" -c daemon/freezerx_binder.bpf.c -o /tmp/arm64-out/freezerx_binder.bpf.o
-          clang -O2 -g -target bpf -I"$ARCH_INC" -c magisk-addon/daemon/binder_frozen.bpf.c -o /tmp/arm64-out/freezerd.bpf.o
+          readelf -S /tmp/arm64-out/freezerx_binder.bpf.o | grep -q '\.BTF'
           cat > /tmp/check_abi.c <<'EOF'
           #include <stddef.h>
           #include <stdint.h>
@@ -99,7 +99,6 @@ jobs:
           cp -f /tmp/arm64-in/freezerx-daemon daemon/freezerx-daemon
           cp -f /tmp/arm64-in/freezerx_binder.bpf.o app/src/main/assets/ebpf/freezerx_binder.bpf.o
           cp -f /tmp/arm64-in/freezerx_binder.bpf.o daemon/freezerx_binder.bpf.o
-          cp -f /tmp/arm64-in/freezerd.bpf.o magisk-addon/daemon/freezerd.bpf.o
           chmod 0755 app/src/main/assets/ebpf/freezerx-daemon daemon/freezerx-daemon
           ls -lh app/src/main/assets/ebpf/
 
@@ -124,19 +123,19 @@ jobs:
             export FREEZERX_KEYSTORE_PATH="$RUNNER_TEMP/freezerx-release.jks"
             printf '%s' "$FREEZERX_KEYSTORE_BASE64" | base64 --decode > "$FREEZERX_KEYSTORE_PATH"
           fi
-          ./gradlew :engine:test :kernel:test :xposed:testDebugUnitTest :app:testDebugUnitTest :app:assembleRelease --console=plain
+          ./gradlew :app:testDebugUnitTest :app:assembleRelease --console=plain
 
-      - name: Verify Release APK Preserves XposedInit & Fresh ARM64 Daemon
+      - name: Verify Release APK Embeds Fresh ARM64 Daemon & BTF eBPF Object
         run: |
           APK=$(ls app/build/outputs/apk/release/*.apk | head -n1)
-          unzip -o "$APK" 'classes*.dex' 'assets/ebpf/freezerx-daemon' -d /tmp/apk_verify >/dev/null
-          if grep -a -q "Ldev/freezerx/app/XposedInit;" /tmp/apk_verify/classes*.dex; then
-            echo "PASS: XposedInit preserved in Release APK DEX!"
+          unzip -o "$APK" 'assets/ebpf/freezerx-daemon' 'assets/ebpf/freezerx_binder.bpf.o' -d /tmp/apk_verify >/dev/null
+          if readelf -S /tmp/apk_verify/assets/ebpf/freezerx_binder.bpf.o | grep -q '\.BTF'; then
+            echo "PASS: eBPF object with .BTF embedded in APK!"
           else
-            echo "FAIL: XposedInit was stripped or renamed by R8!"
+            echo "FAIL: eBPF object missing .BTF section!"
             exit 1
           fi
-          if grep -a -q "max_brightness" /tmp/apk_verify/assets/ebpf/freezerx-daemon; then
+          if grep -a -q "frozen_paths.txt" /tmp/apk_verify/assets/ebpf/freezerx-daemon; then
             echo "PASS: Fresh ARM64 static freezerx-daemon embedded in APK!"
           else
             echo "FAIL: Stale freezerx-daemon detected in APK!"

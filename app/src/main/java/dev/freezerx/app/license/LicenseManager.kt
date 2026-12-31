@@ -38,14 +38,18 @@ data class LicenseState(
     val isHardwareBound: Boolean = false,
     val expireAt: Long = 0L,
     val trialRemainingMs: Long = 0L,
+    val trialEndAtMs: Long = 0L,
     val gatingEnforced: Boolean = LicenseManager.PRO_GATING_ENFORCED,
 ) {
-    val isInTrial: Boolean get() = !isPro && trialRemainingMs > 0L
-    val trialRemainingDays: Int get() = ((trialRemainingMs + 86_399_999L) / 86_400_000L).toInt().coerceAtLeast(0)
-    val hasProAccess: Boolean get() = isPro || !gatingEnforced || isInTrial
+    val isProActive: Boolean get() = isPro && (expireAt <= 0L || System.currentTimeMillis() <= expireAt)
+    val effectiveTrialRemainingMs: Long
+        get() = if (trialEndAtMs > 0L) (trialEndAtMs - System.currentTimeMillis()).coerceAtLeast(0L) else trialRemainingMs
+    val isInTrial: Boolean get() = !isProActive && effectiveTrialRemainingMs > 0L
+    val trialRemainingDays: Int get() = ((effectiveTrialRemainingMs + 86_399_999L) / 86_400_000L).toInt().coerceAtLeast(0)
+    val hasProAccess: Boolean get() = isProActive || !gatingEnforced || isInTrial
     val displayStatus: String
         get() = when {
-            isPro -> tier
+            isProActive -> tier
             isInTrial -> "全功能试用 · 剩 ${trialRemainingDays} 天"
             else -> "免费版（高级功能需激活）"
         }
@@ -76,8 +80,12 @@ class LicenseManager private constructor(private val context: Context) {
     private val _state = MutableStateFlow(loadSaved())
     val state: StateFlow<LicenseState> = _state.asStateFlow()
 
-    private val _autoCloudBackupEnabled = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CLOUD_BACKUP, true))
+    private val _autoCloudBackupEnabled = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CLOUD_BACKUP, false))
     val autoCloudBackupEnabled: StateFlow<Boolean> = _autoCloudBackupEnabled.asStateFlow()
+
+    fun refreshState() {
+        _state.value = loadSaved()
+    }
 
     fun setAutoCloudBackupEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_CLOUD_BACKUP, enabled).apply()
@@ -518,14 +526,16 @@ class LicenseManager private constructor(private val context: Context) {
             )
         }
         val trialRem = computeTrialRemainingMs()
+        val trialEndAt = if (trialRem > 0L) System.currentTimeMillis() + trialRem else 0L
         val saved = prefs.getString(KEY_TOKEN, null)
         if (!saved.isNullOrBlank()) {
-            verifyToken(saved)?.let { return it.copy(trialRemainingMs = trialRem) }
+            verifyToken(saved)?.let { return it.copy(trialRemainingMs = trialRem, trialEndAtMs = trialEndAt) }
         }
         return LicenseState(
             deviceCode = deviceCode,
             isHardwareBound = isHardwareBound,
             trialRemainingMs = trialRem,
+            trialEndAtMs = trialEndAt,
         )
     }
 
@@ -547,9 +557,10 @@ class LicenseManager private constructor(private val context: Context) {
 
             val json = JSONObject(String(payloadBytes, Charsets.UTF_8))
             val dev = json.optString("dev", "")
-            val validDevice = dev.isEmpty() || dev == "*" ||
+            val validDevice = dev.isNotEmpty() && dev != "*" && (
                 dev.equals(deviceCode, ignoreCase = true) ||
-                dev.equals(legacyDeviceCode, ignoreCase = true)
+                    dev.equals(legacyDeviceCode, ignoreCase = true)
+                )
             if (!validDevice) return null
             val exp = json.optLong("exp", 0L)
             val effectiveNow = maxOf(System.currentTimeMillis(), prefs.getLong(KEY_MAX_SEEN_TS, 0L))

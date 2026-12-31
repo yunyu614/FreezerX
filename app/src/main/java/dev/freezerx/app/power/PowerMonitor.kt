@@ -97,6 +97,15 @@ class PowerMonitor private constructor(private val context: Context) {
     private var lastSampleCharging: Boolean? = null
 
     @Volatile
+    private var unplugPendingSince: Long = 0L
+
+    @Volatile
+    private var unplugPendingLevel: Int = -1
+
+    @Volatile
+    private var lastScreenStateSyncTs: Long = 0L
+
+    @Volatile
     private var cycleLoaded = false
 
     @Volatile
@@ -260,7 +269,11 @@ class PowerMonitor private constructor(private val context: Context) {
         }
         var cycle = currentCycle
         var cycleChanged = false
-        val coveredSnapshot = liveCoveredIntervals.toList()
+        val persistedCredited = prefs.getLong(KEY_LAST_CREDITED_TS, 0L)
+        val coveredSnapshot = buildList {
+            if (persistedCredited > 0L) add(0L to persistedCredited)
+            addAll(liveCoveredIntervals)
+        }
         val uidPkgCache = HashMap<Int, String?>()
         val pm = context.packageManager
 
@@ -469,8 +482,11 @@ class PowerMonitor private constructor(private val context: Context) {
             notifySyncListeners()
         }
         if (maxTs > lastIngested) {
+            val prevCredited = prefs.getLong(KEY_LAST_CREDITED_TS, 0L)
             prefs.edit()
                 .putLong(KEY_LAST_DAEMON_TS, maxTs)
+                .putLong(KEY_LAST_DAEMON_INGEST_WALL, System.currentTimeMillis())
+                .putLong(KEY_LAST_CREDITED_TS, maxOf(prevCredited, maxTs))
                 .putBoolean(KEY_LAST_DAEMON_CHARGING, prevCharging)
                 .putBoolean(KEY_LAST_DAEMON_SCREEN_ON, prevScreenOn ?: true)
                 .apply()
@@ -678,6 +694,18 @@ class PowerMonitor private constructor(private val context: Context) {
 
         val snap = ClientChannel.get().snapshot.value
         val screenOn = powerManager?.isInteractive ?: (snap?.screenOn != false)
+        // Keep daemon's timestamped screen_state fresh while App is alive
+        if (now - lastScreenStateSyncTs >= 30_000L) {
+            lastScreenStateSyncTs = now
+            dev.freezerx.app.root.RootFreezerController.get(context).notifyScreenState(screenOn)
+        }
+        // Android 14+ standard battery cycle count fallback when sysfs nodes are unavailable
+        if (Build.VERSION.SDK_INT >= 34 && _state.value.cycleCount < 0 && intent != null) {
+            val stdCycle = intent.getIntExtra("android.os.extra.CYCLE_COUNT", -1)
+            if (stdCycle >= 0) {
+                _state.value = _state.value.copy(cycleCount = stdCycle)
+            }
+        }
         val rawCurrent = batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0
         val magnitudeMa = toMilliAmps(rawCurrent, screenOn, charging)
         val signedMa = (if (charging) -magnitudeMa else magnitudeMa).roundToInt()
@@ -709,7 +737,28 @@ class PowerMonitor private constructor(private val context: Context) {
         val prevKnownCharging = lastSampleCharging
             ?: if (prefs.contains(KEY_LAST_LIVE_CHARGING)) prefs.getBoolean(KEY_LAST_LIVE_CHARGING, charging) else charging
         val intervalCharging = prevKnownCharging
-        val unpluggedNow = prevKnownCharging && !charging
+        // Debounce unplug for 15s (or 1% level drop) so 80% bypass / wireless charging flickers never wipe cycles
+        val unpluggedNow = if (charging) {
+            unplugPendingSince = 0L
+            unplugPendingLevel = -1
+            false
+        } else if (prevKnownCharging) {
+            unplugPendingSince = now
+            unplugPendingLevel = pct
+            false
+        } else if (unplugPendingSince > 0L) {
+            val elapsed = now - unplugPendingSince
+            val dropped = unplugPendingLevel > 0 && pct < unplugPendingLevel
+            if (elapsed >= 15_000L || dropped) {
+                unplugPendingSince = 0L
+                unplugPendingLevel = -1
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
         if (lastSampleCharging != charging) {
             prefs.edit().putBoolean(KEY_LAST_LIVE_CHARGING, charging).apply()
         }
@@ -720,10 +769,11 @@ class PowerMonitor private constructor(private val context: Context) {
         ensureCycleLoaded()
 
         if (unpluggedNow) {
-            // Proactively reset discharge cycle on unplug even if OEM (vivo PEM / ColorOS Athena)
+            // Proactively reset discharge cycle on debounced unplug even if OEM (vivo PEM / ColorOS Athena)
             // delayed or dropped ACTION_POWER_DISCONNECTED while the UI app was closed.
             finalizeCurrentSlice(now)
             startNewCycle(pct, tempDeciC, now)
+            prefs.edit().putLong(KEY_LAST_CREDITED_TS, now).apply()
             // Also sync cachedCycles head immediately so notification & UI reflect 0m at once.
             cachedCycles = currentCycle?.let { listOf(it) + cachedCycles.filter { c -> c.id != it.id } } ?: cachedCycles
         } else if (rawGapMs in 1..120_000L) {
@@ -737,12 +787,27 @@ class PowerMonitor private constructor(private val context: Context) {
                 if (liveCoveredIntervals.size > 256) liveCoveredIntervals.removeFirst()
             }
             updateCycle(now, pct, powerMw, tempDeciC, intervalScreenOn, intervalCharging, rawGapMs)
+            prefs.edit().putLong(KEY_LAST_CREDITED_TS, now).apply()
             updateAppSlice(now, fgPkg, powerMw, tempDeciC, intervalScreenOn, intervalCharging, rawGapMs)
             checkStandbyAnomaly(now, powerMw, screenOn, charging, snap)
         } else if (rawGapMs > 120_000L) {
-            // Deep Doze / app suspension gap: leave [prevTs, now] UNCOVERED so daemon CSV ingestion
-            // accurately integrates the full overnight screen-off duration & energy!
+            // Deep Doze / app suspension gap: if daemon CSV was recently active, leave [prevTs, now]
+            // for daemon CSV ingestion; otherwise safely credit fallback duration so standby time is never lost!
             finalizeCurrentSlice(now)
+            val lastDaemonIngest = prefs.getLong(KEY_LAST_DAEMON_INGEST_WALL, 0L)
+            val daemonRecentlyActive = lastDaemonIngest > 0L && (now - lastDaemonIngest) < 600_000L
+            if (!daemonRecentlyActive && !intervalCharging) {
+                val bootWallMs = now - android.os.SystemClock.elapsedRealtime()
+                val crossedReboot = prevTs < bootWallMs && now >= bootWallMs
+                val effectiveGap = if (crossedReboot) (now - bootWallMs).coerceAtLeast(0L) else rawGapMs
+                val maxFallback = if (intervalScreenOn) 1_800_000L else 12L * 3_600_000L
+                val safeGap = effectiveGap.coerceAtMost(maxFallback)
+                if (safeGap > 0L) {
+                    val safePower = if (!intervalScreenOn && safeGap > 900_000L) powerMw.coerceIn(0, 350) else powerMw.coerceAtLeast(0)
+                    updateCycle(now, pct, safePower, tempDeciC, intervalScreenOn, false, safeGap)
+                    prefs.edit().putLong(KEY_LAST_CREDITED_TS, now).apply()
+                }
+            }
         } else if (currentCycle == null) {
             startNewCycle(pct, tempDeciC, now)
         }
@@ -973,6 +1038,8 @@ class PowerMonitor private constructor(private val context: Context) {
         private const val KEY_PREV_OFF_DELAY = "prev_off_delay_ms"
         private const val KEY_PREV_THAW_DELAY = "prev_thaw_delay_ms"
         private const val KEY_LAST_DAEMON_TS = "last_daemon_power_ts"
+        private const val KEY_LAST_DAEMON_INGEST_WALL = "last_daemon_ingest_wall"
+        private const val KEY_LAST_CREDITED_TS = "last_credited_ts"
         private const val KEY_LAST_DAEMON_CHARGING = "last_daemon_charging"
         private const val KEY_LAST_DAEMON_SCREEN_ON = "last_daemon_screen_on"
         private const val KEY_LAST_LIVE_CHARGING = "last_live_charging"

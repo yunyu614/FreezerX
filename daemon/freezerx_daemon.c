@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -41,6 +42,9 @@
 #define STATUS_TMP_PATH   BASE_DIR "/status.json.tmp"
 #define STATUS_PATH       BASE_DIR "/status.json"
 #define POWER_LOG_PATH    BASE_DIR "/power_samples.csv"
+#define LOCK_PATH         BASE_DIR "/daemon.lock"
+#define FROZEN_LOG_TMP    BASE_DIR "/frozen_paths.txt.tmp"
+#define FROZEN_LOG_PATH   BASE_DIR "/frozen_paths.txt"
 
 #define HARD_MIN_OOM_ADJ 250
 #define MAX_MANAGED      1024
@@ -92,6 +96,7 @@ struct daemon_config {
     bool block_chain_wake;
     bool screen_off_deep_sleep;
     bool zram_reclaim;
+    bool allow_no_ebpf;
     int  bg_delay_ms;
     int  screen_off_delay_ms;
     int  temp_thaw_ms;
@@ -108,6 +113,7 @@ static struct daemon_config g_cfg = {
     .block_chain_wake = true,
     .screen_off_deep_sleep = true,
     .zram_reclaim = true,
+    .allow_no_ebpf = false,
     .bg_delay_ms = 3000,
     .screen_off_delay_ms = 1000,
     .temp_thaw_ms = 5000,
@@ -396,31 +402,32 @@ static bool is_screen_on(void)
     g_last_wakefulness_check = now;
 
     /* 1. Zero-fork fast path: read authoritative screen state written by PowerMonitorService
-     *    format: "<0|1> <app_pid>". Valid whenever the writer PID is still alive. */
-    char sbuf[64];
+     *    format: "<0|1> <app_pid> [wall_ms]". Valid whenever the writer PID is alive AND fresh (<60s). */
+    char sbuf[96];
     if (read_file_str(SCREEN_STATE_PATH, sbuf, sizeof(sbuf))) {
         int st = -1, writer_pid = -1;
-        if (sscanf(sbuf, "%d %d", &st, &writer_pid) == 2 &&
-            (st == 0 || st == 1) && writer_pid > 1 && kill(writer_pid, 0) == 0) {
+        long long ts_ms = 0;
+        int n = sscanf(sbuf, "%d %d %lld", &st, &writer_pid, &ts_ms);
+        bool fresh = (n < 3) || (ts_ms > 0 && (now_ms() - ts_ms) <= 60000);
+        if (n >= 2 && (st == 0 || st == 1) && writer_pid > 1 && fresh && kill(writer_pid, 0) == 0) {
             g_cached_screen_on = (st == 1);
             return g_cached_screen_on;
         }
     }
 
-    /* 2. Zero-fork sysfs backlight fallback (normalized by max_brightness).
-     *    NOTE: On high-bit OLED devices (4095/8191/16383) with AOD, brightness stays at ~1..8%
-     *    while Dozing! Only trust backlight directly when brightness == 0 or > 8% of max_brightness. */
+    /* 2. Zero-fork sysfs backlight fast-path for definitive screen-off (brightness == 0).
+     *    Avoid trusting low/medium brightness directly as ON because OLED AOD/Dozing varies widely. */
     bool sysfs_on = false;
     int sysfs_pct = 0;
     if (check_sysfs_backlight(&sysfs_on, &sysfs_pct)) {
-        if (!sysfs_on || sysfs_pct > 8) {
-            g_cached_screen_on = sysfs_on;
-            return g_cached_screen_on;
+        if (!sysfs_on) {
+            g_cached_screen_on = false;
+            return false;
         }
     }
 
-    /* 3. Rate-limited dumpsys power verification (handles AOD/Dozing accurately on vivo/OPPO/MTK) */
-    if (now - g_last_dumpsys_check >= 15000) {
+    /* 3. Rate-limited dumpsys power/display verification (handles AOD/Dozing accurately across all ROMs) */
+    if (now - g_last_dumpsys_check >= 10000) {
         g_last_dumpsys_check = now;
         FILE *fp = popen("dumpsys power 2>/dev/null | grep -m1 'mWakefulness='", "r");
         if (fp) {
@@ -437,6 +444,23 @@ static bool is_screen_on(void)
                 }
             } else {
                 pclose(fp);
+            }
+        }
+        FILE *dp = popen("dumpsys display 2>/dev/null | grep -m1 'mGlobalDisplayState='", "r");
+        if (dp) {
+            char line[256] = {0};
+            if (fgets(line, sizeof(line), dp)) {
+                pclose(dp);
+                if (strstr(line, "=ON")) {
+                    g_cached_screen_on = true;
+                    return true;
+                }
+                if (strstr(line, "=OFF") || strstr(line, "=DOZE")) {
+                    g_cached_screen_on = false;
+                    return false;
+                }
+            } else {
+                pclose(dp);
             }
         }
     }
@@ -465,7 +489,11 @@ static struct managed_uid *find_managed(int uid)
 
 static bool update_bpf_frozen(int pid, int uid, bool frozen)
 {
-    if (g_frozen_map_fd < 0) return true;
+    if (g_frozen_map_fd < 0) {
+        /* Fail-closed: never allow new freezes without eBPF wake protection unless explicitly enabled */
+        if (frozen && !g_cfg.allow_no_ebpf) return false;
+        return true;
+    }
     uint32_t k = (uint32_t)pid;
     if (frozen) {
         uint32_t v = (uint32_t)uid;
@@ -705,6 +733,7 @@ static void load_config(void)
         else if (strcmp(line, "block_chain_wake") == 0) g_cfg.block_chain_wake = atoi(val) != 0;
         else if (strcmp(line, "screen_off_deep_sleep") == 0) g_cfg.screen_off_deep_sleep = atoi(val) != 0;
         else if (strcmp(line, "zram_reclaim") == 0) g_cfg.zram_reclaim = atoi(val) != 0;
+        else if (strcmp(line, "allow_no_ebpf") == 0) g_cfg.allow_no_ebpf = atoi(val) != 0;
         else if (strcmp(line, "bg_delay_ms") == 0) g_cfg.bg_delay_ms = atoi(val);
         else if (strcmp(line, "screen_off_delay_ms") == 0) g_cfg.screen_off_delay_ms = atoi(val);
         else if (strcmp(line, "temp_thaw_ms") == 0) g_cfg.temp_thaw_ms = atoi(val);
@@ -750,7 +779,17 @@ static void load_managed_uids(void)
         count++;
     }
     fclose(f);
-    if (count > 1) qsort(next, (size_t)count, sizeof(struct managed_uid), cmp_managed_uid);
+    if (count > 1) {
+        qsort(next, (size_t)count, sizeof(struct managed_uid), cmp_managed_uid);
+        /* Deduplicate identical UIDs so status.json never emits duplicate entries */
+        int unique = 0;
+        for (int i = 0; i < count; i++) {
+            if (unique > 0 && next[i].uid == next[unique - 1].uid) continue;
+            if (unique != i) next[unique] = next[i];
+            unique++;
+        }
+        count = unique;
+    }
 
     /* Thaw any UIDs that were removed from managed_uids.txt before replacing g_uids */
     for (int i = 0; i < g_uid_count; i++) {
@@ -944,6 +983,49 @@ static void scan_cgroup_procs(void)
     prune_dead_bpf_pids();
 }
 
+static void persist_frozen_paths(void)
+{
+    FILE *f = fopen(FROZEN_LOG_TMP, "w");
+    if (!f) return;
+    int cnt = 0;
+    for (int i = 0; i < g_proc_count; i++) {
+        if (g_procs[i].frozen && g_procs[i].cg_path[0] != '\0') {
+            fprintf(f, "%s\n", g_procs[i].cg_path);
+            cnt++;
+        }
+    }
+    fclose(f);
+    if (cnt > 0) {
+        chmod(FROZEN_LOG_TMP, 0644);
+        rename(FROZEN_LOG_TMP, FROZEN_LOG_PATH);
+    } else {
+        unlink(FROZEN_LOG_TMP);
+        unlink(FROZEN_LOG_PATH);
+    }
+}
+
+static void thaw_persisted_frozen_paths(void)
+{
+    FILE *f = fopen(FROZEN_LOG_PATH, "r");
+    if (!f) return;
+    char path[384];
+    while (fgets(path, sizeof(path), f)) {
+        path[strcspn(path, "\r\n")] = '\0';
+        if (path[0] != '/') continue;
+        write_cgroup_freeze(path, false);
+    }
+    fclose(f);
+    unlink(FROZEN_LOG_PATH);
+}
+
+static bool is_manager_app_installed(void)
+{
+    struct stat st;
+    if (stat("/data/user/0/dev.freezerx.app", &st) == 0) return true;
+    if (stat("/data/data/dev.freezerx.app", &st) == 0) return true;
+    return false;
+}
+
 static void thaw_all_managed(void)
 {
     scan_cgroup_procs();
@@ -954,6 +1036,7 @@ static void thaw_all_managed(void)
         }
         update_bpf_frozen(g_procs[i].pid, g_procs[i].uid, false);
     }
+    thaw_persisted_frozen_paths();
     int64_t grace_until = mono_ms() + 60000;
     for (int i = 0; i < g_uid_count; i++) {
         g_uids[i].frozen_since_ms = 0;
@@ -1137,6 +1220,11 @@ static int64_t g_last_watchdog_launch = 0;
 
 static void check_service_watchdog(void)
 {
+    if (!is_manager_app_installed()) {
+        /* Manager app was uninstalled: thaw everything and stop daemon cleanly */
+        g_stop = 1;
+        return;
+    }
     if (!g_cfg.keep_service_alive) return;
     int app_pid = find_app_process_pid("dev.freezerx.app");
     if (app_pid > 0) {
@@ -1453,6 +1541,7 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
     fclose(out);
     chmod(STATUS_TMP_PATH, 0644);
     rename(STATUS_TMP_PATH, STATUS_PATH);
+    persist_frozen_paths();
 }
 
 int main(void)
@@ -1478,6 +1567,22 @@ int main(void)
 
     signal(SIGPIPE, SIG_IGN);
     mkdir(BASE_DIR, 0755);
+
+    /* Single-instance lock prevents dual-daemon split-brain */
+    int lock_fd = open(LOCK_PATH, O_CREAT | O_RDWR, 0644);
+    if (lock_fd >= 0) {
+        if (flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
+            close(lock_fd);
+            return 0;
+        }
+    }
+
+    /* Unconditionally thaw any cgroups left frozen by a previous killed/crashed daemon */
+    thaw_persisted_frozen_paths();
+    if (!is_manager_app_installed()) {
+        if (lock_fd >= 0) close(lock_fd);
+        return 0;
+    }
 
     init_ebpf();
     if (g_rb) {
@@ -1548,5 +1653,6 @@ int main(void)
     if (g_rb) ring_buffer__free(g_rb);
     if (g_bpf_link) bpf_link__destroy(g_bpf_link);
     if (g_bpf_obj) bpf_object__close(g_bpf_obj);
+    if (lock_fd >= 0) close(lock_fd);
     return 0;
 }

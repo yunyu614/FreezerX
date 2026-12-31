@@ -40,7 +40,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -161,8 +164,11 @@ object AppVisualCache {
     }
 
     private fun drawableToBitmap(drawable: Drawable, sizePx: Int): Bitmap {
-        if (drawable is BitmapDrawable && drawable.bitmap != null) {
-            return Bitmap.createScaledBitmap(drawable.bitmap, sizePx, sizePx, true)
+        if (drawable is BitmapDrawable) {
+            val src = drawable.bitmap
+            if (src != null && !src.isRecycled && src.config != Bitmap.Config.HARDWARE && src.width > 0 && src.height > 0) {
+                return Bitmap.createScaledBitmap(src, sizePx, sizePx, true)
+            }
         }
         val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -458,8 +464,31 @@ fun AppRoot(
 
     LaunchedEffect(appReloadEpoch) {
         UpdateChecker.check(context, force = false).onSuccess { info ->
-            if (info != null) availableUpdate = info
+            if (info != null) {
+                availableUpdate = info
+                showUpdateDialog = true
+            }
         }
+    }
+
+    // Automatically check for new versions whenever the app returns to foreground and show changelog dialog
+    val foregroundUpdateScope = rememberCoroutineScope()
+    DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                licenseManager.refreshState()
+                foregroundUpdateScope.launch {
+                    UpdateChecker.check(context, force = false).onSuccess { info ->
+                        if (info != null) {
+                            availableUpdate = info
+                            showUpdateDialog = true
+                        }
+                    }
+                }
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(onboardingDone, rootEnv.rootProvider, rootEnv.helperVersionCode) {
@@ -891,7 +920,15 @@ fun AppRoot(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.secondaryContent,
                             )
-                            Text(upd.changelog, style = MaterialTheme.typography.bodyMedium)
+                            Text("更新内容", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 240.dp)
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                Text(upd.changelog, style = MaterialTheme.typography.bodyMedium)
+                            }
                             if (dlActive) {
                                 val pct = if (dlTotal > 0L) ((dlBytes * 100f) / dlTotal).coerceIn(0f, 100f) else 0f
                                 androidx.compose.material3.LinearProgressIndicator(

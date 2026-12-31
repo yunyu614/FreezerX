@@ -116,7 +116,16 @@ const val AUTHOR_QQ = "13928487"
 const val GITHUB_URL = "https://github.com/yunyu614/FreezerX"
 const val AFDIAN_URL = "https://afdian.com/a/liancan"
 const val BACKDROP_URL = "https://github.com/Kyant0/AndroidLiquidGlass"
-const val APP_VERSION = "2.1.4"
+val APP_VERSION: String = dev.freezerx.app.BuildConfig.VERSION_NAME
+
+private val CURRENT_VERSION_CHANGELOG = """
+v2.2.1 更新内容：
+• 修复部分机型亮屏/待机时长不准：屏态增加超时校验与框架层验证，防 AOD 误判；重启防双计、Deep Doze 兜底回填、15s 拔线防抖，Android 14+ 支持系统原生循环次数读取
+• 修复首页「内存占用 Top 10」点开闪退：列表去重、稳定 Key 与弹窗高度约束加固
+• 新增前台自动检测新版本并弹窗展示完整更新内容，关于页新增「更新内容」专栏
+• 守护进程与安全加固：单实例锁、异常重启/卸载前自动全量解冻、无 eBPF 时默认安全保护、隐藏包名 Root 管理器防误冻
+• 清理历史遗留 Xposed/engine/kernel 死代码模块，包体更纯净；同步最新开机保活模块与带 BTF 的 eBPF 资产
+""".trimIndent()
 private const val SITE_HOME_URL = "https://liancan.top"
 private const val SITE_PROJECT_URL = "https://freezerx.liancan.top"
 private const val COOLAPK_URL = "https://www.coolapk.com/u/39429613"
@@ -379,7 +388,7 @@ internal fun FreezerModalSheet(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(if (fullHeight) Modifier.weight(1f) else Modifier),
+                        .then(if (fullHeight) Modifier.weight(1f) else Modifier.weight(1f, fill = false)),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = if (footer != null) 12.dp else 28.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     content = content,
@@ -1589,6 +1598,23 @@ fun AboutSheet(visible: Boolean, onDismiss: () -> Unit) {
                         ) { Text("浏览器", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                     }
                 }
+            }
+        }
+
+        // Card 1.5: Dedicated Changelog Card
+        item {
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("更新内容", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = palette.content, modifier = Modifier.weight(1f))
+                    Text("v$APP_VERSION", style = MaterialTheme.typography.labelSmall, color = palette.accent, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    CURRENT_VERSION_CHANGELOG,
+                    style = MaterialTheme.typography.bodySmall,
+                    lineHeight = 20.sp,
+                    color = palette.secondaryContent,
+                )
             }
         }
 

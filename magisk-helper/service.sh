@@ -1,7 +1,6 @@
 #!/system/bin/sh
-# Wait until Android boot completes, then launch freezerx-daemon so freezing and power curve
-# sampling run continuously even before the management app is opened.
-# Compatible with Magisk (Official/Alpha/Kitsune), KernelSU (Official/Next/SukiSU/Zayu/MKSU/RKSU), and APatch.
+# Wait until Android boot completes, then launch freezerx-daemon with a lightweight watchdog.
+# Automatically thaws leftover frozen cgroups on unexpected daemon death or app uninstall.
 
 export PATH="/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:/sbin:/system/bin:/system/xbin:/vendor/bin:${PATH}"
 
@@ -14,6 +13,19 @@ sleep 3
 
 DIR=/data/adb/freezerx
 mkdir -p "$DIR"
+
+thaw_persisted() {
+  if [ -f "$DIR/frozen_paths.txt" ]; then
+    while IFS= read -r cg; do
+      [ -n "$cg" ] && [ -w "$cg/cgroup.freeze" ] && echo 0 > "$cg/cgroup.freeze" 2>/dev/null
+    done < "$DIR/frozen_paths.txt"
+    rm -f "$DIR/frozen_paths.txt"
+  fi
+}
+
+is_app_installed() {
+  [ -d /data/user/0/dev.freezerx.app ] || [ -d /data/data/dev.freezerx.app ]
+}
 
 is_daemon_running() {
   if command -v pidof >/dev/null 2>&1; then
@@ -28,20 +40,45 @@ is_daemon_running() {
   return 1
 }
 
+start_daemon() {
+  chmod 0755 "$DIR/freezerx-daemon" 2>/dev/null
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "$DIR/freezerx-daemon" </dev/null >"$DIR/daemon.log" 2>&1 &
+  elif command -v nohup >/dev/null 2>&1; then
+    nohup "$DIR/freezerx-daemon" </dev/null >"$DIR/daemon.log" 2>&1 &
+  else
+    "$DIR/freezerx-daemon" </dev/null >"$DIR/daemon.log" 2>&1 &
+  fi
+}
+
+if ! is_app_installed; then
+  thaw_persisted
+  exit 0
+fi
+
 # Re-apply Doze / background keep-alive exemptions on boot so strict Chinese OEMs don't kill the service
 dumpsys deviceidle whitelist +dev.freezerx.app >/dev/null 2>&1 || true
 cmd appops set dev.freezerx.app RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true
 cmd appops set dev.freezerx.app RUN_IN_BACKGROUND allow >/dev/null 2>&1 || true
 
-if [ -f "$DIR/freezerx-daemon" ]; then
-  chmod 0755 "$DIR/freezerx-daemon" 2>/dev/null
-  if ! is_daemon_running; then
-    if command -v setsid >/dev/null 2>&1; then
-      setsid "$DIR/freezerx-daemon" </dev/null >"$DIR/daemon.log" 2>&1 &
-    elif command -v nohup >/dev/null 2>&1; then
-      nohup "$DIR/freezerx-daemon" </dev/null >"$DIR/daemon.log" 2>&1 &
-    else
-      "$DIR/freezerx-daemon" </dev/null >"$DIR/daemon.log" 2>&1 &
-    fi
-  fi
+if [ -f "$DIR/freezerx-daemon" ] && ! is_daemon_running; then
+  thaw_persisted
+  start_daemon
 fi
+
+# Lightweight background watchdog: recover from unexpected SIGKILL/OOM and stop if app is uninstalled
+(
+  while true; do
+    sleep 60
+    if ! is_app_installed; then
+      pkill -TERM -f freezerx-daemon 2>/dev/null || true
+      sleep 1
+      thaw_persisted
+      exit 0
+    fi
+    if [ -f "$DIR/freezerx-daemon" ] && ! is_daemon_running; then
+      thaw_persisted
+      start_daemon
+    fi
+  done
+) </dev/null >/dev/null 2>&1 &

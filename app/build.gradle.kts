@@ -24,8 +24,8 @@ android {
         applicationId = "dev.freezerx.app"
         minSdk = 31
         targetSdk = 36
-        versionCode = 215
-        versionName = "2.1.5"
+        versionCode = 221
+        versionName = "2.2.1"
     }
 
     val envKeystorePath = providers.environmentVariable("FREEZERX_KEYSTORE_PATH").orNull
@@ -85,9 +85,6 @@ kotlin {
 
 dependencies {
     implementation(project(":common"))
-    implementation(project(":engine"))
-    implementation(project(":xposed"))
-    implementation(project(":kernel"))
 
     // Kyant0 AndroidLiquidGlass (Backdrop 2.0.2) + Continuous Rounded Corners (Capsule)
     implementation("io.github.kyant0:backdrop:2.0.2")
@@ -101,8 +98,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
     implementation("androidx.core:core-ktx:1.19.1")
-
-    compileOnly("de.robv.android.xposed:api:82")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

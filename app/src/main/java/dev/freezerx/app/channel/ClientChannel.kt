@@ -182,8 +182,26 @@ class ClientChannel private constructor(private val context: Context) {
         return saved
     }
 
-    fun importConfig(text: String): Result<ModuleConfig> = store.import(text).also { result ->
-        if (result.isSuccess) send(ControlCommand(CommandType.CONFIG_CHANGED))
+    fun importConfig(text: String): Result<ModuleConfig> {
+        val cfg = ConfigCodec.decode(text).getOrElse { return Result.failure(it) }
+        val hasPro = dev.freezerx.app.license.LicenseManager.get(context).state.value.hasProAccess
+        val sanitized = if (hasPro) {
+            cfg
+        } else {
+            // Free tier: clamp Pro-only fine-tuning delays to standard preset defaults
+            val cur = store.current().global
+            cfg.copy(
+                global = cfg.global.copy(
+                    backgroundDelayMs = cur.backgroundDelayMs,
+                    screenOffDelayMs = cur.screenOffDelayMs,
+                    tempThawMs = cur.tempThawMs,
+                ),
+            )
+        }
+        val finalJson = ConfigCodec.encode(sanitized)
+        return store.import(finalJson).also { result ->
+            if (result.isSuccess) send(ControlCommand(CommandType.CONFIG_CHANGED))
+        }
     }
 
     fun exportConfig(): String = ConfigCodec.encode(store.current())
