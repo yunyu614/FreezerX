@@ -110,6 +110,17 @@ class RootFreezerController private constructor(private val context: Context) {
     private val _dualAppSync = MutableStateFlow(prefs.getBoolean(KEY_DUAL_APP_SYNC, true))
     val dualAppSync: StateFlow<Boolean> = _dualAppSync.asStateFlow()
 
+    private val _gameFocusEnabled = MutableStateFlow(prefs.getBoolean(KEY_GAME_FOCUS_ENABLED, false))
+    val gameFocusEnabled: StateFlow<Boolean> = _gameFocusEnabled.asStateFlow()
+
+    private val _gameFocusPackages = MutableStateFlow(
+        prefs.getStringSet(KEY_GAME_FOCUS_PKGS, emptySet())?.toSet().orEmpty(),
+    )
+    val gameFocusPackages: StateFlow<Set<String>> = _gameFocusPackages.asStateFlow()
+
+    private val _gameFocusActive = MutableStateFlow(false)
+    val gameFocusActive: StateFlow<Boolean> = _gameFocusActive.asStateFlow()
+
     private val _blockedWakesToday = MutableStateFlow(0L)
     val blockedWakesToday: StateFlow<Long> = _blockedWakesToday.asStateFlow()
 
@@ -288,6 +299,63 @@ class RootFreezerController private constructor(private val context: Context) {
         hasScannedDualOnce = false
         lastDualScanAt = 0L
         lastConfigSyncAt = 0L
+    }
+
+    fun setGameFocusEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_GAME_FOCUS_ENABLED, enabled).apply()
+        _gameFocusEnabled.value = enabled
+        if (!enabled) _gameFocusActive.value = false
+    }
+
+    fun toggleGameFocusPackage(packageName: String) {
+        val cur = _gameFocusPackages.value
+        val next = if (packageName in cur) cur - packageName else cur + packageName
+        prefs.edit().putStringSet(KEY_GAME_FOCUS_PKGS, next).apply()
+        _gameFocusPackages.value = next
+    }
+
+    fun detectInstalledGamePackages(): List<String> = runCatching {
+        pm.getInstalledApplications(0)
+            .filter { info ->
+                (info.flags and ApplicationInfo.FLAG_SYSTEM) == 0 &&
+                    info.category == ApplicationInfo.CATEGORY_GAME
+            }
+            .map { it.packageName }
+            .sorted()
+    }.getOrDefault(emptyList())
+
+    private fun isGameTarget(pkg: String?): Boolean {
+        if (pkg.isNullOrBlank()) return false
+        val custom = _gameFocusPackages.value
+        if (custom.isNotEmpty()) return pkg in custom
+        return runCatching {
+            val info = pm.getApplicationInfo(pkg, 0)
+            (info.flags and ApplicationInfo.FLAG_SYSTEM) == 0 && info.category == ApplicationInfo.CATEGORY_GAME
+        }.getOrDefault(false)
+    }
+
+    /** Immediately freezes all non-exempt, non-foreground managed background apps (used by Game Focus Mode & App Shortcuts). */
+    fun freezeAllBackgroundNow(excludePkg: String? = null) {
+        if (!hasRoot) return
+        Thread({
+            val snap = ClientChannel.get().snapshot.value ?: return@Thread
+            val protectedSet = protectedRolePackages()
+            val fgPkg = excludePkg ?: lastFgPkg
+            var count = 0
+            val cmds = StringBuilder()
+            for (app in snap.apps) {
+                if (app.state == EngineState.FROZEN || app.state == EngineState.EXEMPTED) continue
+                if (app.packageName == fgPkg || app.packageName == context.packageName) continue
+                if (app.packageName in protectedSet || isCoreProtected(app.packageName)) continue
+                cmds.append("FREEZE ").append(app.uid).append('\n')
+                count++
+            }
+            if (count > 0) {
+                val safe = cmds.toString().replace("'", "")
+                execRoot("printf '%s' '$safe' >> /data/adb/freezerx/cmd.txt 2>/dev/null")
+                addLog(LogLevel.INFO, "freeze", "已触发一键后台冻结（目标 $count 个应用）")
+            }
+        }, "freezerx-freeze-all-bg").apply { isDaemon = true; start() }
     }
 
     fun syncConfigNow() {
@@ -1207,6 +1275,17 @@ class RootFreezerController private constructor(private val context: Context) {
                 .getOrNull()?.let { fgPkg ->
                     lastFgPkg = fgPkg
                     lastFgPollAt = System.currentTimeMillis()
+                    if (_gameFocusEnabled.value) {
+                        val inGame = isGameTarget(fgPkg)
+                        if (inGame && !_gameFocusActive.value) {
+                            _gameFocusActive.value = true
+                            addLog(LogLevel.INFO, "game", "游戏专注模式已激活 ($fgPkg)：立即冻结其余后台释放内存")
+                            freezeAllBackgroundNow(excludePkg = fgPkg)
+                        } else if (!inGame && _gameFocusActive.value) {
+                            _gameFocusActive.value = false
+                            addLog(LogLevel.INFO, "game", "已退出游戏专注模式，恢复常规智能托管")
+                        }
+                    }
                 }
         }
         ebpfAttached = ebpf
@@ -1453,8 +1532,8 @@ class RootFreezerController private constructor(private val context: Context) {
     }
 
     companion object {
-        const val BUNDLED_HELPER_VERSION_CODE = 221
-        const val BUNDLED_HELPER_VERSION_NAME = "2.0.0"
+        const val BUNDLED_HELPER_VERSION_CODE = 230
+        const val BUNDLED_HELPER_VERSION_NAME = "2.3.0"
 
         private const val KEY_CHARGING_RELAX = "charging_relax_v2"
         private const val KEY_DRY_RUN = "dry_run_mode"
@@ -1700,6 +1779,8 @@ class RootFreezerController private constructor(private val context: Context) {
         private const val KEY_SCREEN_OFF_DEEP_SLEEP = "screen_off_deep_sleep"
         private const val KEY_ZRAM_RECLAIM = "zram_reclaim"
         private const val KEY_DUAL_APP_SYNC = "dual_app_sync"
+        private const val KEY_GAME_FOCUS_ENABLED = "game_focus_enabled"
+        private const val KEY_GAME_FOCUS_PKGS = "game_focus_pkgs"
 
         val CORE_SYSTEM_PREFIXES = listOf(
             "com.android.providers.",

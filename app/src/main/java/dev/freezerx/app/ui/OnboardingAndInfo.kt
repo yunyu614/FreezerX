@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -119,12 +120,12 @@ const val BACKDROP_URL = "https://github.com/Kyant0/AndroidLiquidGlass"
 val APP_VERSION: String = dev.freezerx.app.BuildConfig.VERSION_NAME
 
 private val CURRENT_VERSION_CHANGELOG = """
-v2.2.1 更新内容：
-• 修复部分机型亮屏/待机时长不准：屏态增加超时校验与框架层验证，防 AOD 误判；重启防双计、Deep Doze 兜底回填、15s 拔线防抖，Android 14+ 支持系统原生循环次数读取
-• 修复首页「内存占用 Top 10」点开闪退：列表去重、稳定 Key 与弹窗高度约束加固
-• 新增前台自动检测新版本并弹窗展示完整更新内容，关于页新增「更新内容」专栏
-• 守护进程与安全加固：单实例锁、异常重启/卸载前自动全量解冻、无 eBPF 时默认安全保护、隐藏包名 Root 管理器防误冻
-• 清理历史遗留 Xposed/engine/kernel 死代码模块，包体更纯净；同步最新开机保活模块与带 BTF 的 eBPF 资产
+v2.3.0 更新内容：
+• 修复「内存占用 Top 10」下拉抽搐与弹窗顶栏重叠状态栏问题，打开后锁定列表排序防跳动
+• 新增「息屏偷跑榜 + 链式唤醒图谱」：清晰展示夜间/息屏耗电与应用间谁拉起了谁，支持一键隔离唤醒源
+• 新增「游戏专注模式」：指定游戏进入前台后自动冻结其余非白名单后台并触发冷页回收，退出自动恢复
+• 新增「App 快捷方式 + 极简桌面微件」：长按图标一键冻/解冻/切极致，桌面实时查看已冻数与功耗
+• 激活通道升级为 ¥9.90 并支持云端动态价格与收款码，同步更新新手引导与使用教程
 """.trimIndent()
 private const val SITE_HOME_URL = "https://liancan.top"
 private const val SITE_PROJECT_URL = "https://freezerx.liancan.top"
@@ -347,10 +348,9 @@ internal fun FreezerModalSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        sheetGesturesEnabled = !disableDragToDismiss,
-        dragHandle = if (disableDragToDismiss) null else {
-            { androidx.compose.material3.BottomSheetDefaults.DragHandle() }
-        },
+        modifier = Modifier.statusBarsPadding(),
+        sheetGesturesEnabled = false,
+        dragHandle = null,
         containerColor = if (dark) Color(0xFF16181D) else Color(0xFFF4F5F8),
         contentColor = palette.content,
         shape = ContinuousRoundedRectangle(28.dp),
@@ -358,7 +358,7 @@ internal fun FreezerModalSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (fullHeight) Modifier.fillMaxHeight(0.92f) else Modifier)
+                .then(if (fullHeight) Modifier.fillMaxHeight(0.88f) else Modifier)
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
@@ -368,7 +368,7 @@ internal fun FreezerModalSheet(
                     .padding(
                         start = 20.dp,
                         end = 12.dp,
-                        top = if (disableDragToDismiss) 16.dp else 0.dp,
+                        top = 14.dp,
                         bottom = 10.dp,
                     ),
                 verticalAlignment = Alignment.CenterVertically,
@@ -607,6 +607,19 @@ fun OnboardingFlow(
                                 subtitle = "仅放行 :MSF 通道，退后台冻结冗余子进程",
                                 checked = qqSpecial,
                                 onCheckedChange = { qqSpecial = it },
+                            )
+                        }
+
+                        LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp) {
+                            Text("v2.3.0 新功能速览", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "• 游戏专注模式：偏好页勾选游戏后，进游戏自动冻结其余后台释放内存\n" +
+                                    "• 息屏偷跑榜与唤醒图谱：能效页一键定位夜间偷跑与链式互拉源头\n" +
+                                    "• 桌面微件与长按快捷方式：桌面直看功耗与已冻数，一键冻结/解冻",
+                                style = MaterialTheme.typography.bodySmall,
+                                lineHeight = 19.sp,
+                                color = palette.secondaryContent,
                             )
                         }
 
@@ -933,10 +946,14 @@ fun TutorialBottomSheet(visible: Boolean, onDismiss: () -> Unit) {
                 "• 在「偏好 → 监控、通知栏与微胶囊」开启。支持单独开微胶囊而不挂常驻通知栏，后台照常实时同步功耗、温度与已冻数。\n" +
                 "• 默认全屏横屏自动隐藏、切回竖屏瞬时恢复，且低于系统触控遮挡阈值不拦截弹窗点击；支持 ≥42°C 红 / ≥6W 橙预警。\n" +
                 "• 双电芯串联快充机型若亮屏功耗偏小一半，开启「双电芯校准 ×2」；系统自动识别 80% 旁路充电状态。"),
-            "deep_power" to ("能效中心与深度省电引擎怎么看？" to
+            "deep_power" to ("能效中心、息屏偷跑榜与链式唤醒图谱" to
                 "• 偏好页「场景联动与安全保护」可独立开关：eBPF 互拉拦截、息屏深度低耗、ZRAM 冷页回写、≥40°C 高温控温及移动数据收紧。\n" +
-                "• 唤醒榜：点开任意应用可查看唤醒来源与次数，并一键设为「严格隔离」。\n" +
-                "• 周期与趋势：支持夜间 Deep Doze 完整息屏统计；7 日趋势对比每日亮/息屏均耗，历史周期保留 30 天应用明细与 48 小时逐点曲线。"),
+                "• 息屏偷跑与唤醒图谱：能效页「唤醒榜」顶部展示息屏平均功耗、待机时长与高频链式唤醒关系（谁拉起了谁），支持一键将源头应用设为「严格隔离」。\n" +
+                "• 周期与趋势：支持跨 ROM 夜间 Deep Doze 完整息屏统计与 15 秒拔线防抖；7 日趋势对比每日亮/息屏均耗，历史周期保留近 30 个周期明细。"),
+            "game_widget" to ("游戏专注模式、桌面微件与快捷方式" to
+                "• 游戏专注模式：在「偏好 → 场景联动与安全保护 → 游戏专注模式」勾选游戏，进入游戏瞬间自动冻结其余非白名单后台并触发 ZRAM 冷页回收，退出自动恢复。\n" +
+                "• 桌面微件：在桌面长按空白处添加「FreezerX 实时状态」微件，直接查看已冻数、实时功耗与亮/息屏时长。\n" +
+                "• 长按快捷方式：长按桌面 FreezerX 图标可一键执行「冻结全部后台」「一键全部解冻」或「切换极致省电」。"),
             "free_vs_pro" to ("免费版与 Pro 的功能区别" to
                 "• 永久免费：原生 eBPF 冻结引擎、双开分身独立策略、互拉拦截/息屏低耗/ZRAM 回写/高温控温、三大省电方案、基础微胶囊、实时功耗图表、近 3 天历史周期、本地 JSON 导入导出。\n" +
                 "• Pro 专属（新设备 7 天试用）：微信/QQ 保通知专项、云端一键推荐、高级微调、低电量/夜间/流量自动切极致、唤醒溯源明细、7 日趋势、完整 30 天历史周期、微胶囊进阶定制、6 款液态玻璃壁纸；云端 3 日备份为正式 Pro 专属。"),
@@ -1011,8 +1028,8 @@ fun TutorialBottomSheet(visible: Boolean, onDismiss: () -> Unit) {
     }
 }
 
-private fun saveAlipayQrToGallery(context: Context): Boolean = runCatching {
-    val bmp = BitmapFactory.decodeResource(context.resources, R.drawable.alipay_qr_5) ?: return false
+private fun saveAlipayQrToGallery(context: Context, customBitmap: android.graphics.Bitmap? = null): Boolean = runCatching {
+    val bmp = customBitmap ?: BitmapFactory.decodeResource(context.resources, R.drawable.alipay_qr_5) ?: return false
     val values = ContentValues().apply {
         put(MediaStore.Images.Media.DISPLAY_NAME, "FreezerX_Alipay_QR_5yuan.png")
         put(MediaStore.Images.Media.MIME_TYPE, "image/png")
@@ -1050,11 +1067,32 @@ fun ActivationSheet(
     var feedback by remember { mutableStateOf<String?>(null) }
     var expandAlipay by rememberSaveable { mutableStateOf(false) }
     var confirmUnbind by remember { mutableStateOf(false) }
+    var payConfig by remember { mutableStateOf(dev.freezerx.app.license.PayConfig()) }
+    var remoteQrBitmap by remember { mutableStateOf<Bitmap?>(null) }
     val displayLicenseCode = licenseState.licenseId.takeIf { licenseState.isPro && it.isNotBlank() }
         ?: orderStatus?.issuedCode.orEmpty()
 
-    // Silently check pending manual Alipay order when opening the sheet while not Pro
+    // Fetch dynamic cloud price & QR (falls back to built-in ¥9.90) + check pending order
     LaunchedEffect(visible, licenseState.isPro) {
+        if (visible) {
+            val cfg = licenseManager.fetchDynamicPayConfig()
+            payConfig = cfg
+            if (cfg.qrUrl.startsWith("https://")) {
+                remoteQrBitmap = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val conn = (java.net.URL(cfg.qrUrl).openConnection() as java.net.HttpURLConnection).apply {
+                            connectTimeout = 5_000
+                            readTimeout = 5_000
+                        }
+                        val bmp = if (conn.responseCode in 200..299) {
+                            conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                        } else null
+                        conn.disconnect()
+                        bmp
+                    }.getOrNull()
+                }
+            }
+        }
         if (visible && !licenseState.isPro) {
             licenseManager.checkOrderStatus().onSuccess { st ->
                 if (st.found) {
@@ -1274,7 +1312,7 @@ fun ActivationSheet(
                                     color = palette.content,
                                 )
                                 Text(
-                                    if (licenseState.isPro) "已激活" else "¥5 永久",
+                                    if (licenseState.isPro) "已激活" else payConfig.priceTag,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (licenseState.isPro) palette.success else palette.accent,
                                     fontWeight = FontWeight.Bold,
@@ -1297,8 +1335,9 @@ fun ActivationSheet(
                             HorizontalDivider(color = palette.separator)
                             Text(
                                 "1. 先复制本机设备码（${licenseState.deviceCode}），保存下方收款码。\n" +
-                                    "2. 支付宝扫码打赏 ¥5.00，付款时务必在「添加备注」粘贴本机设备码，用于双重核验防冒领。\n" +
-                                    "3. 付款后填写支付宝订单号（后 6 位即可）提交申请，核实通过后本机将自动解锁 Pro 并下发专属激活码。",
+                                    "2. 支付宝扫码打赏 ${payConfig.priceText}，付款时务必在「添加备注」粘贴本机设备码，用于双重核验防冒领。\n" +
+                                    "3. 付款后填写支付宝订单号（后 6 位即可）提交申请，核实通过后本机将自动解锁 Pro 并下发专属激活码。" +
+                                    if (payConfig.notice.isNotBlank()) "\n\n说明：${payConfig.notice}" else "",
                                 style = MaterialTheme.typography.bodySmall,
                                 lineHeight = 20.sp,
                                 color = palette.secondaryContent,
@@ -1313,15 +1352,28 @@ fun ActivationSheet(
                                     color = Color.White,
                                     border = BorderStroke(1.dp, palette.separator),
                                 ) {
-                                    Image(
-                                        painter = painterResource(id = R.drawable.alipay_qr_5),
-                                        contentDescription = "支付宝打赏收款码 ¥5.00",
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier
-                                            .width(188.dp)
-                                            .padding(10.dp)
-                                            .clip(RoundedCornerShape(10.dp)),
-                                    )
+                                    val dynQr = remoteQrBitmap
+                                    if (dynQr != null) {
+                                        Image(
+                                            bitmap = dynQr.asImageBitmap(),
+                                            contentDescription = "支付宝打赏收款码 ${payConfig.priceText}",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .width(188.dp)
+                                                .padding(10.dp)
+                                                .clip(RoundedCornerShape(10.dp)),
+                                        )
+                                    } else {
+                                        Image(
+                                            painter = painterResource(id = R.drawable.alipay_qr_5),
+                                            contentDescription = "支付宝打赏收款码 ${payConfig.priceText}",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .width(188.dp)
+                                                .padding(10.dp)
+                                                .clip(RoundedCornerShape(10.dp)),
+                                        )
+                                    }
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1340,7 +1392,7 @@ fun ActivationSheet(
                                         compact = true,
                                         onClick = {
                                             scope.launch {
-                                                val ok = withContext(Dispatchers.IO) { saveAlipayQrToGallery(context) }
+                                                val ok = withContext(Dispatchers.IO) { saveAlipayQrToGallery(context, remoteQrBitmap) }
                                                 orderFeedback = if (ok) {
                                                     "收款码已保存到相册（Pictures/FreezerX），请打开支付宝扫一扫选取"
                                                 } else {

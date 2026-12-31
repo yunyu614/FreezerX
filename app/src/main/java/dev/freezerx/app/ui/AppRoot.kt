@@ -311,6 +311,7 @@ class MainActivity : ComponentActivity() {
         if (OnboardingPrefs.isCompleted(this)) {
             rootController.startAsync()
         }
+        handleShortcutIntent(intent, rootController)
         if (monitor.state.value.notificationEnabled || monitor.state.value.overlayEnabled) {
             runCatching { PowerMonitorService.start(this) }
         }
@@ -319,6 +320,29 @@ class MainActivity : ComponentActivity() {
             val wallpaperPreset by appearanceStore.wallpaper.collectAsStateWithLifecycle()
             FreezerXTheme(appearanceMode, wallpaperPreset) {
                 AppRoot(appListSource, monitor, rootController, appearanceStore, appearanceMode, wallpaperPreset)
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShortcutIntent(intent, RootFreezerController.get(this))
+    }
+
+    private fun handleShortcutIntent(intent: Intent?, rootController: RootFreezerController) {
+        when (intent?.action) {
+            "dev.freezerx.app.ACTION_SHORTCUT_FREEZE_BG" -> {
+                rootController.freezeAllBackgroundNow()
+                Toast.makeText(this, "正在冻结全部非白名单后台", Toast.LENGTH_SHORT).show()
+            }
+            "dev.freezerx.app.ACTION_SHORTCUT_THAW_ALL" -> {
+                rootController.thawAll()
+                Toast.makeText(this, "已触发一键全部解冻", Toast.LENGTH_SHORT).show()
+            }
+            "dev.freezerx.app.ACTION_SHORTCUT_EXTREME" -> {
+                ClientChannel.get().updateConfig { it.copy(global = dev.freezerx.common.config.GlobalPreset.EXTREME.applyTo(it.global)) }
+                Toast.makeText(this, "已切换为「极致续航」省电方案", Toast.LENGTH_SHORT).show()
             }
         }
     }

@@ -254,14 +254,40 @@ fun OverviewScreen(
         }
     }
 
-    val topMemApps = remember(snapshot, showMemTopSheet) {
+    var pinnedTopKeys by remember { mutableStateOf<List<Pair<Int, String>>>(emptyList()) }
+    LaunchedEffect(showMemTopSheet) {
+        if (showMemTopSheet) {
+            pinnedTopKeys = snapshot?.apps.orEmpty()
+                .distinctBy { it.uid to it.packageName }
+                .map { app -> app to app.processes.sumOf { it.rssKb.coerceAtLeast(0L) } }
+                .filter { it.second > 0L }
+                .sortedByDescending { it.second }
+                .take(10)
+                .map { it.first.uid to it.first.packageName }
+        } else {
+            pinnedTopKeys = emptyList()
+        }
+    }
+
+    val topMemApps = remember(snapshot, showMemTopSheet, pinnedTopKeys) {
         if (!showMemTopSheet) emptyList()
-        else snapshot?.apps.orEmpty()
-            .distinctBy { it.uid to it.packageName }
-            .map { app -> app to app.processes.sumOf { it.rssKb.coerceAtLeast(0L) } }
-            .filter { it.second > 0L }
-            .sortedByDescending { it.second }
-            .take(10)
+        else {
+            val appMap = snapshot?.apps.orEmpty()
+                .distinctBy { it.uid to it.packageName }
+                .associateBy { it.uid to it.packageName }
+            if (pinnedTopKeys.isNotEmpty()) {
+                pinnedTopKeys.mapNotNull { key ->
+                    val app = appMap[key] ?: return@mapNotNull null
+                    app to app.processes.sumOf { it.rssKb.coerceAtLeast(0L) }
+                }
+            } else {
+                appMap.values
+                    .map { app -> app to app.processes.sumOf { it.rssKb.coerceAtLeast(0L) } }
+                    .filter { it.second > 0L }
+                    .sortedByDescending { it.second }
+                    .take(10)
+            }
+        }
     }
 
     val overviewCtx = androidx.compose.ui.platform.LocalContext.current

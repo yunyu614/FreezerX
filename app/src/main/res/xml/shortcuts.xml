@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="freeze_bg"
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_snowflake"
+        android:shortcutShortLabel="@string/shortcut_freeze_bg"
+        android:shortcutLongLabel="@string/shortcut_freeze_bg">
+        <intent
+            android:action="dev.freezerx.app.ACTION_SHORTCUT_FREEZE_BG"
+            android:targetPackage="dev.freezerx.app"
+            android:targetClass="dev.freezerx.app.ui.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="thaw_all"
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_snowflake"
+        android:shortcutShortLabel="@string/shortcut_thaw_all"
+        android:shortcutLongLabel="@string/shortcut_thaw_all">
+        <intent
+            android:action="dev.freezerx.app.ACTION_SHORTCUT_THAW_ALL"
+            android:targetPackage="dev.freezerx.app"
+            android:targetClass="dev.freezerx.app.ui.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="extreme_preset"
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_snowflake"
+        android:shortcutShortLabel="@string/shortcut_extreme"
+        android:shortcutLongLabel="@string/shortcut_extreme">
+        <intent
+            android:action="dev.freezerx.app.ACTION_SHORTCUT_EXTREME"
+            android:targetPackage="dev.freezerx.app"
+            android:targetClass="dev.freezerx.app.ui.MainActivity" />
+    </shortcut>
+</shortcuts>

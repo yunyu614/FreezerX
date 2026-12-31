@@ -30,6 +30,13 @@ data class CloudBackupEntry(
     val bytes: Int,
 )
 
+data class PayConfig(
+    val priceText: String = "¥9.90",
+    val priceTag: String = "¥9.9 永久",
+    val qrUrl: String = "",
+    val notice: String = "",
+)
+
 data class LicenseState(
     val isPro: Boolean = false,
     val tier: String = "免费版",
@@ -271,6 +278,8 @@ class LicenseManager private constructor(private val context: Context) {
                 put("legacyDeviceCode", legacyDeviceCode)
                 put("orderRef", cleanRef)
                 put("contact", contact.trim())
+                put("priceVersion", CURRENT_PRICE_VERSION)
+                put("appVersion", dev.freezerx.app.BuildConfig.VERSION_NAME)
             }
             val (status, respText) = postJson("/api/order/submit", body)
             val json = parseJsonSafe(respText)
@@ -289,6 +298,32 @@ class LicenseManager private constructor(private val context: Context) {
                 "订单 #$orderId 已提交！作者核实收款后会绑定本机并下发激活码，稍后点「查询审核状态」即可自动解锁。"
             }
         }
+    }
+
+    /**
+     * Fetches dynamic payment price & QR metadata from cloud (`https://freezerx.liancan.top/pay.json`),
+     * falling back cleanly to the built-in ¥9.90 config when offline.
+     */
+    suspend fun fetchDynamicPayConfig(): PayConfig = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = (URL(DYNAMIC_PAY_CONFIG_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5_000
+                readTimeout = 5_000
+                setRequestProperty("Accept", "application/json")
+            }
+            val code = conn.responseCode
+            val text = if (code in 200..299) conn.inputStream.bufferedReader().use { it.readText() } else ""
+            conn.disconnect()
+            if (text.isBlank()) return@runCatching PayConfig()
+            val j = JSONObject(text)
+            PayConfig(
+                priceText = j.optString("priceText", "¥9.90").ifBlank { "¥9.90" },
+                priceTag = j.optString("priceTag", "¥9.9 永久").ifBlank { "¥9.9 永久" },
+                qrUrl = j.optString("qrUrl", "").trim(),
+                notice = j.optString("notice", "").trim(),
+            )
+        }.getOrDefault(PayConfig())
     }
 
     /**
@@ -591,6 +626,8 @@ class LicenseManager private constructor(private val context: Context) {
 
         /** Live Cloudflare Workers + D1 activation backend on custom domain (direct in China). */
         const val ACTIVATION_API_URL = "https://api.liancan.top"
+        const val DYNAMIC_PAY_CONFIG_URL = "https://freezerx.liancan.top/pay.json"
+        const val CURRENT_PRICE_VERSION = 2
 
         private const val ED25519_PUBLIC_KEY_SPKI_B64 =
             "MCowBQYDK2VwAyEAH9v397NfCJPYUmvytYKTTEzgbuOxMPZyh0Jlse1ewMc="

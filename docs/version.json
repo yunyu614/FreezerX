@@ -1,6 +1,6 @@
 {
-  "versionName": "2.2.1",
-  "versionCode": 221,
-  "changelog": "• 修复部分机型亮屏/待机时长不准：屏态增加超时校验与框架层验证防 AOD 误判，持久化已计入游标防重启双计，Deep Doze 兜底回填，15 秒拔线防抖防旁路/无线充误重置，Android 14+ 支持系统原生循环次数读取\n• 修复首页「内存占用 Top 10」点开闪退：列表去重、稳定 Key、弹窗高度约束及图标安全解码加固\n• 新增前台自动检测新版本并弹窗展示完整更新内容，关于页新增「更新内容」专栏\n• 守护进程与安全加固：单实例锁、异常重启/卸载前自动全量解冻、无 eBPF 时默认安全保护、隐藏包名 Root 管理器防误冻、试用到期实时重算、免费 JSON 导入 Pro 门控校验\n• 清理历史遗留 Xposed/engine/kernel 死代码模块，同步最新开机保活模块（v2.2.1）与带 BTF 的 eBPF 资产",
-  "downloadUrl": "https://freezerx.liancan.top/downloads/FreezerX-v2.2.1-release.apk"
+  "versionName": "2.3.0",
+  "versionCode": 230,
+  "changelog": "• 修复「内存占用 Top 10」下拉抽搐与弹窗顶栏撞状态栏问题，打开后锁定排序防跳动\n• 新增「息屏偷跑诊断 + 链式唤醒图谱」：展示息屏均耗与跨应用谁拉起了谁，支持一键隔离唤醒源头\n• 新增「游戏专注模式（自动加压）」：指定游戏进前台瞬间冻结其余非白名单后台释放内存，退出自动恢复\n• 新增「App 长按快捷方式 + 极简桌面微件」：长按图标一键冻/解冻/切极致，桌面实时查看已冻数与功耗\n• 激活通道升级为 ¥9.90 并支持云端动态价格与收款码，同步更新新手引导与使用教程",
+  "downloadUrl": "https://freezerx.liancan.top/downloads/FreezerX-v2.3.0-release.apk"
 }

@@ -74,7 +74,7 @@ private enum class PowerRange(val label: String, val durationMs: Long) {
 
 private enum class PowerSubTab(val label: String) {
     APP_POWER("耗电榜"),
-    WAKES("唤醒榜"),
+    WAKES("偷跑·唤醒"),
     TREND("7日趋势"),
     CYCLES("历史周期"),
 }
@@ -410,6 +410,108 @@ fun PowerScreen(
                 }
             }
             PowerSubTab.WAKES -> {
+                // Screen-off standby drain summary card (cross-ROM)
+                item(key = "screen-off-drain-card") {
+                    val cycle = power.activeCycle
+                    val offW = cycle?.avgScreenOffW ?: 0.0
+                    val offMs = cycle?.screenOffMs ?: 0L
+                    val offMwh = cycle?.screenOffMwh ?: 0.0
+                    val statusLabel = when {
+                        offMs < 60_000L -> "统计中"
+                        offW <= 0.15 -> "极佳待机"
+                        offW <= 0.35 -> "待机正常"
+                        else -> "存在偷跑"
+                    }
+                    val statusColor = when {
+                        offMs < 60_000L -> palette.secondaryContent
+                        offW <= 0.15 -> palette.success
+                        offW <= 0.35 -> palette.accent
+                        else -> palette.warning
+                    }
+                    LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Text("息屏偷跑诊断", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = palette.content, modifier = Modifier.weight(1f))
+                            Surface(shape = CircleShape, color = statusColor.copy(alpha = 0.15f)) {
+                                Text(
+                                    statusLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = statusColor,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            String.format(
+                                Locale.US,
+                                "息屏均耗 %.2fW · 息屏累计 %s (%.0f mWh) · 今日拦截互拉 %d 次",
+                                offW,
+                                formatShortDuration(offMs),
+                                offMwh,
+                                blockedWakesToday,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryContent,
+                        )
+                    }
+                }
+
+                // Chain-Wake Graph: Who woke whom (A -> B, count)
+                val chainEdges = wakeLeaderboard
+                    .flatMap { target ->
+                        target.sources.map { (src, cnt) -> Triple(src, target.packageName, cnt) }
+                    }
+                    .sortedByDescending { it.third }
+                    .take(8)
+                if (chainEdges.isNotEmpty()) {
+                    item(key = "chain-wake-graph") {
+                        LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                            Text("链式唤醒图谱（谁拉起了谁）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = palette.content)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "基于 eBPF 同步 Binder 探针追踪跨应用唤醒链路，可直接对源头应用设为严格隔离。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryContent,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                chainEdges.forEach { (src, targetPkg, cnt) ->
+                                    val srcLabel = if (src.contains('.')) rememberAppLabel(src) else src
+                                    val dstLabel = rememberAppLabel(targetPkg)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            "$srcLabel  →  $dstLabel",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = palette.content,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            "${cnt}次",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.warning,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp),
+                                        )
+                                        if (src.contains('.') && src != "android") {
+                                            LiquidActionButton(
+                                                compact = true,
+                                                onClick = { onSetIsolatedPackage(src) },
+                                            ) { Text("隔离源头", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (wakeLeaderboard.isEmpty()) {
                     item { EmptyPowerHint("暂无 eBPF 同步 Binder 唤醒记录，应用被冻结并触发唤醒后将显示。") }
                 } else {

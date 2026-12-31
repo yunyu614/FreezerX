@@ -3,4 +3,9 @@
     <string name="app_name">FreezerX</string>
     <string name="permission_control_label">Control FreezerX</string>
     <string name="permission_control_description">Allows the holder to send commands to the freezer module.</string>
+    <string name="shortcut_freeze_bg">冻结全部后台</string>
+    <string name="shortcut_thaw_all">一键全部解冻</string>
+    <string name="shortcut_extreme">切换极致省电</string>
+    <string name="widget_label">FreezerX 实时状态</string>
+    <string name="widget_description">实时显示已冻应用数、功耗、亮息屏时长与一键冻解操作</string>
 </resources>

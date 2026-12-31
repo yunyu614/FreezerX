@@ -35,6 +35,7 @@ class PowerMonitorService : Service() {
 
     private val notifyRefresh = Runnable {
         runCatching { nm.notify(NOTIFY_ID, buildNotification(monitor.state.value)) }
+        FreezerWidgetProvider.requestUpdate(this@PowerMonitorService)
     }
 
     private var lastTickAt = 0L

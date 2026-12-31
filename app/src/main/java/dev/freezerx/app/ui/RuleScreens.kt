@@ -640,6 +640,9 @@ fun SettingsScreen(
     val screenOffDeepSleep by rootController.screenOffDeepSleep.collectAsStateWithLifecycle()
     val zramReclaim by rootController.zramReclaim.collectAsStateWithLifecycle()
     val dualAppSync by rootController.dualAppSync.collectAsStateWithLifecycle()
+    val gameFocusEnabled by rootController.gameFocusEnabled.collectAsStateWithLifecycle()
+    val gameFocusPackages by rootController.gameFocusPackages.collectAsStateWithLifecycle()
+    val gameFocusActive by rootController.gameFocusActive.collectAsStateWithLifecycle()
     val reclaimSupported by rootController.reclaimSupported.collectAsStateWithLifecycle()
 
     FreezerModalSheet(
@@ -682,6 +685,60 @@ fun SettingsScreen(
                     checked = dualAppSync,
                     onCheckedChange = { rootController.setDualAppSync(it) },
                 )
+            }
+        }
+        item {
+            val detectedGames = remember(activeSheet) {
+                if (activeSheet == SettingsSheetTarget.SCENE_SAFETY) rootController.detectInstalledGamePackages() else emptyList()
+            }
+            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("游戏专注模式（自动加压）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = palette.content, modifier = Modifier.weight(1f))
+                    if (gameFocusActive) {
+                        Surface(shape = CircleShape, color = palette.success.copy(alpha = 0.16f)) {
+                            Text("游戏加压中", style = MaterialTheme.typography.labelSmall, color = palette.success, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                GlassSwitchLine(
+                    title = "进游戏自动冻结全部后台",
+                    subtitle = if (gameFocusPackages.isEmpty()) {
+                        "未手动指定时自动识别已安装游戏；进入前台立即冻结其余后台释放内存"
+                    } else {
+                        "已指定 ${gameFocusPackages.size} 款游戏，进入前台自动冻结其余非白名单后台"
+                    },
+                    checked = gameFocusEnabled,
+                    onCheckedChange = { rootController.setGameFocusEnabled(it) },
+                )
+                if (gameFocusEnabled && detectedGames.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("已探测到的游戏（点选可单独指定，全不选则对全部游戏生效）：", style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent)
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (gPkg in detectedGames.take(15)) {
+                            val selected = gPkg in gameFocusPackages
+                            val gName = rememberAppLabel(gPkg)
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) palette.accent.copy(alpha = 0.18f) else palette.elevatedBackground,
+                                border = BorderStroke(0.8.dp, if (selected) palette.accent else palette.separator),
+                                modifier = Modifier.clip(CircleShape).clickable { rootController.toggleGameFocusPackage(gPkg) },
+                            ) {
+                                Text(
+                                    gName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) palette.accent else palette.content,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
         item {
