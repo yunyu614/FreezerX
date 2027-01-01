@@ -1608,8 +1608,8 @@ fun SettingsScreen(
                 )
                 SettingsNavLine(
                     icon = Icons.Rounded.VerifiedUser,
-                    title = "一键墓碑体检与诊断",
-                    subtitle = "检测 Root、eBPF、cgroup v2、白名单与守护响应延迟",
+                    title = "一键环境体检与守护诊断",
+                    subtitle = "检测 Root、守护心跳、eBPF、cgroup 可写性与响应延迟",
                     showDivider = true,
                     onClick = { activeSheet = SettingsSheetTarget.DIAGNOSTICS },
                 )
