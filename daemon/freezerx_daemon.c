@@ -1434,10 +1434,17 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
     int64_t now = mono_ms();
     bool pause_by_charge = (charging && g_cfg.charging_relax);
 
-    /* Daemon-side auto-extreme (works even when the App UI process is killed) */
-    bool temp_trigger = g_cfg.high_temp_extreme && (g_last_temp_dc >= 420);
+    /* Daemon-side auto-extreme (40.0C align with App; 36.5C hysteresis) */
+    static bool s_temp_extreme = false;
+    if (!g_cfg.high_temp_extreme) {
+        s_temp_extreme = false;
+    } else if (g_last_temp_dc >= 400) {
+        s_temp_extreme = true;
+    } else if (g_last_temp_dc <= 365) {
+        s_temp_extreme = false;
+    }
     bool batt_trigger = g_cfg.low_batt_extreme && !charging && (g_last_batt_level > 0 && g_last_batt_level <= g_cfg.low_batt_threshold);
-    g_auto_extreme_active = (temp_trigger || batt_trigger);
+    g_auto_extreme_active = (s_temp_extreme || batt_trigger);
 
     int base_delay_ms = screen_on ? g_cfg.bg_delay_ms : g_cfg.screen_off_delay_ms;
     if (g_auto_extreme_active) {
@@ -1500,8 +1507,8 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
     g_fg_uid = fg;
     g_has_pending_freeze = false;
 
-    /* Daemon-side Game Focus detection (millisecond/1s reaction without relying on App polling) */
-    bool now_in_game = (g_cfg.game_focus && screen_on && is_game_uid(fg));
+    /* Daemon-side Game Focus detection (respects charging_relax / pause_by_charge) */
+    bool now_in_game = (g_cfg.game_focus && screen_on && !pause_by_charge && is_game_uid(fg));
     if (now_in_game && !g_game_focus_active && g_cfg.enabled && !g_cfg.dry_run) {
         /* Entered a game: immediately freeze eligible background apps */
         for (int i = 0; i < g_uid_count; i++) {
@@ -1521,11 +1528,18 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
         uint32_t k = 0;
         uint64_t d = 0;
         if (bpf_map_lookup_elem(g_drops_map_fd, &k, &d) == 0) {
+            if (d > g_ringbuf_drops) {
+                /* Safety fallback: if any wake event was dropped due to ringbuf overflow, thaw all immediately */
+                fprintf(stderr, "[freezerx-daemon] ringbuf overflow (+%llu drops), safety thawing all managed cgroups\n",
+                        (unsigned long long)(d - g_ringbuf_drops));
+                fflush(stderr);
+                thaw_all_managed();
+            }
             g_ringbuf_drops = d;
         }
     }
 
-    fprintf(out, "{\"ts\":%lld,\"pid\":%d,\"ver\":\"2.4.0\",\"ebpf\":%s,\"ebpfErr\":\"%s\",\"ringbufDrops\":%llu,"
+    fprintf(out, "{\"ts\":%lld,\"pid\":%d,\"ver\":\"2.4.1-beta.1\",\"ebpf\":%s,\"ebpfErr\":\"%s\",\"ringbufDrops\":%llu,"
                  "\"dryRun\":%s,\"enabled\":%s,\"screenOn\":%s,\"charging\":%s,"
                  "\"gameFocusActive\":%s,\"autoExtremeActive\":%s,"
                  "\"cycleCount\":%d,\"chargeFull\":%d,\"chargeDesign\":%d,"

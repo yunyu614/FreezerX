@@ -120,12 +120,12 @@ const val BACKDROP_URL = "https://github.com/Kyant0/AndroidLiquidGlass"
 val APP_VERSION: String = dev.freezerx.app.BuildConfig.VERSION_NAME
 
 private val CURRENT_VERSION_CHANGELOG = """
-v2.4.0 更新内容：
-• 四档应用托管策略彻底真实化：强力省电支持更短延迟与 adj≥200 压制；严格隔离新增按 UID 强制拦截链式唤醒 + 原生 AppOps 禁后台与开机自启；自由运行新增「永久固定免冻锁」
-• 守护进程可靠性升级：内置辅助模块 v2.4.0 升级为零轮询阻塞式父进程监管（异常死亡毫秒级自动解冻防卡死），daemon 自动设置 oom_score_adj=-900，App 新增心跳防假死检测，eBPF 冻结路径升级无锁双重校验并透传加载失败原因
-• 能效与自耗电大幅减负：PowerMonitor 改用内存环形缓冲（取消每 3 秒查 6 小时库）、条件单点采样、通知变化节流；功耗曲线升级真实时间戳横轴，息屏偷跑诊断改用本机近 7 日中位数自适应基线
-• 自动化下沉与体验升级：游戏专注与高温/低电自动极致下沉至 daemon 1 秒响应；全新 3 步透明新人引导（完成引导才启动托管、可选先仅演练观察）；支持完整本地/云端配置备份（含游戏/微信QQ/微胶囊/场景）
-• 安全与排障加固：桌面微件特权动作隔离至非导出组件、快捷方式来源校验、收款码与下载回退增加官方 HTTPS 域名白名单；一键环境体检免费开放延迟测试并支持复制脱敏诊断报告
+v2.4.1-beta.1（二次审计修复测试版）更新内容：
+• 修复严格隔离 AppOps 生命周期：移除 AOSP 不存在的 BOOT_COMPLETED，持久化受管 RUN_ANY_IN_BACKGROUND 列表至 /data/adb/freezerx/isolated_appops.txt，切回非隔离、彻底清除数据或卸载模块时自动恢复 allow
+• 修复快捷方式空调用方绕过：当调用方为空或非受信任桌面时，弹出确认框由用户点击确认后再执行；Widget 与快捷方式的一键全部解冻统一走带 cgroup 直接回退的 thawAll()
+• 修复守护可靠性边界：eBPF ringbuf 溢出丢包时自动触发安全全量解冻；心跳超时按亮屏 20s / 息屏 60s 区分并在超时时强制重启僵死守护进程；修复无 eBPF / 心跳异常时主界面与顶栏状态展示
+• 修复 UI 与备份细节：修复横竖屏/折叠屏切换后非首页空白、修复全量备份主题/壁纸 prefs key 错配、修复微胶囊首次加载字号 fallback 仍为 7dp、修复 PowerScreen 3 秒重查 SQLite 与近 7 日中位数自然日窗口
+• 对齐自动化策略：游戏专注进入时尊重充电放松开关并按 UID 去重；daemon 高温自动极致阈值对齐为 40.0°C（36.5°C 回滞）；刷机免码恢复态访问云备份/解绑提供清晰引导提示
 """.trimIndent()
 private const val SITE_HOME_URL = "https://liancan.top"
 private const val SITE_PROJECT_URL = "https://freezerx.liancan.top"
@@ -141,7 +141,7 @@ const val DISCLAIMER_TEXT =
     "FreezerX 是一款基于 Linux cgroup v2 与原生 eBPF 的 Android 后台托管与能效监测工具。\n\n" +
         "1. Root 与系统安全：本软件仅通过 Root 驱动独立守护进程，不修改任何系统分区文件；卸载辅助模块并重启即可完全恢复原状。\n" +
         "2. 兼容性与兜底：若内核不支持 eBPF，守护进程将自动安全停用冻结以防死锁；如遇个别应用消息延迟，可设为「自由运行」或一键全部解冻。\n" +
-        "3. 隐私与网络透明：功耗曲线、进程与唤醒统计完全在本地处理，不收集用户行为画像；仅在你主动使用「激活/订单核验/云端规则备份/检查更新」时与授权/更新服务器通信。\n" +
+        "3. 隐私与网络透明：功耗曲线、进程与唤醒统计完全在本地处理，不收集用户行为画像；仅在授权 Root 后未激活时自动查询云端授权恢复、启动时按 12 小时节流检查更新，以及你主动激活/提交订单/使用云端规则备份时与服务器通信。\n" +
         "4. 开源组件声明：本软件界面动效与液态玻璃折射基于 Apache-2.0 许可的第三方开源组件构建，详见「关于 → 开源致谢」。"
 
 object OnboardingPrefs {

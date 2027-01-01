@@ -97,37 +97,39 @@ fun PowerScreen(
     var subTab by rememberSaveable { mutableStateOf(PowerSubTab.APP_POWER) }
     var inspectedCycle by remember { mutableStateOf<ChargeCycleRecord?>(null) }
 
-    val now = System.currentTimeMillis()
-    val latestSampleTs = power.recentSamples.lastOrNull()?.timestamp ?: 0L
     var samples by remember { mutableStateOf<List<dev.freezerx.app.power.PowerSample>>(emptyList()) }
     var slices by remember { mutableStateOf<List<dev.freezerx.app.power.AppUsageSlice>>(emptyList()) }
     var appRanking by remember { mutableStateOf<List<dev.freezerx.app.power.AppPowerSummary>>(emptyList()) }
     var fallbackTodayRanking by remember { mutableStateOf<List<dev.freezerx.app.power.AppPowerSummary>>(emptyList()) }
 
-    LaunchedEffect(isActive, latestSampleTs, range, power.activeCycle?.startTs) {
+    // Query SQLite only on tab/range activation or every 15s (never every 3s sample tick)
+    LaunchedEffect(isActive, range, power.activeCycle?.startTs) {
         if (!isActive) return@LaunchedEffect
-        val now = System.currentTimeMillis()
-        val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val (qSamples, qSlices) = when (range) {
-                PowerRange.CYCLE -> {
-                    val from = power.activeCycle?.startTs ?: (now - 6L * 3_600_000L)
-                    monitor.queryWindow(from, now)
+        while (true) {
+            val nowTs = System.currentTimeMillis()
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val (qSamples, qSlices) = when (range) {
+                    PowerRange.CYCLE -> {
+                        val from = power.activeCycle?.startTs ?: (nowTs - 6L * 3_600_000L)
+                        monitor.queryWindow(from, nowTs)
+                    }
+                    else -> monitor.queryWindow(nowTs - range.durationMs, nowTs)
                 }
-                else -> monitor.queryWindow(now - range.durationMs, now)
+                val ranking = monitor.summarizeApps(qSlices)
+                val fallback = if (ranking.isNotEmpty() || range == PowerRange.TODAY) {
+                    emptyList()
+                } else {
+                    val (_, daySlices) = monitor.queryWindow(nowTs - 24L * 3_600_000L, nowTs)
+                    monitor.summarizeApps(daySlices)
+                }
+                Triple(qSamples to qSlices, ranking, fallback)
             }
-            val ranking = monitor.summarizeApps(qSlices)
-            val fallback = if (ranking.isNotEmpty() || range == PowerRange.TODAY) {
-                emptyList()
-            } else {
-                val (_, daySlices) = monitor.queryWindow(now - 24L * 3_600_000L, now)
-                monitor.summarizeApps(daySlices)
-            }
-            Triple(qSamples to qSlices, ranking, fallback)
+            samples = result.first.first
+            slices = result.first.second
+            appRanking = result.second
+            fallbackTodayRanking = result.third
+            kotlinx.coroutines.delay(15_000L)
         }
-        samples = result.first.first
-        slices = result.first.second
-        appRanking = result.second
-        fallbackTodayRanking = result.third
     }
 
     val activeCycleSheet = inspectedCycle

@@ -375,6 +375,9 @@ class LicenseManager private constructor(private val context: Context) {
         if (!cur.isProActive || cur.licenseId.isBlank()) {
             return@withContext Result.failure(IllegalStateException("云备份仅限已激活的 Pro 授权使用"))
         }
+        if (cur.licenseId.startsWith("FX-RESTORED-")) {
+            return@withContext Result.failure(IllegalStateException("当前为刷机免码恢复态（离线 Pro 正常可用）；为保护云端配置安全，使用云备份请先在激活页输入一次原激活码验证"))
+        }
         runCatching {
             val body = JSONObject().apply {
                 put("code", cur.licenseId)
@@ -440,6 +443,9 @@ class LicenseManager private constructor(private val context: Context) {
         if (!cur.isProActive || cur.licenseId.isBlank()) {
             return@withContext Result.failure(IllegalStateException("云恢复仅限已激活的 Pro 授权使用"))
         }
+        if (cur.licenseId.startsWith("FX-RESTORED-")) {
+            return@withContext Result.failure(IllegalStateException("当前为刷机免码恢复态；读取云端备份请先在激活页输入一次原激活码验证"))
+        }
         runCatching {
             val body = JSONObject().apply {
                 put("code", cur.licenseId)
@@ -496,6 +502,9 @@ class LicenseManager private constructor(private val context: Context) {
         val cur = _state.value
         if (!cur.isProActive || cur.licenseId.isBlank()) {
             return@withContext Result.failure(IllegalStateException("当前未激活在线授权"))
+        }
+        if (cur.licenseId.startsWith("FX-RESTORED-")) {
+            return@withContext Result.failure(IllegalStateException("安全保护：刷机免码恢复态不支持直接解绑，请在激活页输入原激活码重新校验后再换机解绑"))
         }
         runCatching {
             val body = JSONObject().apply {

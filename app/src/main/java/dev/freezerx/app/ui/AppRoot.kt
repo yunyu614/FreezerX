@@ -334,31 +334,43 @@ class MainActivity : ComponentActivity() {
     private fun handleShortcutIntent(intent: Intent?, rootController: RootFreezerController) {
         val action = intent?.action ?: return
         if (!action.startsWith("dev.freezerx.app.ACTION_SHORTCUT_")) return
-        // Reject explicit shortcut intents launched by untrusted third-party apps (allow self & default launcher)
+        // Only allow silent execution when the caller is explicitly verified as self/home/system;
+        // if caller is null or an untrusted third-party app, require explicit user confirmation dialog.
         val caller = if (Build.VERSION.SDK_INT >= 34) {
             runCatching { launchedFromPackage }.getOrNull()
         } else {
-            callingPackage ?: referrer?.host
+            callingPackage
         }
         val homePkg = runCatching {
             val hi = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
             packageManager.resolveActivity(hi, 0)?.activityInfo?.packageName
         }.getOrNull()
-        if (!caller.isNullOrBlank() && caller != packageName && caller != homePkg && caller != "android" && caller != "com.android.systemui") {
+        val trustedCaller = !caller.isNullOrBlank() &&
+            (caller == packageName || caller == homePkg || caller == "android" || caller == "com.android.systemui")
+        if (!trustedCaller) {
+            pendingShortcutAction.value = action
             return
         }
-        when (action) {
-            "dev.freezerx.app.ACTION_SHORTCUT_FREEZE_BG" -> {
-                rootController.freezeAllBackgroundNow()
-                Toast.makeText(this, "正在冻结全部非白名单后台", Toast.LENGTH_SHORT).show()
-            }
-            "dev.freezerx.app.ACTION_SHORTCUT_THAW_ALL" -> {
-                rootController.sendDirectDaemonCmd("THAW_ALL")
-                Toast.makeText(this, "已触发一键全部解冻", Toast.LENGTH_SHORT).show()
-            }
-            "dev.freezerx.app.ACTION_SHORTCUT_EXTREME" -> {
-                ClientChannel.get().updateConfig { it.copy(global = dev.freezerx.common.config.GlobalPreset.EXTREME.applyTo(it.global)) }
-                Toast.makeText(this, "已切换为「极致续航」省电方案", Toast.LENGTH_SHORT).show()
+        executeShortcutAction(this, action, rootController)
+    }
+
+    companion object {
+        internal val pendingShortcutAction = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+        internal fun executeShortcutAction(context: Context, action: String, rootController: RootFreezerController) {
+            when (action) {
+                "dev.freezerx.app.ACTION_SHORTCUT_FREEZE_BG" -> {
+                    rootController.freezeAllBackgroundNow()
+                    Toast.makeText(context, "正在冻结全部非白名单后台", Toast.LENGTH_SHORT).show()
+                }
+                "dev.freezerx.app.ACTION_SHORTCUT_THAW_ALL" -> {
+                    rootController.thawAll()
+                    Toast.makeText(context, "已触发一键全部解冻", Toast.LENGTH_SHORT).show()
+                }
+                "dev.freezerx.app.ACTION_SHORTCUT_EXTREME" -> {
+                    ClientChannel.get().updateConfig { it.copy(global = dev.freezerx.common.config.GlobalPreset.EXTREME.applyTo(it.global)) }
+                    Toast.makeText(context, "已切换为「极致续航」省电方案", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -401,7 +413,11 @@ fun AppRoot(
     val channel = remember { ClientChannel.get() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var page by rememberSaveable { mutableStateOf(Page.Overview) }
-    var visitedPages by remember { mutableStateOf(setOf(Page.Overview)) }
+    var visitedPages by remember { mutableStateOf(setOf(Page.Overview, page)) }
+    LaunchedEffect(page) {
+        if (page !in visitedPages) visitedPages = visitedPages + page
+    }
+    val pendingShortcut by MainActivity.pendingShortcutAction.collectAsStateWithLifecycle()
     val snapshot by channel.snapshot.collectAsStateWithLifecycle()
     val logs by channel.logs.collectAsStateWithLifecycle()
     val link by channel.link.collectAsStateWithLifecycle()
@@ -823,7 +839,31 @@ fun AppRoot(
                     .padding(horizontal = 20.dp, vertical = 12.dp),
             )
 
-            // One-time v2.0.0 helper module update prompt (shown once after upgrading to v2.0.0)
+            val pendingAct = pendingShortcut
+            if (pendingAct != null) {
+                val actLabel = when (pendingAct) {
+                    "dev.freezerx.app.ACTION_SHORTCUT_FREEZE_BG" -> "立即冻结全部非白名单后台"
+                    "dev.freezerx.app.ACTION_SHORTCUT_THAW_ALL" -> "一键全部解冻"
+                    "dev.freezerx.app.ACTION_SHORTCUT_EXTREME" -> "切换为「极致续航」方案"
+                    else -> "执行快捷操作"
+                }
+                AlertDialog(
+                    onDismissRequest = { MainActivity.pendingShortcutAction.value = null },
+                    title = { Text("确认执行快捷操作", fontWeight = FontWeight.Bold) },
+                    text = { Text("检测到快捷方式请求「$actLabel」，为防止第三方应用静默触发 Root 级动作，请点击确认执行。") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            MainActivity.pendingShortcutAction.value = null
+                            MainActivity.executeShortcutAction(context, pendingAct, rootController)
+                        }) { Text("确认执行") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { MainActivity.pendingShortcutAction.value = null }) { Text("取消") }
+                    },
+                )
+            }
+
+            // One-time bundled helper module update prompt
             if (showHelperUpdatePrompt) {
                 var updatingHelper by remember { mutableStateOf(false) }
                 var helperPromptMsg by remember { mutableStateOf<String?>(null) }
@@ -835,7 +875,7 @@ fun AppRoot(
                     onDismissRequest = { if (!updatingHelper) showHelperUpdatePrompt = false },
                     title = {
                         Text(
-                            if (alreadyInstalled) "v2.0.0 内置模块有更新" else "建议安装 v2.0.0 内置模块",
+                            if (alreadyInstalled) "内置防掉模块有新版 v${RootFreezerController.BUNDLED_HELPER_VERSION_NAME}" else "建议安装内置防掉模块 v${RootFreezerController.BUNDLED_HELPER_VERSION_NAME}",
                             fontWeight = FontWeight.Bold,
                         )
                     },
@@ -843,9 +883,9 @@ fun AppRoot(
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 if (alreadyInstalled) {
-                                    "FreezerX v2.0.0 已重构内置防掉/开机自启模块（v${RootFreezerController.BUNDLED_HELPER_VERSION_NAME}），全面适配 Magisk / KernelSU / SukiSU / 杂鱼 KSU / KernelSU Next / APatch，建议立即更新模块并重启生效。"
+                                    "FreezerX 已更新内置防掉/开机自启模块（v${RootFreezerController.BUNDLED_HELPER_VERSION_NAME}），新增卸载自动还原 AppOps 与崩溃自解冻守护，建议更新并重启生效。"
                                 } else {
-                                    "FreezerX v2.0.0 内置防掉/开机自启模块已全面适配 Magisk / KernelSU / SukiSU / 杂鱼 KSU / APatch，一键安装后可实现开机自启守护进程与划掉后台自动恢复。"
+                                    "FreezerX 内置防掉/开机自启模块（v${RootFreezerController.BUNDLED_HELPER_VERSION_NAME}）支持 Magisk / KernelSU / SukiSU / APatch，一键安装后可实现开机自启、崩溃解冻与卸载清理。"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                             )
@@ -1063,8 +1103,9 @@ private fun LiveStatusPill(
 ) {
     val palette = LocalFreezerPalette.current
     val (color, label) = when {
+        link == LinkState.STALE -> palette.warning to "守护异常"
         link == LinkState.CONNECTED && active && ebpf -> palette.success to "eBPF 运行中"
-        link == LinkState.CONNECTED && active -> palette.success to "Root 运行中"
+        link == LinkState.CONNECTED && active -> palette.warning to "无 eBPF · 停冻"
         link == LinkState.CONNECTED -> palette.warning to "已暂停"
         else -> palette.accent to "授权 Root"
     }

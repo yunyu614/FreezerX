@@ -890,8 +890,9 @@ class PowerMonitor private constructor(private val context: Context) {
     private fun buildDailyTrends(cycles: List<ChargeCycleRecord>): List<DailyPowerTrend> {
         val fmt = java.time.format.DateTimeFormatter.ofPattern("MM/dd")
         val zone = java.time.ZoneId.systemDefault()
+        val cutoff7d = System.currentTimeMillis() - 7L * 86_400_000L
         return cycles
-            .filter { (it.screenOnMs + it.screenOffMs) >= 60_000L }
+            .filter { (it.screenOnMs + it.screenOffMs) >= 60_000L && it.startTs >= cutoff7d }
             .groupBy { java.time.Instant.ofEpochMilli(it.startTs).atZone(zone).format(fmt) }
             .entries
             .take(7)
@@ -923,7 +924,7 @@ class PowerMonitor private constructor(private val context: Context) {
         val channel = ClientChannel.get()
         val rootCtrl = dev.freezerx.app.root.RootFreezerController.get(context)
         val cap = FloatingPowerOverlay.loadConfig(context)
-        val uiPrefs = context.getSharedPreferences("freezerx_ui_prefs", Context.MODE_PRIVATE)
+        val appearPrefs = context.getSharedPreferences("freezerx_appearance", Context.MODE_PRIVATE)
         val rootObj = org.json.JSONObject().apply {
             put("bundleVersion", 2)
             put("exportedAt", System.currentTimeMillis())
@@ -964,8 +965,8 @@ class PowerMonitor private constructor(private val context: Context) {
                 put("thermalColorAlert", cap.thermalColorAlert)
             })
             put("ui", org.json.JSONObject().apply {
-                put("themeMode", uiPrefs.getString("theme_mode", "SYSTEM") ?: "SYSTEM")
-                put("wallpaper", uiPrefs.getString("wallpaper", "SILK_SAND") ?: "SILK_SAND")
+                put("appearance_mode", appearPrefs.getString("appearance_mode", "SYSTEM") ?: "SYSTEM")
+                put("wallpaper_preset", appearPrefs.getString("wallpaper_preset", "SILK_SAND") ?: "SILK_SAND")
             })
         }
         return rootObj.toString(2)
@@ -1036,10 +1037,12 @@ class PowerMonitor private constructor(private val context: Context) {
             )
         }
         obj.optJSONObject("ui")?.let { u ->
-            val uiPrefs = context.getSharedPreferences("freezerx_ui_prefs", Context.MODE_PRIVATE)
-            uiPrefs.edit()
-                .putString("theme_mode", u.optString("themeMode", "SYSTEM"))
-                .putString("wallpaper", u.optString("wallpaper", "SILK_SAND"))
+            val appearPrefs = context.getSharedPreferences("freezerx_appearance", Context.MODE_PRIVATE)
+            val mode = u.optString("appearance_mode", u.optString("themeMode", "SYSTEM"))
+            val wall = u.optString("wallpaper_preset", u.optString("wallpaper", "SILK_SAND"))
+            appearPrefs.edit()
+                .putString("appearance_mode", mode)
+                .putString("wallpaper_preset", wall)
                 .apply()
         }
         true

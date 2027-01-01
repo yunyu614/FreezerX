@@ -26,6 +26,15 @@ thaw_persisted() {
   fi
 }
 
+restore_isolated_appops() {
+  if [ -f "$DIR/isolated_appops.txt" ]; then
+    while IFS= read -r pkg; do
+      [ -n "$pkg" ] && cmd appops set "$pkg" RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true
+    done < "$DIR/isolated_appops.txt"
+    rm -f "$DIR/isolated_appops.txt"
+  fi
+}
+
 is_app_installed() {
   [ -d /data/user/0/dev.freezerx.app ] || [ -d /data/data/dev.freezerx.app ]
 }
@@ -45,6 +54,7 @@ is_daemon_running() {
 
 if ! is_app_installed; then
   thaw_persisted
+  restore_isolated_appops
   exit 0
 fi
 
@@ -61,6 +71,7 @@ cmd appops set dev.freezerx.app RUN_IN_BACKGROUND allow >/dev/null 2>&1 || true
       pkill -TERM -f freezerx-daemon 2>/dev/null || true
       sleep 1
       thaw_persisted
+      restore_isolated_appops
       exit 0
     fi
 

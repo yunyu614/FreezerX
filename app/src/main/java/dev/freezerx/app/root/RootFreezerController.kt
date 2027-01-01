@@ -124,7 +124,9 @@ class RootFreezerController private constructor(private val context: Context) {
     private val _ringbufDrops = MutableStateFlow(0L)
     val ringbufDrops: StateFlow<Long> = _ringbufDrops.asStateFlow()
 
-    private val appliedIsolatedAppOps = HashSet<String>()
+    private val appliedIsolatedAppOps = HashSet<String>(
+        prefs.getStringSet(KEY_ISOLATED_APPOPS, emptySet()).orEmpty(),
+    )
     private var lastAutoRestartAttemptAt = 0L
 
     private val _blockChainWake = MutableStateFlow(prefs.getBoolean(KEY_BLOCK_CHAIN_WAKE, true))
@@ -450,7 +452,18 @@ class RootFreezerController private constructor(private val context: Context) {
     fun wipeAllRootData(): Result<Unit> = runCatching {
         if (!hasRoot) openRootShell()
         thawAll()
-        execRoot("pkill -TERM -f freezerx-daemon 2>/dev/null || true; sleep 1; rm -rf /data/adb/freezerx 2>/dev/null || true")
+        val restoreOps = buildString {
+            for (pkg in appliedIsolatedAppOps) {
+                append("cmd appops set ").append(pkg).append(" RUN_ANY_IN_BACKGROUND allow 2>/dev/null; ")
+            }
+            append(
+                "if [ -f /data/adb/freezerx/isolated_appops.txt ]; then " +
+                    "while IFS= read -r p; do [ -n \"\$p\" ] && cmd appops set \"\$p\" RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true; done < /data/adb/freezerx/isolated_appops.txt; " +
+                    "fi",
+            )
+        }
+        execRoot("$restoreOps; pkill -TERM -f freezerx-daemon 2>/dev/null || true; sleep 1; rm -rf /data/adb/freezerx 2>/dev/null || true")
+        appliedIsolatedAppOps.clear()
         prefs.edit().clear().apply()
         _socialPushPackages.value = emptySet()
         _pinnedExemptPackages.value = emptySet()
@@ -1107,13 +1120,14 @@ class RootFreezerController private constructor(private val context: Context) {
         }
     }
 
-    private fun deployAndStartDaemon() {
+    private fun deployAndStartDaemon(forceRestart: Boolean = false) {
         try {
             val dir = File(context.filesDir, "ebpf").apply { mkdirs() }
             val localBin = File(dir, "freezerx-daemon")
             val localBpf = File(dir, "freezerx_binder.bpf.o")
             context.assets.open("ebpf/freezerx-daemon").use { src -> localBin.outputStream().use { src.copyTo(it) } }
             context.assets.open("ebpf/freezerx_binder.bpf.o").use { src -> localBpf.outputStream().use { src.copyTo(it) } }
+            val forceFlag = if (forceRestart) "1" else "0"
 
             val out = execRoot(
                 """
@@ -1141,15 +1155,23 @@ class RootFreezerController private constructor(private val context: Context) {
                   fi
                   return 1
                 }
-                if ! is_running || ! same_file '${localBin.absolutePath}' /data/adb/freezerx/freezerx-daemon || ! same_file '${localBpf.absolutePath}' /data/adb/freezerx/freezerx_binder.bpf.o; then
+                if [ "$forceFlag" = "1" ] || ! is_running || ! same_file '${localBin.absolutePath}' /data/adb/freezerx/freezerx-daemon || ! same_file '${localBpf.absolutePath}' /data/adb/freezerx/freezerx_binder.bpf.o; then
                   if command -v pkill >/dev/null 2>&1; then
-                    pkill -x freezerx-daemon 2>/dev/null || pkill -f freezerx-daemon 2>/dev/null || true
+                    pkill -TERM -x freezerx-daemon 2>/dev/null || pkill -TERM -f freezerx-daemon 2>/dev/null || true
+                    sleep 0.5
+                    if [ "$forceFlag" = "1" ]; then
+                      pkill -KILL -x freezerx-daemon 2>/dev/null || pkill -KILL -f freezerx-daemon 2>/dev/null || true
+                    fi
                   else
                     for p in /proc/[0-9]*/comm; do
                       [ -r "${'$'}p" ] || continue
                       if [ "$(cat "${'$'}p" 2>/dev/null)" = "freezerx-daemon" ]; then
                         pid="${'$'}p"; pid="${'$'}{pid#/proc/}"; pid="${'$'}{pid%/comm}"
                         kill "${'$'}pid" 2>/dev/null || true
+                        if [ "$forceFlag" = "1" ]; then
+                          sleep 0.3
+                          kill -9 "${'$'}pid" 2>/dev/null || true
+                        fi
                       fi
                     done
                   fi
@@ -1342,6 +1364,7 @@ class RootFreezerController private constructor(private val context: Context) {
         val uidsSb = StringBuilder()
         val gameUidsSb = StringBuilder()
         val seenUids = HashSet<Int>()
+        val seenGameUids = HashSet<Int>()
         val installed = runCatching { pm.getInstalledApplications(0) }.getOrDefault(emptyList())
         val pkgToProfileCode = HashMap<String, Int>()
         val desiredIsolatedPkgs = HashSet<String>()
@@ -1363,7 +1386,7 @@ class RootFreezerController private constructor(private val context: Context) {
             }
             pkgToProfileCode[pkg] = code
             if (code == 3) desiredIsolatedPkgs += pkg
-            if (hasPro && _gameFocusEnabled.value && isGameTarget(pkg)) {
+            if (hasPro && _gameFocusEnabled.value && isGameTarget(pkg) && seenGameUids.add(info.uid)) {
                 gameUidsSb.append(info.uid).append('\n')
             }
             if (seenUids.add(info.uid)) {
@@ -1458,19 +1481,24 @@ class RootFreezerController private constructor(private val context: Context) {
         val tmpUids = File(context.filesDir, "managed_uids.txt").apply { writeText(uidsSb.toString()) }
         val tmpGames = File(context.filesDir, "game_uids.txt").apply { writeText(gameUidsSb.toString()) }
         val appOpsCmd = buildString {
-            // Apply native AppOps background & boot-auto-start restriction for ISOLATED (profile=3) apps
+            // Apply & persist native AOSP AppOps RUN_ANY_IN_BACKGROUND restriction for ISOLATED (profile=3) apps.
+            // Persisted both in prefs and /data/adb/freezerx/isolated_appops.txt so restart/wipe/uninstall always restores!
             val toRestrict = desiredIsolatedPkgs - appliedIsolatedAppOps
             val toRestore = appliedIsolatedAppOps - desiredIsolatedPkgs
             for (pkg in toRestrict) {
                 append("cmd appops set ").append(pkg).append(" RUN_ANY_IN_BACKGROUND ignore 2>/dev/null; ")
-                append("cmd appops set ").append(pkg).append(" BOOT_COMPLETED ignore 2>/dev/null; ")
                 appliedIsolatedAppOps += pkg
             }
             for (pkg in toRestore) {
                 append("cmd appops set ").append(pkg).append(" RUN_ANY_IN_BACKGROUND allow 2>/dev/null; ")
-                append("cmd appops set ").append(pkg).append(" BOOT_COMPLETED allow 2>/dev/null; ")
                 appliedIsolatedAppOps -= pkg
             }
+            if (toRestrict.isNotEmpty() || toRestore.isNotEmpty()) {
+                prefs.edit().putStringSet(KEY_ISOLATED_APPOPS, appliedIsolatedAppOps.toSet()).apply()
+            }
+        }
+        val tmpAppOps = File(context.filesDir, "isolated_appops.txt").apply {
+            writeText(appliedIsolatedAppOps.sorted().joinToString("\n") + if (appliedIsolatedAppOps.isNotEmpty()) "\n" else "")
         }
         execRoot(
             "cp -f ${tmpCfg.absolutePath} /data/adb/freezerx/daemon_config.txt.tmp && " +
@@ -1478,7 +1506,9 @@ class RootFreezerController private constructor(private val context: Context) {
                 "cp -f ${tmpUids.absolutePath} /data/adb/freezerx/managed_uids.txt.tmp && " +
                 "mv -f /data/adb/freezerx/managed_uids.txt.tmp /data/adb/freezerx/managed_uids.txt && " +
                 "cp -f ${tmpGames.absolutePath} /data/adb/freezerx/game_uids.txt.tmp && " +
-                "mv -f /data/adb/freezerx/game_uids.txt.tmp /data/adb/freezerx/game_uids.txt" +
+                "mv -f /data/adb/freezerx/game_uids.txt.tmp /data/adb/freezerx/game_uids.txt && " +
+                "cp -f ${tmpAppOps.absolutePath} /data/adb/freezerx/isolated_appops.txt.tmp && " +
+                "mv -f /data/adb/freezerx/isolated_appops.txt.tmp /data/adb/freezerx/isolated_appops.txt" +
                 if (appOpsCmd.isNotEmpty()) "; $appOpsCmd" else "",
         )
     }
@@ -1502,15 +1532,18 @@ class RootFreezerController private constructor(private val context: Context) {
 
         val root = JSONObject(raw)
         val daemonTs = root.optLong("ts", 0L)
+        val screenOnHint = root.optBoolean("screenOn", true)
         val nowPollMs = System.currentTimeMillis()
-        val isStale = daemonTs <= 0L || (nowPollMs - daemonTs) > 20_000L
+        // Allow 60s heartbeat window when screen is off (deep idle tick is 15s), 20s when screen is on
+        val staleThresholdMs = if (screenOnHint) 20_000L else 60_000L
+        val isStale = daemonTs <= 0L || (nowPollMs - daemonTs) > staleThresholdMs
         _daemonStale.value = isStale
         if (isStale && hasRoot && (nowPollMs - lastAutoRestartAttemptAt) >= 30_000L) {
             lastAutoRestartAttemptAt = nowPollMs
-            addLog(LogLevel.WARN, "daemon", "检测到守护进程心跳超时，正在解冻残留并尝试自动恢复…")
+            addLog(LogLevel.WARN, "daemon", "检测到守护进程心跳超时，正在解冻残留并强制重启守护进程…")
             runCatching {
                 thawAll()
-                deployAndStartDaemon()
+                deployAndStartDaemon(forceRestart = true)
             }
         }
         val ebpf = root.optBoolean("ebpf", false)
@@ -1835,13 +1868,14 @@ class RootFreezerController private constructor(private val context: Context) {
     }
 
     companion object {
-        const val BUNDLED_HELPER_VERSION_CODE = 240
-        const val BUNDLED_HELPER_VERSION_NAME = "2.4.0"
+        const val BUNDLED_HELPER_VERSION_CODE = 241
+        const val BUNDLED_HELPER_VERSION_NAME = "2.4.1"
 
         private const val KEY_CHARGING_RELAX = "charging_relax_v2"
         private const val KEY_DRY_RUN = "dry_run_mode"
         private const val KEY_SOCIAL_PUSH = "social_push_packages"
         private const val KEY_PINNED_EXEMPT = "pinned_exempt_packages"
+        private const val KEY_ISOLATED_APPOPS = "isolated_appops_packages"
         const val PKG_WECHAT = "com.tencent.mm"
         const val PKG_QQ = "com.tencent.mobileqq"
 

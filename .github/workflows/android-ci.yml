@@ -123,7 +123,7 @@ jobs:
             export FREEZERX_KEYSTORE_PATH="$RUNNER_TEMP/freezerx-release.jks"
             printf '%s' "$FREEZERX_KEYSTORE_BASE64" | base64 --decode > "$FREEZERX_KEYSTORE_PATH"
           fi
-          ./gradlew :app:testDebugUnitTest :app:assembleRelease --console=plain
+          ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --console=plain
 
       - name: Verify Release APK Embeds Fresh ARM64 Daemon & BTF eBPF Object
         run: |

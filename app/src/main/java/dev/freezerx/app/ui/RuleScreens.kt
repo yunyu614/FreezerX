@@ -1663,7 +1663,7 @@ fun SettingsScreen(
                 SettingsNavLine(
                     icon = Icons.Rounded.AutoStories,
                     title = "新手使用教程",
-                    subtitle = "省电方案、游戏专注、体检诊断与 2.3 新功能说明",
+                    subtitle = "四档策略、游戏专注、体检诊断与常见问题",
                     showDivider = true,
                     onClick = { activeSheet = SettingsSheetTarget.TUTORIAL },
                 )

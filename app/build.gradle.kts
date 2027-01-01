@@ -24,8 +24,8 @@ android {
         applicationId = "dev.freezerx.app"
         minSdk = 31
         targetSdk = 36
-        versionCode = 240
-        versionName = "2.4.0"
+        versionCode = 241
+        versionName = "2.4.1-beta.1"
     }
 
     val envKeystorePath = providers.environmentVariable("FREEZERX_KEYSTORE_PATH").orNull

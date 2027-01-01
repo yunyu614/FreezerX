@@ -398,10 +398,16 @@ fun OverviewScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item(key = "overview-title") {
+            val kState = snapshot?.kernel?.state
+            val engineLabel = when {
+                kState == "STALE" -> "守护心跳异常"
+                kState == "EBPF_MISSING" || (isConnected && snapshot?.kernel?.connected != true && !rootEnv.ebpfAttached) -> "冻结已停用 (无 eBPF)"
+                else -> "原生 eBPF 唤醒"
+            }
             PageLargeTitle(
                 title = "FreezerX",
                 subtitle = if (isConnected) {
-                    "${if (snapshot?.kernel?.connected == true) "原生 eBPF 唤醒" else "Root 直控"} · ${power.level}% · ${String.format(Locale.US, "%.1f°C", power.tempC)}"
+                    "$engineLabel · ${power.level}% · ${String.format(Locale.US, "%.1f°C", power.tempC)}"
                 } else {
                     "授权 Root 后 1 秒激活，无需重启"
                 },
@@ -442,9 +448,13 @@ fun OverviewScreen(
             LiquidGlassCard(radius = 30.dp, contentPadding = 20.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.weight(1f)) {
+                        val kState = snapshot?.kernel?.state
+                        val ebpfReady = snapshot?.kernel?.connected == true || rootEnv.ebpfAttached
                         Text(
                             text = when {
                                 !isConnected -> "等待 Root 授权"
+                                kState == "STALE" -> "守护进程心跳异常"
+                                kState == "EBPF_MISSING" || !ebpfReady -> "冻结已停用（无 eBPF）"
                                 dryRun -> "演练模式（仅观察）"
                                 isRunning && power.charging && chargingRelax -> "充电暂缓冻结中"
                                 isRunning -> "智冻守护中"
@@ -457,7 +467,11 @@ fun OverviewScreen(
                         Spacer(Modifier.height(3.dp))
                         val envSubtitle = if (isConnected) {
                             val prov = rootEnv.rootProvider.ifBlank { "Root" }
-                            val engine = if (snapshot?.kernel?.connected == true || rootEnv.ebpfAttached) "eBPF 已挂载" else "cgroup v2"
+                            val engine = when {
+                                kState == "STALE" -> "心跳超时 · 正在尝试自动重启"
+                                ebpfReady -> "eBPF 已挂载 · 同步唤醒保护中"
+                                else -> "内核未挂载 eBPF · 仅记录功耗（防死锁保护）"
+                            }
                             "$prov · $engine"
                         } else {
                             "授权 Root 后 1 秒在线生效"

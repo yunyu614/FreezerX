@@ -122,7 +122,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
                     try {
                         val ctrl = RootFreezerController.get(context)
                         ctrl.startAsync()
-                        ctrl.sendDirectDaemonCmd("THAW_ALL")
+                        ctrl.thawAll()
                         FreezerWidgetProvider.requestUpdate(context, force = true)
                     } finally {
                         pending.finish()

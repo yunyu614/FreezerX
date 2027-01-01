@@ -86,7 +86,7 @@ object FloatingPowerOverlay {
         return CapsuleConfig(
             offsetX = p.getInt(KEY_X, 0).coerceIn(-240, 240),
             offsetY = p.getInt(KEY_Y, 6).coerceIn(0, 120),
-            fontSizeDp = p.getFloat(KEY_FONT, 7.0f).coerceIn(5.5f, 12.0f),
+            fontSizeDp = p.getFloat(KEY_FONT, 10.5f).coerceIn(5.5f, 14.0f),
             alphaPct = p.getInt(KEY_ALPHA, 64).coerceIn(20, 95),
             showPower = p.getBoolean(KEY_SHOW_POWER, true),
             showTemp = p.getBoolean(KEY_SHOW_TEMP, true),
