@@ -197,12 +197,12 @@ fun SettingsScreen(
         }
         helperScope.launch {
             val saved = withContext(Dispatchers.IO) {
-                val text = channel.exportConfig()
+                val text = PowerMonitor.get(context).exportFullBackupJson()
                 runCatching {
                     context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) } != null
                 }.getOrDefault(false)
             }
-            localBackupMsg = if (saved) "配置已导出至本地 JSON" else "导出失败：无法写入目标文件"
+            localBackupMsg = if (saved) "完整配置已导出至本地 JSON（含规则/游戏/微胶囊/场景）" else "导出失败：无法写入目标文件"
         }
     }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -228,7 +228,8 @@ fun SettingsScreen(
                 text.fold(
                     onSuccess = { raw ->
                         if (raw == null) "无法读取文件"
-                        else channel.importConfig(raw).fold({ "配置已导入并生效" }, { "导入失败：${it.message}" })
+                        else if (PowerMonitor.get(context).importFullBackupJson(raw)) "完整配置已导入并生效"
+                        else "导入失败：JSON 格式或校验未通过"
                     },
                     onFailure = { "导入失败：${it.message}" },
                 )
@@ -747,7 +748,7 @@ fun SettingsScreen(
     }
     FreezerModalSheet(
         visible = activeSheet == SettingsSheetTarget.DIAGNOSTICS,
-        title = "一键墓碑体检与诊断",
+        title = "一键环境体检与守护诊断",
         fullHeight = true,
         onDismiss = { activeSheet = SettingsSheetTarget.NONE },
     ) {
@@ -764,11 +765,7 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            if (licenseState.hasProAccess) {
-                                "包含 Pro 守护进程指令往返延迟实测，全 ROM 通用。"
-                            } else {
-                                "免费版覆盖 5 项基础环境体检；激活 Pro 解锁守护响应延迟实测。"
-                            },
+                            "覆盖 Root、守护心跳、eBPF 探针、cgroup 可写性、模块状态与往返延迟（全部免费开放）。",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.secondaryContent,
                         )
@@ -781,13 +778,27 @@ fun SettingsScreen(
                             diagRunning = true
                             helperScope.launch {
                                 diagItems = withContext(Dispatchers.IO) {
-                                    rootController.runEnvironmentDiagnostics(includeLatencyTest = licenseState.hasProAccess)
+                                    rootController.runEnvironmentDiagnostics(includeLatencyTest = true)
                                 }
                                 diagRunning = false
                             }
                         },
                     ) { Text(if (diagRunning) "检测中" else "重新检测", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                 }
+                Spacer(Modifier.height(10.dp))
+                LiquidActionButton(
+                    compact = true,
+                    enabled = !diagRunning,
+                    onClick = {
+                        helperScope.launch {
+                            val report = withContext(Dispatchers.IO) { rootController.exportDiagnosticReport() }
+                            val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("FreezerX 诊断报告", report))
+                            android.widget.Toast.makeText(context, "已复制脱敏诊断报告到剪贴板，可直接粘贴反馈", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("复制脱敏诊断报告（反馈排障用）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
             }
         }
         items(diagItems, key = { "diag:${it.title}" }) { item ->
@@ -940,84 +951,6 @@ fun SettingsScreen(
                     checked = dualAppSync,
                     onCheckedChange = { rootController.setDualAppSync(it) },
                 )
-            }
-        }
-        item {
-            LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text("游戏专注模式（自动加压）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = palette.content)
-                    Spacer(Modifier.width(6.dp))
-                    Surface(shape = CircleShape, color = palette.accent.copy(alpha = 0.14f)) {
-                        Text("Pro", style = MaterialTheme.typography.labelSmall, color = palette.accent, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
-                    }
-                    Spacer(Modifier.weight(1f))
-                    if (gameFocusActive && licenseState.hasProAccess) {
-                        Surface(shape = CircleShape, color = palette.success.copy(alpha = 0.16f)) {
-                            Text("游戏加压中", style = MaterialTheme.typography.labelSmall, color = palette.success, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                GlassSwitchLine(
-                    title = "进游戏自动冻结全部后台",
-                    subtitle = when {
-                        !licenseState.hasProAccess -> "Pro 专属功能（7 天试用可用）· 进游戏瞬间冻结其余后台释放内存"
-                        gameFocusPackages.isEmpty() -> "未手动指定时自动识别游戏；也可点击下方按钮自定义任意游戏名单"
-                        else -> "已指定 ${gameFocusPackages.size} 款游戏，进入前台自动冻结其余非白名单后台"
-                    },
-                    checked = gameFocusEnabled && licenseState.hasProAccess,
-                    onCheckedChange = { on ->
-                        if (on && !licenseState.hasProAccess) {
-                            activeSheet = SettingsSheetTarget.ACTIVATION
-                        } else {
-                            rootController.setGameFocusEnabled(on)
-                        }
-                    },
-                )
-                if (gameFocusPackages.isNotEmpty() && licenseState.hasProAccess) {
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        for (gPkg in gameFocusPackages.sorted()) {
-                            val gName = rememberAppLabel(gPkg)
-                            Surface(
-                                shape = CircleShape,
-                                color = palette.accent.copy(alpha = 0.15f),
-                                border = BorderStroke(0.8.dp, palette.accent.copy(alpha = 0.5f)),
-                                modifier = Modifier.clip(CircleShape).clickable { rootController.toggleGameFocusPackage(gPkg) },
-                            ) {
-                                Text(
-                                    "$gName ×",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.accent,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                LiquidActionButton(
-                    compact = true,
-                    prominent = gameFocusEnabled && licenseState.hasProAccess,
-                    onClick = {
-                        if (!licenseState.hasProAccess) {
-                            activeSheet = SettingsSheetTarget.ACTIVATION
-                        } else {
-                            showGamePickerSheet = true
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        if (gameFocusPackages.isEmpty()) "选择 / 自定义游戏名单" else "管理游戏名单（已选 ${gameFocusPackages.size} 款）",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
             }
         }
         item {
@@ -1282,7 +1215,7 @@ fun SettingsScreen(
                             }
                             cloudBusy = true
                             helperScope.launch {
-                                licenseManager.saveCloudBackup(channel.exportConfig())
+                                licenseManager.saveCloudBackup(PowerMonitor.get(context).exportFullBackupJson())
                                     .onSuccess { msg ->
                                         message = msg
                                         licenseManager.listCloudBackups().onSuccess { cloudBackups = it }
@@ -1296,7 +1229,7 @@ fun SettingsScreen(
                     LiquidActionButton(
                         enabled = !cloudBusy,
                         onClick = {
-                            if (!licenseState.isPro) {
+                            if (!licenseState.isProActive) {
                                 activeSheet = SettingsSheetTarget.ACTIVATION
                                 return@LiquidActionButton
                             }
@@ -1304,10 +1237,11 @@ fun SettingsScreen(
                             helperScope.launch {
                                 licenseManager.loadCloudBackup()
                                     .onSuccess { jsonText ->
-                                        message = channel.importConfig(jsonText).fold(
-                                            { "已从云端恢复最新托管规则并生效" },
-                                            { "云端规则解析失败：${it.message}" },
-                                        )
+                                        message = if (PowerMonitor.get(context).importFullBackupJson(jsonText)) {
+                                            "已从云端恢复完整配置并生效"
+                                        } else {
+                                            "云端配置解析失败"
+                                        }
                                     }
                                     .onFailure { message = it.message ?: "云恢复失败" }
                                 cloudBusy = false
@@ -1372,10 +1306,11 @@ fun SettingsScreen(
                                                 helperScope.launch {
                                                     licenseManager.loadCloudBackup(entry.backupDate)
                                                         .onSuccess { jsonText ->
-                                                            message = channel.importConfig(jsonText).fold(
-                                                                { "已恢复 ${entry.backupDate} 的云端规则并生效" },
-                                                                { "云端规则解析失败：${it.message}" },
-                                                            )
+                                                            message = if (PowerMonitor.get(context).importFullBackupJson(jsonText)) {
+                                                                "已恢复 ${entry.backupDate} 的完整配置并生效"
+                                                            } else {
+                                                                "云端配置解析失败"
+                                                            }
                                                         }
                                                         .onFailure { message = it.message ?: "云恢复失败" }
                                                     cloudBusy = false
@@ -1433,16 +1368,16 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "将所有应用托管策略与延迟参数导出为本地文件，离线随时导入。",
+                    "将所有应用托管策略、延迟参数、微信/QQ 专项、游戏名单、微胶囊与自动场景导出为本地完整 JSON，离线随时导入（向下兼容旧版备份）。",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryContent,
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     LiquidActionButton(
-                        onClick = { export.launch("freezerx-config.json") },
+                        onClick = { export.launch("freezerx-config-v2.json") },
                         modifier = Modifier.weight(1f),
-                    ) { Text("导出 JSON", fontSize = 14.sp, maxLines = 1, fontWeight = FontWeight.SemiBold) }
+                    ) { Text("导出完整 JSON", fontSize = 14.sp, maxLines = 1, fontWeight = FontWeight.SemiBold) }
                     LiquidActionButton(
                         onClick = { import.launch(arrayOf("application/json", "text/plain", "*/*")) },
                         modifier = Modifier.weight(1f),
@@ -1451,6 +1386,35 @@ fun SettingsScreen(
                 localBackupMsg?.let {
                     Spacer(Modifier.height(10.dp))
                     Text(it, style = MaterialTheme.typography.bodySmall, color = palette.accent)
+                }
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 12.dp))
+                var confirmWipeLocal by remember { mutableStateOf(false) }
+                if (confirmWipeLocal) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        LiquidActionButton(
+                            compact = true,
+                            onClick = { confirmWipeLocal = false },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("取消", fontSize = 12.sp) }
+                        LiquidActionButton(
+                            compact = true,
+                            prominent = true,
+                            onClick = {
+                                confirmWipeLocal = false
+                                helperScope.launch {
+                                    withContext(Dispatchers.IO) { rootController.wipeAllRootData() }
+                                    localBackupMsg = "已解冻全部后台并清除 /data/adb/freezerx 残留数据"
+                                }
+                            },
+                            modifier = Modifier.weight(1.4f),
+                        ) { Text("确认彻底清除 Root 残留", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                    }
+                } else {
+                    LiquidActionButton(
+                        compact = true,
+                        onClick = { confirmWipeLocal = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("彻底清除本机 Root 残留数据（卸载前清理用）", fontSize = 12.sp) }
                 }
             }
         }

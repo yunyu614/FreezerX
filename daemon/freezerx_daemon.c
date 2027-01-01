@@ -47,11 +47,14 @@
 #define LOCK_PATH         BASE_DIR "/daemon.lock"
 #define FROZEN_LOG_TMP    BASE_DIR "/frozen_paths.txt.tmp"
 #define FROZEN_LOG_PATH   BASE_DIR "/frozen_paths.txt"
+#define GAME_UIDS_PATH    BASE_DIR "/game_uids.txt"
 
-#define HARD_MIN_OOM_ADJ 250
-#define MAX_MANAGED      1024
-#define MAX_PROCS        2048
-#define MAX_WAKE_SRC     4
+#define HARD_MIN_OOM_ADJ  250
+#define AGGR_MIN_OOM_ADJ  200
+#define MAX_MANAGED       1024
+#define MAX_PROCS         2048
+#define MAX_GAME_UIDS     256
+#define MAX_WAKE_SRC      4
 
 struct binder_wake_event {
     uint32_t target_pid;
@@ -99,6 +102,10 @@ struct daemon_config {
     bool screen_off_deep_sleep;
     bool zram_reclaim;
     bool allow_no_ebpf;
+    bool game_focus;
+    bool high_temp_extreme;
+    bool low_batt_extreme;
+    int  low_batt_threshold;
     int  bg_delay_ms;
     int  screen_off_delay_ms;
     int  temp_thaw_ms;
@@ -116,6 +123,10 @@ static struct daemon_config g_cfg = {
     .screen_off_deep_sleep = true,
     .zram_reclaim = true,
     .allow_no_ebpf = false,
+    .game_focus = false,
+    .high_temp_extreme = false,
+    .low_batt_extreme = false,
+    .low_batt_threshold = 20,
     .bg_delay_ms = 3000,
     .screen_off_delay_ms = 1000,
     .temp_thaw_ms = 5000,
@@ -128,6 +139,13 @@ static int g_uid_count = 0;
 static struct proc_entry g_procs[MAX_PROCS];
 static int g_proc_count = 0;
 
+static int g_game_uids[MAX_GAME_UIDS];
+static int g_game_uid_count = 0;
+static bool g_game_focus_active = false;
+static bool g_auto_extreme_active = false;
+static int g_last_temp_dc = 300;
+static int g_last_batt_level = 100;
+
 static struct bpf_object *g_bpf_obj = NULL;
 static struct bpf_link *g_bpf_link = NULL;
 static struct ring_buffer *g_rb = NULL;
@@ -135,7 +153,10 @@ static pthread_mutex_t g_state_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t g_ebpf_thread;
 static bool g_ebpf_thread_started = false;
 static int g_frozen_map_fd = -1;
+static int g_drops_map_fd = -1;
 static bool g_ebpf_attached = false;
+static char g_ebpf_err[192] = "";
+static uint64_t g_ringbuf_drops = 0;
 static int g_last_frozen_apps = 0;
 static int g_fg_uid = -1;
 static uint64_t g_blocked_total = 0;
@@ -506,9 +527,12 @@ static bool update_bpf_frozen(int pid, int uid, bool frozen)
 }
 
 /*
- * Safe freeze ordering: register PID in BPF frozen_pids map BEFORE freezing cgroup,
- * closing the race window where a synchronous Binder transaction arrives mid-freeze
- * and misses the wake event. Roll back BPF map entry if cgroup write fails.
+ * Safe freeze ordering (Write-Freeze-Verify):
+ * 1. Register PID in BPF frozen_pids map BEFORE freezing cgroup.
+ * 2. Write cgroup.freeze = 1.
+ * 3. Re-verify PID is still present in frozen_pids map: if an eBPF wake callback
+ *    removed it in the microsecond window between steps 1 and 2, roll back freeze=0
+ *    immediately to prevent orphaned frozen processes without wake protection.
  */
 static bool freeze_proc_safe(struct proc_entry *p)
 {
@@ -518,6 +542,15 @@ static bool freeze_proc_safe(struct proc_entry *p)
     if (!write_cgroup_freeze(p->cg_path, true)) {
         update_bpf_frozen(p->pid, p->uid, false);
         return false;
+    }
+    if (g_frozen_map_fd >= 0) {
+        uint32_t k = (uint32_t)p->pid;
+        uint32_t v = 0;
+        if (bpf_map_lookup_elem(g_frozen_map_fd, &k, &v) != 0) {
+            write_cgroup_freeze(p->cg_path, false);
+            p->frozen = false;
+            return false;
+        }
     }
     p->frozen = true;
     return true;
@@ -603,17 +636,26 @@ static int on_ebpf_event(void *ctx, void *data, size_t size)
     /* Safety rules:
      * 1. ALWAYS thaw calls from system UIDs (appId < 10000, including secondary-user system UIDs), even if oneway.
      * 2. ALWAYS thaw synchronous (non-oneway) Binder calls so callers never deadlock/ANR.
-     * 3. Only block oneway (async) wakeups from background third-party apps. */
-    if (ev->oneway && g_cfg.block_chain_wake &&
-        from_is_app && from_uid != (int)ev->target_uid && from_uid != g_fg_uid) {
-        int from_adj = read_proc_oom_adj((int)ev->from_pid);
-        if (from_adj >= HARD_MIN_OOM_ADJ) {
+     * 3. Block oneway (async) wakeups from background third-party apps when global block_chain_wake is enabled
+     *    OR when the target UID is in ISOLATED (profile == 3) mode. */
+    if (ev->oneway && from_is_app && from_uid != (int)ev->target_uid && from_uid != g_fg_uid) {
+        bool should_block = g_cfg.block_chain_wake;
+        if (!should_block) {
             pthread_mutex_lock(&g_state_mu);
-            struct managed_uid *mb = find_managed((int)ev->target_uid);
-            g_blocked_total++;
-            if (mb) mb->blocked_count++;
+            struct managed_uid *mt = find_managed((int)ev->target_uid);
+            if (mt && mt->profile == 3) should_block = true;
             pthread_mutex_unlock(&g_state_mu);
-            return 0;
+        }
+        if (should_block) {
+            int from_adj = read_proc_oom_adj((int)ev->from_pid);
+            if (from_adj >= AGGR_MIN_OOM_ADJ) {
+                pthread_mutex_lock(&g_state_mu);
+                struct managed_uid *mb = find_managed((int)ev->target_uid);
+                g_blocked_total++;
+                if (mb) mb->blocked_count++;
+                pthread_mutex_unlock(&g_state_mu);
+                return 0;
+            }
         }
     }
 
@@ -642,7 +684,13 @@ static int on_ebpf_event(void *ctx, void *data, size_t size)
     }
 
     if (m && any_thawed) {
-        m->temp_thaw_until_ms = mono_ms() + g_cfg.temp_thaw_ms;
+        int eff_thaw_ms = g_cfg.temp_thaw_ms;
+        if (m->profile == 3) {
+            eff_thaw_ms = eff_thaw_ms > 2000 ? 2000 : eff_thaw_ms;
+        } else if (m->profile == 2) {
+            eff_thaw_ms = eff_thaw_ms > 3000 ? 3000 : eff_thaw_ms;
+        }
+        m->temp_thaw_until_ms = mono_ms() + eff_thaw_ms;
         m->bg_since_ms = 0;
         m->frozen_since_ms = 0;
         m->reclaimed_this_freeze = false;
@@ -680,30 +728,65 @@ static void *ebpf_wake_thread_fn(void *arg)
     return NULL;
 }
 
+static int libbpf_capture_print(enum libbpf_print_level level, const char *fmt, va_list args)
+{
+    if (level == LIBBPF_DEBUG) return 0;
+    char tmp[180];
+    vsnprintf(tmp, sizeof(tmp), fmt, args);
+    /* Strip quotes/newlines so g_ebpf_err is JSON-safe */
+    for (char *p = tmp; *p; p++) {
+        if (*p == '\n' || *p == '\r' || *p == '"' || *p == '\\') *p = ' ';
+    }
+    if (level == LIBBPF_WARN && tmp[0] != '\0') {
+        snprintf(g_ebpf_err, sizeof(g_ebpf_err), "%.180s", tmp);
+    }
+    fprintf(stderr, "[libbpf] %s\n", tmp);
+    return 0;
+}
+
 static void init_ebpf(void)
 {
     struct rlimit rl = { RLIM_INFINITY, RLIM_INFINITY };
     setrlimit(RLIMIT_MEMLOCK, &rl);
 
-    libbpf_set_print(NULL);
+    g_ebpf_err[0] = '\0';
+    libbpf_set_print(libbpf_capture_print);
     g_bpf_obj = bpf_object__open_file(BPF_OBJ_PATH, NULL);
-    if (!g_bpf_obj) return;
+    if (!g_bpf_obj) {
+        if (!g_ebpf_err[0]) snprintf(g_ebpf_err, sizeof(g_ebpf_err), "open_file failed (errno=%d)", errno);
+        return;
+    }
     if (bpf_object__load(g_bpf_obj) != 0) {
+        if (!g_ebpf_err[0]) snprintf(g_ebpf_err, sizeof(g_ebpf_err), "bpf_load failed (errno=%d)", errno);
         bpf_object__close(g_bpf_obj);
         g_bpf_obj = NULL;
         return;
     }
     struct bpf_program *prog = bpf_object__find_program_by_name(g_bpf_obj, "handle_binder_transaction");
-    if (!prog) goto fail;
+    if (!prog) {
+        snprintf(g_ebpf_err, sizeof(g_ebpf_err), "program handle_binder_transaction not found");
+        goto fail;
+    }
     g_bpf_link = bpf_program__attach(prog);
-    if (!g_bpf_link) goto fail;
+    if (!g_bpf_link) {
+        if (!g_ebpf_err[0]) snprintf(g_ebpf_err, sizeof(g_ebpf_err), "tracepoint attach failed (errno=%d)", errno);
+        goto fail;
+    }
     g_frozen_map_fd = bpf_object__find_map_fd_by_name(g_bpf_obj, "frozen_pids");
+    g_drops_map_fd = bpf_object__find_map_fd_by_name(g_bpf_obj, "ringbuf_drops");
     int rb_fd = bpf_object__find_map_fd_by_name(g_bpf_obj, "wake_events");
-    if (g_frozen_map_fd < 0 || rb_fd < 0) goto fail;
+    if (g_frozen_map_fd < 0 || rb_fd < 0) {
+        snprintf(g_ebpf_err, sizeof(g_ebpf_err), "required bpf maps missing");
+        goto fail;
+    }
     g_rb = ring_buffer__new(rb_fd, on_ebpf_event, NULL, NULL);
-    if (!g_rb) goto fail;
+    if (!g_rb) {
+        snprintf(g_ebpf_err, sizeof(g_ebpf_err), "ring_buffer__new failed (errno=%d)", errno);
+        goto fail;
+    }
 
     g_ebpf_attached = true;
+    g_ebpf_err[0] = '\0';
     fprintf(stderr, "[freezerx-daemon] eBPF attached\n");
     fflush(stderr);
     return;
@@ -713,6 +796,7 @@ fail:
     if (g_bpf_link) { bpf_link__destroy(g_bpf_link); g_bpf_link = NULL; }
     if (g_bpf_obj) { bpf_object__close(g_bpf_obj); g_bpf_obj = NULL; }
     g_frozen_map_fd = -1;
+    g_drops_map_fd = -1;
     g_ebpf_attached = false;
 }
 
@@ -736,6 +820,13 @@ static void load_config(void)
         else if (strcmp(line, "screen_off_deep_sleep") == 0) g_cfg.screen_off_deep_sleep = atoi(val) != 0;
         else if (strcmp(line, "zram_reclaim") == 0) g_cfg.zram_reclaim = atoi(val) != 0;
         else if (strcmp(line, "allow_no_ebpf") == 0) g_cfg.allow_no_ebpf = atoi(val) != 0;
+        else if (strcmp(line, "game_focus") == 0) g_cfg.game_focus = atoi(val) != 0;
+        else if (strcmp(line, "high_temp_extreme") == 0) g_cfg.high_temp_extreme = atoi(val) != 0;
+        else if (strcmp(line, "low_batt_extreme") == 0) g_cfg.low_batt_extreme = atoi(val) != 0;
+        else if (strcmp(line, "low_batt_threshold") == 0) {
+            int t = atoi(val);
+            g_cfg.low_batt_threshold = (t >= 5 && t <= 50) ? t : 20;
+        }
         else if (strcmp(line, "bg_delay_ms") == 0) g_cfg.bg_delay_ms = atoi(val);
         else if (strcmp(line, "screen_off_delay_ms") == 0) g_cfg.screen_off_delay_ms = atoi(val);
         else if (strcmp(line, "temp_thaw_ms") == 0) g_cfg.temp_thaw_ms = atoi(val);
@@ -1177,6 +1268,8 @@ static void record_power_sample(bool screen_on, bool charging)
     int temp_dc = read_file_str("/sys/class/power_supply/battery/temp", buf, sizeof(buf)) ? atoi(buf) : 300;
     if (temp_dc > 1500) temp_dc /= 100; /* millidegree C kernels -> deci-C */
     else if (temp_dc < -200) temp_dc = 300;
+    g_last_temp_dc = temp_dc;
+    if (level > 0 && level <= 100) g_last_batt_level = level;
 
     int volt_mv = (raw_volt > 100000) ? (int)(raw_volt / 1000) : (int)raw_volt;
     long abs_cur = raw_cur < 0 ? -raw_cur : raw_cur;
@@ -1313,12 +1406,45 @@ static int read_first_int(const char **paths, size_t n, int fallback, bool allow
     return fallback;
 }
 
+static void load_game_uids(void)
+{
+    g_game_uid_count = 0;
+    FILE *f = fopen(GAME_UIDS_PATH, "re");
+    if (!f) return;
+    char line[64];
+    while (fgets(line, sizeof(line), f) && g_game_uid_count < MAX_GAME_UIDS) {
+        int uid = atoi(line);
+        if (uid >= 10000) g_game_uids[g_game_uid_count++] = uid;
+    }
+    fclose(f);
+}
+
+static bool is_game_uid(int uid)
+{
+    if (uid < 10000) return false;
+    for (int i = 0; i < g_game_uid_count; i++) {
+        if (g_game_uids[i] == uid) return true;
+    }
+    return false;
+}
+
 static void evaluate_and_write_status(bool screen_on, bool charging)
 {
     int64_t wall_now = now_ms();
     int64_t now = mono_ms();
-    int delay_ms = screen_on ? g_cfg.bg_delay_ms : g_cfg.screen_off_delay_ms;
     bool pause_by_charge = (charging && g_cfg.charging_relax);
+
+    /* Daemon-side auto-extreme (works even when the App UI process is killed) */
+    bool temp_trigger = g_cfg.high_temp_extreme && (g_last_temp_dc >= 420);
+    bool batt_trigger = g_cfg.low_batt_extreme && !charging && (g_last_batt_level > 0 && g_last_batt_level <= g_cfg.low_batt_threshold);
+    g_auto_extreme_active = (temp_trigger || batt_trigger);
+
+    int base_delay_ms = screen_on ? g_cfg.bg_delay_ms : g_cfg.screen_off_delay_ms;
+    if (g_auto_extreme_active) {
+        int ext = screen_on ? 1500 : 500;
+        if (base_delay_ms > ext) base_delay_ms = ext;
+    }
+    int delay_ms = base_delay_ms;
 
     static const char *cycle_paths[] = {
         "/sys/class/power_supply/battery/cycle_count",
@@ -1374,15 +1500,47 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
     g_fg_uid = fg;
     g_has_pending_freeze = false;
 
-    fprintf(out, "{\"ts\":%lld,\"ebpf\":%s,\"dryRun\":%s,\"enabled\":%s,\"screenOn\":%s,\"charging\":%s,"
+    /* Daemon-side Game Focus detection (millisecond/1s reaction without relying on App polling) */
+    bool now_in_game = (g_cfg.game_focus && screen_on && is_game_uid(fg));
+    if (now_in_game && !g_game_focus_active && g_cfg.enabled && !g_cfg.dry_run) {
+        /* Entered a game: immediately freeze eligible background apps */
+        for (int i = 0; i < g_uid_count; i++) {
+            struct managed_uid *gm = &g_uids[i];
+            if (gm->profile == 0 || gm->uid == fg) continue;
+            int g_min_adj = (gm->profile == 2 || gm->profile == 3) ? AGGR_MIN_OOM_ADJ : HARD_MIN_OOM_ADJ;
+            for (int j = 0; j < g_proc_count; j++) {
+                if (g_procs[j].uid != gm->uid || g_procs[j].frozen || g_procs[j].keep_push_alive) continue;
+                int live_adj = read_proc_oom_adj(g_procs[j].pid);
+                if (live_adj >= g_min_adj) freeze_proc_safe(&g_procs[j]);
+            }
+        }
+    }
+    g_game_focus_active = now_in_game;
+
+    if (g_drops_map_fd >= 0) {
+        uint32_t k = 0;
+        uint64_t d = 0;
+        if (bpf_map_lookup_elem(g_drops_map_fd, &k, &d) == 0) {
+            g_ringbuf_drops = d;
+        }
+    }
+
+    fprintf(out, "{\"ts\":%lld,\"pid\":%d,\"ver\":\"2.4.0\",\"ebpf\":%s,\"ebpfErr\":\"%s\",\"ringbufDrops\":%llu,"
+                 "\"dryRun\":%s,\"enabled\":%s,\"screenOn\":%s,\"charging\":%s,"
+                 "\"gameFocusActive\":%s,\"autoExtremeActive\":%s,"
                  "\"cycleCount\":%d,\"chargeFull\":%d,\"chargeDesign\":%d,"
                  "\"fgUid\":%d,\"blockedWakes\":%llu,\"reclaimSupported\":%s,\"apps\":[",
             (long long)wall_now,
+            (int)getpid(),
             g_ebpf_attached ? "true" : "false",
+            g_ebpf_err,
+            (unsigned long long)g_ringbuf_drops,
             g_cfg.dry_run ? "true" : "false",
             g_cfg.enabled ? "true" : "false",
             screen_on ? "true" : "false",
             charging ? "true" : "false",
+            g_game_focus_active ? "true" : "false",
+            g_auto_extreme_active ? "true" : "false",
             cycle_count, charge_full, charge_design,
             g_fg_uid, (unsigned long long)g_blocked_total,
             (g_reclaim_supported == 1) ? "true" : "false");
@@ -1412,7 +1570,22 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
         }
 
         const char *state = "ACTIVE";
-        int eff_min_adj = (m->profile >= 2) ? HARD_MIN_OOM_ADJ : g_cfg.min_oom_adj;
+        /* Differentiate 4 hosting profiles:
+         * 0=FREE: exempt
+         * 1=SMART: oom_adj >= 250 (preserves audio/nav/download/FGS), global delay
+         * 2=AGGRESSIVE: oom_adj >= 200 (also freezes perceptible keep-alive), shorter delay (<=1s bg / 0s off)
+         * 3=ISOLATED: oom_adj >= 200, fastest delay (<=500ms bg / 0s off), forced chain-wake block & <=2s thaw
+         * 4=SOCIAL_PUSH: keep :push/:MSF alive, freeze heavy children after >=12s */
+        int eff_min_adj = (m->profile == 2 || m->profile == 3) ? AGGR_MIN_OOM_ADJ : g_cfg.min_oom_adj;
+        int eff_delay_ms = delay_ms;
+        if (m->profile == 2) {
+            eff_delay_ms = screen_on ? (delay_ms > 1000 ? 1000 : delay_ms) : 0;
+        } else if (m->profile == 3) {
+            eff_delay_ms = screen_on ? (delay_ms > 500 ? 500 : delay_ms) : 0;
+        }
+        if (g_game_focus_active && m->uid != fg && m->profile != 0 && m->profile != 4) {
+            eff_delay_ms = 0;
+        }
 
         if (!g_cfg.enabled || g_cfg.dry_run || pause_by_charge || m->profile == 0) {
             for (int j = 0; j < g_proc_count; j++) {
@@ -1533,7 +1706,7 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
                     }
                     m->reclaimed_this_freeze = true;
                 }
-            } else if (now - m->bg_since_ms >= delay_ms) {
+            } else if (now - m->bg_since_ms >= eff_delay_ms) {
                 if (g_cfg.dry_run) {
                     state = "PENDING_FREEZE";
                 } else {
@@ -1612,6 +1785,16 @@ int main(void)
     signal(SIGPIPE, SIG_IGN);
     mkdir(BASE_DIR, 0755);
 
+    /* Protect daemon from LMKD / OOM killer */
+    {
+        int oom_fd = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
+        if (oom_fd >= 0) {
+            ssize_t ignored = write(oom_fd, "-900", 4);
+            (void)ignored;
+            close(oom_fd);
+        }
+    }
+
     /* Single-instance lock prevents dual-daemon split-brain */
     int lock_fd = open(LOCK_PATH, O_CREAT | O_RDWR, 0644);
     if (lock_fd >= 0) {
@@ -1668,6 +1851,7 @@ int main(void)
             g_pending_reclaim_count = 0;
             load_config();
             load_managed_uids();
+            load_game_uids();
             scan_cgroup_procs();
             evaluate_and_write_status(screen_on, charging);
             int reclaim_n = g_pending_reclaim_count;

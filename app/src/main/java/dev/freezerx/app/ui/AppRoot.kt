@@ -78,6 +78,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -331,7 +332,22 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleShortcutIntent(intent: Intent?, rootController: RootFreezerController) {
-        when (intent?.action) {
+        val action = intent?.action ?: return
+        if (!action.startsWith("dev.freezerx.app.ACTION_SHORTCUT_")) return
+        // Reject explicit shortcut intents launched by untrusted third-party apps (allow self & default launcher)
+        val caller = if (Build.VERSION.SDK_INT >= 34) {
+            runCatching { launchedFromPackage }.getOrNull()
+        } else {
+            callingPackage ?: referrer?.host
+        }
+        val homePkg = runCatching {
+            val hi = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            packageManager.resolveActivity(hi, 0)?.activityInfo?.packageName
+        }.getOrNull()
+        if (!caller.isNullOrBlank() && caller != packageName && caller != homePkg && caller != "android" && caller != "com.android.systemui") {
+            return
+        }
+        when (action) {
             "dev.freezerx.app.ACTION_SHORTCUT_FREEZE_BG" -> {
                 rootController.freezeAllBackgroundNow()
                 Toast.makeText(this, "正在冻结全部非白名单后台", Toast.LENGTH_SHORT).show()
@@ -384,7 +400,7 @@ fun AppRoot(
     var onboardingDone by remember { mutableStateOf(OnboardingPrefs.isCompleted(context)) }
     val channel = remember { ClientChannel.get() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var page by remember { mutableStateOf(Page.Overview) }
+    var page by rememberSaveable { mutableStateOf(Page.Overview) }
     var visitedPages by remember { mutableStateOf(setOf(Page.Overview)) }
     val snapshot by channel.snapshot.collectAsStateWithLifecycle()
     val logs by channel.logs.collectAsStateWithLifecycle()
@@ -489,13 +505,13 @@ fun AppRoot(
     LaunchedEffect(appReloadEpoch) {
         UpdateChecker.check(context, force = false).onSuccess { info ->
             if (info != null) {
+                // Non-intrusive: show update banner on Overview; open dialog only when user taps it
                 availableUpdate = info
-                showUpdateDialog = true
             }
         }
     }
 
-    // Automatically check for new versions whenever the app returns to foreground and show changelog dialog
+    // Automatically check for new versions (throttled to 12h inside UpdateChecker) without popup interruption
     val foregroundUpdateScope = rememberCoroutineScope()
     DisposableEffect(lifecycle) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -505,7 +521,6 @@ fun AppRoot(
                     UpdateChecker.check(context, force = false).onSuccess { info ->
                         if (info != null) {
                             availableUpdate = info
-                            showUpdateDialog = true
                         }
                     }
                 }
@@ -527,10 +542,10 @@ fun AppRoot(
         }
     }
 
-    LaunchedEffect(licenseState.isPro, onboardingDone) {
-        if (onboardingDone && licenseState.isPro) {
+    LaunchedEffect(licenseState.isProActive, onboardingDone) {
+        if (onboardingDone && licenseState.isProActive) {
             delay(4_000L)
-            licenseManager.maybeRunDailyAutoBackup { channel.exportConfig() }
+            licenseManager.maybeRunDailyAutoBackup { monitor.exportFullBackupJson() }
         }
     }
 
@@ -540,7 +555,10 @@ fun AppRoot(
             onSelectPreset = { preset ->
                 channel.updateConfig { it.copy(global = preset.applyTo(it.global)) }
             },
-            onFinish = { onboardingDone = true },
+            onFinish = {
+                onboardingDone = true
+                rootController.startAsync()
+            },
         )
         return
     }
@@ -550,7 +568,10 @@ fun AppRoot(
             while (true) {
                 channel.send(ControlCommand(CommandType.SYNC))
                 channel.refreshLink()
-                withContext(Dispatchers.IO) { monitor.sampleNow() }
+                // Avoid duplicate sampling when PowerMonitorService FGS is already ticking
+                if (!dev.freezerx.app.power.PowerMonitorService.isRunning) {
+                    withContext(Dispatchers.IO) { monitor.sampleNow() }
+                }
                 delay(3_000)
             }
         }
@@ -1001,9 +1022,14 @@ fun AppRoot(
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (dlError != null) {
                                 TextButton(onClick = {
+                                    val safeUrl = if (UpdateChecker.isAllowedDownloadUrl(upd.downloadUrl)) {
+                                        upd.downloadUrl
+                                    } else {
+                                        "https://freezerx.liancan.top/"
+                                    }
                                     runCatching {
                                         context.startActivity(
-                                            Intent(Intent.ACTION_VIEW, Uri.parse(upd.downloadUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                                         )
                                     }
                                 }) { Text("浏览器下载") }

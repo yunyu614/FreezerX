@@ -190,7 +190,25 @@ fun PowerTimelineChart(
         val minTemp = (tempVals.min() - 2f).coerceAtLeast(15f)
         val maxTemp = (tempVals.max() + 2f).coerceAtLeast(minTemp + 5f)
 
-        // Upper track: unified multi-metric chart (Power area + Battery dashed + Temp subtle)
+        val minTs = samples.first().timestamp
+        val maxTs = samples.last().timestamp
+        val timeSpanMs = (maxTs - minTs).coerceAtLeast(1L)
+        fun xRatioFor(ts: Long): Float = ((ts - minTs).toFloat() / timeSpanMs.toFloat()).coerceIn(0f, 1f)
+        fun nearestIdxForRatio(ratio: Float): Int {
+            val targetTs = minTs + (ratio.coerceIn(0f, 1f) * timeSpanMs).toLong()
+            var best = 0
+            var bestDiff = Long.MAX_VALUE
+            for (i in samples.indices) {
+                val d = kotlin.math.abs(samples[i].timestamp - targetTs)
+                if (d < bestDiff) {
+                    bestDiff = d
+                    best = i
+                }
+            }
+            return best
+        }
+
+        // Upper track: unified multi-metric chart (real timestamp X-axis aligned with AppIconTimelineStrip)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -198,7 +216,7 @@ fun PowerTimelineChart(
                 .pointerInput(samples) {
                     detectTapGestures { offset ->
                         val ratio = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        selectedIdx = (ratio * (samples.lastIndex)).toInt().coerceIn(0, samples.lastIndex)
+                        selectedIdx = nearestIdxForRatio(ratio)
                     }
                 }
                 .pointerInput(samples) {
@@ -207,7 +225,7 @@ fun PowerTimelineChart(
                         onDragCancel = { selectedIdx = null },
                     ) { change, _ ->
                         val ratio = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        selectedIdx = (ratio * (samples.lastIndex)).toInt().coerceIn(0, samples.lastIndex)
+                        selectedIdx = nearestIdxForRatio(ratio)
                     }
                 },
         ) {
@@ -217,15 +235,17 @@ fun PowerTimelineChart(
                 val topPad = 14.dp.toPx()
                 val botPad = 12.dp.toPx()
                 val usableH = (h - topPad - botPad).coerceAtLeast(1f)
-                val stepX = w / (samples.size - 1).coerceAtLeast(1)
+                fun xAt(i: Int): Float = xRatioFor(samples[i].timestamp) * w
 
                 for (i in 0 until samples.lastIndex) {
                     val s = samples[i]
-                    val x0 = i * stepX
+                    val x0 = xAt(i)
+                    val x1 = xAt(i + 1)
+                    val segW = (x1 - x0).coerceAtLeast(1f)
                     if (s.charging) {
-                        drawRect(chargingBand, Offset(x0, 0f), Size(stepX + 1f, h))
+                        drawRect(chargingBand, Offset(x0, 0f), Size(segW + 1f, h))
                     } else if (s.screenOn) {
-                        drawRect(screenOnBand, Offset(x0, 0f), Size(stepX + 1f, h))
+                        drawRect(screenOnBand, Offset(x0, 0f), Size(segW + 1f, h))
                     }
                 }
 
@@ -247,15 +267,15 @@ fun PowerTimelineChart(
 
                 val powerPts = List(powerVals.size) { i ->
                     val norm = (powerVals[i] / maxPower).coerceIn(0f, 1f)
-                    Offset(i * stepX, topPad + usableH * (1f - norm))
+                    Offset(xAt(i), topPad + usableH * (1f - norm))
                 }
                 val battPts = List(battVals.size) { i ->
                     val norm = (battVals[i] / 100f).coerceIn(0f, 1f)
-                    Offset(i * stepX, topPad + usableH * (1f - norm))
+                    Offset(xAt(i), topPad + usableH * (1f - norm))
                 }
                 val tempPts = List(tempVals.size) { i ->
                     val norm = ((tempVals[i] - minTemp) / (maxTemp - minTemp)).coerceIn(0f, 1f)
-                    Offset(i * stepX, topPad + usableH * (1f - norm))
+                    Offset(xAt(i), topPad + usableH * (1f - norm))
                 }
 
                 val powerLine = smoothPath(powerPts)

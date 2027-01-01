@@ -31,7 +31,7 @@ object UpdateChecker {
     private const val PREF = "freezerx_update"
     private const val KEY_LAST_CHECK = "last_check_ts"
     private const val KEY_IGNORED_VER = "ignored_version"
-    private const val AUTO_CHECK_INTERVAL_MS = 10L * 60_000L
+    private const val AUTO_CHECK_INTERVAL_MS = 12L * 3_600_000L
 
     @Volatile
     private var dismissedThisSession: String? = null
@@ -40,6 +40,13 @@ object UpdateChecker {
     private const val GITHUB_LATEST_API = "https://api.github.com/repos/yunyu614/FreezerX/releases/latest"
     private const val PAGES_VERSION_JSON = "https://yunyu614.github.io/FreezerX/version.json"
     private const val RELEASES_PAGE = "https://freezerx.liancan.top/"
+
+    fun isAllowedPayAssetUrl(url: String): Boolean {
+        val parsed = runCatching { URL(url) }.getOrNull() ?: return false
+        if (!parsed.protocol.equals("https", ignoreCase = true)) return false
+        val host = parsed.host.lowercase()
+        return host == "freezerx.liancan.top" || host == "yunyu614.github.io"
+    }
 
     fun currentVersionName(context: Context): String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0.0"

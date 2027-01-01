@@ -53,4 +53,19 @@ class FreezerXAuditRegressionTest {
         assertFalse(UpdateChecker.isAllowedDownloadUrl("http://freezerx.liancan.top/downloads/FreezerX.apk"))
         assertFalse(UpdateChecker.isAllowedDownloadUrl("https://evil.example.com/FreezerX.apk"))
     }
+
+    @Test
+    fun `pay asset allowlist restricts dynamic QR to official HTTPS hosts`() {
+        assertTrue(UpdateChecker.isAllowedPayAssetUrl("https://freezerx.liancan.top/qr.png"))
+        assertTrue(UpdateChecker.isAllowedPayAssetUrl("https://yunyu614.github.io/FreezerX/qr.png"))
+        assertFalse(UpdateChecker.isAllowedPayAssetUrl("http://freezerx.liancan.top/qr.png"))
+        assertFalse(UpdateChecker.isAllowedPayAssetUrl("https://evil.example.com/qr.png"))
+        assertFalse(UpdateChecker.isAllowedPayAssetUrl("https://freezerx.liancan.top.evil.com/qr.png"))
+    }
+
+    @Test
+    fun `semver comparison ranks v2_4_0 above v2_3_0`() {
+        assertTrue(UpdateChecker.compareSemver("2.4.0", "2.3.0") > 0)
+        assertTrue(UpdateChecker.compareSemver("v2.4.0", "2.4.0-rc.1") > 0)
+    }
 }

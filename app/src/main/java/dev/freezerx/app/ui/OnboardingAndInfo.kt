@@ -140,9 +140,9 @@ const val COPYRIGHT_TEXT =
 
 const val DISCLAIMER_TEXT =
     "FreezerX 是一款基于 Linux cgroup v2 与原生 eBPF 的 Android 后台托管与能效监测工具。\n\n" +
-        "1. Root 与系统安全：本软件仅通过 Root 驱动独立守护进程，不修改任何系统分区文件；卸载并重启即可完全恢复原状。\n" +
-        "2. 兼容性说明：不同厂商 ROM 与内核实现存在差异，如遇个别应用消息延迟，请将其设为「自由运行」或点击「一键全部解冻」。\n" +
-        "3. 隐私承诺：所有功耗采样、进程与唤醒统计仅在设备本地存储处理，绝不上传任何个人隐私数据。\n" +
+        "1. Root 与系统安全：本软件仅通过 Root 驱动独立守护进程，不修改任何系统分区文件；卸载辅助模块并重启即可完全恢复原状。\n" +
+        "2. 兼容性与兜底：若内核不支持 eBPF，守护进程将自动安全停用冻结以防死锁；如遇个别应用消息延迟，可设为「自由运行」或一键全部解冻。\n" +
+        "3. 隐私与网络透明：功耗曲线、进程与唤醒统计完全在本地处理，不收集用户行为画像；仅在你主动使用「激活/订单核验/云端规则备份/检查更新」时与授权/更新服务器通信。\n" +
         "4. 开源组件声明：本软件界面动效与液态玻璃折射基于 Apache-2.0 许可的第三方开源组件构建，详见「关于 → 开源致谢」。"
 
 object OnboardingPrefs {
@@ -424,9 +424,19 @@ fun OnboardingFlow(
     var step by rememberSaveable { mutableStateOf(0) }
     var agreed by rememberSaveable { mutableStateOf(false) }
     var selectedPreset by rememberSaveable { mutableStateOf(GlobalPreset.BALANCED) }
-    var wechatSpecial by rememberSaveable { mutableStateOf(true) }
-    var qqSpecial by rememberSaveable { mutableStateOf(true) }
+    var startInDryRun by rememberSaveable { mutableStateOf(false) }
+    var wechatSpecial by rememberSaveable { mutableStateOf(false) }
+    var qqSpecial by rememberSaveable { mutableStateOf(false) }
+    var helperDone by rememberSaveable { mutableStateOf(false) }
     val hasRoot by rootController.hasRootFlow.collectAsStateWithLifecycle()
+    val thirdPartyCount = remember(context) {
+        runCatching {
+            context.packageManager.getInstalledApplications(0).count { info ->
+                (info.flags and (android.content.pm.ApplicationInfo.FLAG_SYSTEM or android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0 &&
+                    info.packageName != context.packageName
+            }
+        }.getOrDefault(0)
+    }
     var notifyGranted by remember {
         mutableStateOf(
             Build.VERSION.SDK_INT < 33 ||
@@ -478,7 +488,7 @@ fun OnboardingFlow(
         ) {
             PageLargeTitle(
                 title = "欢迎使用 FreezerX",
-                subtitle = "第 ${step + 1} / 3 步 · ${when (step) { 0 -> "免责声明与安全须知"; 1 -> "多系统一站式权限授权"; else -> "快速初始化" }}",
+                subtitle = "第 ${step + 1} / 3 步 · ${when (step) { 0 -> "安全原理与隐私透明说明"; 1 -> "权限授权与系统防杀放行"; else -> "托管方案确认与启程" }}",
             )
             Spacer(Modifier.height(16.dp))
 
@@ -500,15 +510,15 @@ fun OnboardingFlow(
                     }
 
                     1 -> Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        PermissionGroupCard(title = "核心权限（必选）") {
+                        PermissionGroupCard(title = "核心权限（推荐授予）") {
                             PermissionCompactRow(
                                 icon = Icons.Rounded.Security,
                                 title = "Root 权限",
-                                subtitle = "驱动原生 eBPF 与冻结守护",
+                                subtitle = "仅做通道探测，完成第 3 步后才启动托管",
                                 granted = hasRoot,
                                 actionLabel = "授权",
                                 showDivider = true,
-                                onAction = { rootController.requestRootAndStart() },
+                                onAction = { rootController.probeRootOnly() },
                             )
                             PermissionCompactRow(
                                 icon = Icons.Rounded.Apps,
@@ -583,6 +593,24 @@ fun OnboardingFlow(
 
                     else -> Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp) {
+                            Text("默认托管范围说明", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "完成引导后，FreezerX 将默认以「智能托管」接管约 $thirdPartyCount 款第三方应用（退后台保留音乐/导航/下载等前台服务）；系统核心、四大厂商推送、默认输入法/桌面/VPN 与 Root 管理器会自动受保护，不会误冻。",
+                                style = MaterialTheme.typography.bodySmall,
+                                lineHeight = 19.sp,
+                                color = palette.secondaryContent,
+                            )
+                            HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
+                            GlassSwitchLine(
+                                title = "先仅演练观察（只记录不冻结）",
+                                subtitle = "初次使用若想先观察后台与功耗表现，可开启此项，随时可在偏好页关闭",
+                                checked = startInDryRun,
+                                onCheckedChange = { startInDryRun = it },
+                            )
+                        }
+
+                        LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp) {
                             Text("选择默认省电方案", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.content)
                             Spacer(Modifier.height(10.dp))
                             LiquidSegmentedControl(
@@ -597,43 +625,28 @@ fun OnboardingFlow(
 
                         LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp) {
                             GlassSwitchLine(
-                                title = "微信保通知专项",
-                                subtitle = "仅放行 :push 推送进程，退后台冻结小程序",
+                                title = "微信保通知专项（Pro / 7 天试用）",
+                                subtitle = "默认关闭 · 开启后仅放行 :push 推送进程，退后台冻结小程序",
                                 checked = wechatSpecial,
                                 onCheckedChange = { wechatSpecial = it },
                             )
                             HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
                             GlassSwitchLine(
-                                title = "QQ 保通知专项",
-                                subtitle = "仅放行 :MSF 通道，退后台冻结冗余子进程",
+                                title = "QQ 保通知专项（Pro / 7 天试用）",
+                                subtitle = "默认关闭 · 开启后仅放行 :MSF 通道，退后台冻结冗余子进程",
                                 checked = qqSpecial,
                                 onCheckedChange = { qqSpecial = it },
                             )
                         }
 
-                        LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp) {
-                            Text("v2.3.0 核心新功能速览", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content)
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                "• 游戏专注模式 & 游戏性能条（Pro）：偏好页一级入口，勾选游戏进前台自动压制后台并显示实时主频/功耗/温度\n" +
-                                    "• 一键墓碑体检：检测 Root、eBPF、cgroup v2、白名单与守护响应延迟\n" +
-                                    "• 息屏偷跑诊断 & 唤醒图谱：能效页直击夜间掉电与跨应用链式互拉源头\n" +
-                                    "• 活跃 VPN 自动免冻 + 桌面微件 & 长按快捷方式：不断网、冷启动即点即用",
-                                style = MaterialTheme.typography.bodySmall,
-                                lineHeight = 19.sp,
-                                color = palette.secondaryContent,
-                            )
-                        }
-
-                        var helperDone by remember { mutableStateOf(false) }
                         var helperBusy by remember { mutableStateOf(false) }
                         var helperMsg by remember { mutableStateOf<String?>(null) }
                         val obScope = rememberCoroutineScope()
                         LiquidGlassCard(radius = 24.dp, contentPadding = 18.dp) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                Text("开机自启与防掉辅助模块（推荐）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content, modifier = Modifier.weight(1f))
+                                Text("开机自启与毫秒崩溃守护模块（推荐）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.content, modifier = Modifier.weight(1f))
                                 Text(
-                                    if (helperDone) "已安装" else "已内置",
+                                    if (helperDone) "待重启" else "已内置 v${RootFreezerController.BUNDLED_HELPER_VERSION_NAME}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (helperDone) palette.success else palette.accent,
                                     fontWeight = FontWeight.SemiBold,
@@ -641,7 +654,7 @@ fun OnboardingFlow(
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "APK 已内置开机自启模块，点此一键刷入 KernelSU / APatch / Magisk，防止划掉后台后功耗记录与微胶囊停止。",
+                                "一键刷入 KernelSU / APatch / Magisk：提供零轮询阻塞式守护进程监管（异常退出毫秒级自动解冻防卡死）、开机自启与卸载清理，刷入后重启生效。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.secondaryContent,
                             )
@@ -659,7 +672,7 @@ fun OnboardingFlow(
                                             helperDone = true
                                             helperMsg = it
                                         }.onFailure {
-                                            helperMsg = it.message ?: "请先授予 Root 权限"
+                                            helperMsg = it.message ?: "请先在第 2 步授予 Root 权限"
                                         }
                                         helperBusy = false
                                     }
@@ -669,7 +682,7 @@ fun OnboardingFlow(
                                 Text(
                                     when {
                                         helperBusy -> "正在刷入内置模块…"
-                                        helperDone -> "已安装（重启生效）"
+                                        helperDone -> "已安装（重启手机后生效）"
                                         else -> "一键安装内置辅助模块"
                                     },
                                     fontWeight = FontWeight.SemiBold,
@@ -699,10 +712,10 @@ fun OnboardingFlow(
                             step++
                         } else {
                             onSelectPreset(selectedPreset)
+                            rootController.setDryRun(startInDryRun)
                             rootController.setSocialPushMode(RootFreezerController.PKG_WECHAT, wechatSpecial)
                             rootController.setSocialPushMode(RootFreezerController.PKG_QQ, qqSpecial)
                             OnboardingPrefs.markCompleted(context)
-                            rootController.startAsync()
                             onFinish()
                         }
                     },
@@ -1079,7 +1092,7 @@ fun ActivationSheet(
         if (visible) {
             val cfg = licenseManager.fetchDynamicPayConfig()
             payConfig = cfg
-            if (cfg.qrUrl.startsWith("https://")) {
+            if (dev.freezerx.app.update.UpdateChecker.isAllowedPayAssetUrl(cfg.qrUrl)) {
                 remoteQrBitmap = withContext(Dispatchers.IO) {
                     runCatching {
                         val conn = (java.net.URL(cfg.qrUrl).openConnection() as java.net.HttpURLConnection).apply {

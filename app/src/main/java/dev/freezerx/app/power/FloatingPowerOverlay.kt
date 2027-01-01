@@ -29,7 +29,7 @@ import kotlin.math.roundToInt
 data class CapsuleConfig(
     val offsetX: Int = 0,
     val offsetY: Int = 6,
-    val fontSizeDp: Float = 7.0f,
+    val fontSizeDp: Float = 10.5f,
     val alphaPct: Int = 64,
     val showPower: Boolean = true,
     val showTemp: Boolean = true,

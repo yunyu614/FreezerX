@@ -3,6 +3,7 @@ package dev.freezerx.app.power
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -23,40 +24,6 @@ class FreezerWidgetProvider : AppWidgetProvider() {
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         updateAll(context, appWidgetManager, appWidgetIds)
-    }
-
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        when (intent.action) {
-            ACTION_WIDGET_FREEZE_BG -> {
-                val pending = goAsync()
-                Toast.makeText(context, "FreezerX：正在冻结全部后台", Toast.LENGTH_SHORT).show()
-                Thread({
-                    try {
-                        val ctrl = RootFreezerController.get(context)
-                        ctrl.startAsync()
-                        ctrl.freezeAllBackgroundNow()
-                        requestUpdate(context, force = true)
-                    } finally {
-                        pending.finish()
-                    }
-                }, "freezerx-widget-freeze").apply { isDaemon = true; start() }
-            }
-            ACTION_WIDGET_THAW_ALL -> {
-                val pending = goAsync()
-                Toast.makeText(context, "FreezerX：已触发一键全部解冻", Toast.LENGTH_SHORT).show()
-                Thread({
-                    try {
-                        val ctrl = RootFreezerController.get(context)
-                        ctrl.startAsync()
-                        ctrl.sendDirectDaemonCmd("THAW_ALL")
-                        requestUpdate(context, force = true)
-                    } finally {
-                        pending.finish()
-                    }
-                }, "freezerx-widget-thaw").apply { isDaemon = true; start() }
-            }
-        }
     }
 
     companion object {
@@ -98,13 +65,13 @@ class FreezerWidgetProvider : AppWidgetProvider() {
             val freezeIntent = PendingIntent.getBroadcast(
                 context,
                 101,
-                Intent(context, FreezerWidgetProvider::class.java).setAction(ACTION_WIDGET_FREEZE_BG),
+                Intent(context, WidgetActionReceiver::class.java).setAction(ACTION_WIDGET_FREEZE_BG),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             val thawIntent = PendingIntent.getBroadcast(
                 context,
                 102,
-                Intent(context, FreezerWidgetProvider::class.java).setAction(ACTION_WIDGET_THAW_ALL),
+                Intent(context, WidgetActionReceiver::class.java).setAction(ACTION_WIDGET_THAW_ALL),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
 
@@ -126,6 +93,42 @@ class FreezerWidgetProvider : AppWidgetProvider() {
             val h = mins / 60L
             val m = mins % 60L
             return if (h > 0L) "${h}h${m}m" else "${m}m"
+        }
+    }
+}
+
+/** Non-exported receiver that handles privileged widget button PendingIntents safely. */
+class WidgetActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        when (intent.action) {
+            FreezerWidgetProvider.ACTION_WIDGET_FREEZE_BG -> {
+                val pending = goAsync()
+                Toast.makeText(context, "FreezerX：正在冻结全部后台", Toast.LENGTH_SHORT).show()
+                Thread({
+                    try {
+                        val ctrl = RootFreezerController.get(context)
+                        ctrl.startAsync()
+                        ctrl.freezeAllBackgroundNow()
+                        FreezerWidgetProvider.requestUpdate(context, force = true)
+                    } finally {
+                        pending.finish()
+                    }
+                }, "freezerx-widget-freeze").apply { isDaemon = true; start() }
+            }
+            FreezerWidgetProvider.ACTION_WIDGET_THAW_ALL -> {
+                val pending = goAsync()
+                Toast.makeText(context, "FreezerX：已触发一键全部解冻", Toast.LENGTH_SHORT).show()
+                Thread({
+                    try {
+                        val ctrl = RootFreezerController.get(context)
+                        ctrl.startAsync()
+                        ctrl.sendDirectDaemonCmd("THAW_ALL")
+                        FreezerWidgetProvider.requestUpdate(context, force = true)
+                    } finally {
+                        pending.finish()
+                    }
+                }, "freezerx-widget-thaw").apply { isDaemon = true; start() }
+            }
         }
     }
 }

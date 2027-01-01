@@ -105,6 +105,28 @@ class RootFreezerController private constructor(private val context: Context) {
     )
     val socialPushPackages: StateFlow<Set<String>> = _socialPushPackages.asStateFlow()
 
+    /** Packages explicitly pinned as permanently exempt (never overwritten by batch/cloud presets). */
+    private val _pinnedExemptPackages = MutableStateFlow(
+        prefs.getStringSet(KEY_PINNED_EXEMPT, emptySet())?.toSet().orEmpty(),
+    )
+    val pinnedExemptPackages: StateFlow<Set<String>> = _pinnedExemptPackages.asStateFlow()
+
+    /** Dynamic OS protected role packages (default IME, launcher, dialer, SMS, accessibility, VPN, Root mgrs). */
+    private val _protectedRoles = MutableStateFlow<Set<String>>(emptySet())
+    val protectedRoles: StateFlow<Set<String>> = _protectedRoles.asStateFlow()
+
+    private val _daemonStale = MutableStateFlow(false)
+    val daemonStale: StateFlow<Boolean> = _daemonStale.asStateFlow()
+
+    private val _ebpfError = MutableStateFlow("")
+    val ebpfError: StateFlow<String> = _ebpfError.asStateFlow()
+
+    private val _ringbufDrops = MutableStateFlow(0L)
+    val ringbufDrops: StateFlow<Long> = _ringbufDrops.asStateFlow()
+
+    private val appliedIsolatedAppOps = HashSet<String>()
+    private var lastAutoRestartAttemptAt = 0L
+
     private val _blockChainWake = MutableStateFlow(prefs.getBoolean(KEY_BLOCK_CHAIN_WAKE, true))
     val blockChainWake: StateFlow<Boolean> = _blockChainWake.asStateFlow()
 
@@ -252,6 +274,17 @@ class RootFreezerController private constructor(private val context: Context) {
         }
     }
 
+    /** Probes Root authorization during onboarding WITHOUT starting background freezing prematurely. */
+    fun probeRootOnly() {
+        Thread({
+            if (openRootShell()) {
+                hasRoot = true
+                _hasRootFlow.value = true
+                detectRootEnvironment()
+            }
+        }, "freezerx-root-probe").apply { isDaemon = true; start() }
+    }
+
     /** Writes authoritative screen state + app PID + wall timestamp so freezerx-daemon reads screen state with 0 forks and detects stale state. */
     fun notifyScreenState(screenOn: Boolean) {
         if (!hasRoot) return
@@ -312,13 +345,19 @@ class RootFreezerController private constructor(private val context: Context) {
         prefs.edit().putBoolean(KEY_GAME_FOCUS_ENABLED, enabled).apply()
         _gameFocusEnabled.value = enabled
         if (!enabled) _gameFocusActive.value = false
+        lastConfigSyncAt = 0L
+    }
+
+    fun setGameFocusPackages(pkgs: Set<String>) {
+        prefs.edit().putStringSet(KEY_GAME_FOCUS_PKGS, pkgs).apply()
+        _gameFocusPackages.value = pkgs
+        lastConfigSyncAt = 0L
     }
 
     fun toggleGameFocusPackage(packageName: String) {
         val cur = _gameFocusPackages.value
         val next = if (packageName in cur) cur - packageName else cur + packageName
-        prefs.edit().putStringSet(KEY_GAME_FOCUS_PKGS, next).apply()
-        _gameFocusPackages.value = next
+        setGameFocusPackages(next)
     }
 
     fun listSelectableUserApps(): List<Triple<String, String, Boolean>> = runCatching {
@@ -383,7 +422,63 @@ class RootFreezerController private constructor(private val context: Context) {
         addLog(LogLevel.INFO, "freeze", "已触发一键后台冻结（原生守护进程即时执行）")
     }
 
-    /** Runs a 6-point cross-ROM environment & daemon latency diagnostic. */
+    fun setSocialPushPackages(pkgs: Set<String>) {
+        prefs.edit().putStringSet(KEY_SOCIAL_PUSH, pkgs).apply()
+        _socialPushPackages.value = pkgs
+        lastConfigSyncAt = 0L
+    }
+
+    fun setPinnedExemptPackages(pkgs: Set<String>) {
+        prefs.edit().putStringSet(KEY_PINNED_EXEMPT, pkgs).apply()
+        _pinnedExemptPackages.value = pkgs
+        lastConfigSyncAt = 0L
+    }
+
+    fun togglePinnedExempt(pkg: String): Boolean {
+        val next = _pinnedExemptPackages.value.toMutableSet()
+        val pinned = if (pkg in next) {
+            next.remove(pkg)
+            false
+        } else {
+            next.add(pkg)
+            true
+        }
+        setPinnedExemptPackages(next)
+        return pinned
+    }
+
+    fun wipeAllRootData(): Result<Unit> = runCatching {
+        if (!hasRoot) openRootShell()
+        thawAll()
+        execRoot("pkill -TERM -f freezerx-daemon 2>/dev/null || true; sleep 1; rm -rf /data/adb/freezerx 2>/dev/null || true")
+        prefs.edit().clear().apply()
+        _socialPushPackages.value = emptySet()
+        _pinnedExemptPackages.value = emptySet()
+        _gameFocusPackages.value = emptySet()
+        _gameFocusEnabled.value = false
+    }
+
+    fun exportDiagnosticReport(): String {
+        val env = _rootEnv.value
+        val snap = ClientChannel.get().snapshot.value
+        val checks = runEnvironmentDiagnostics(includeLatencyTest = true)
+        return buildString {
+            appendLine("=== FreezerX v$BUNDLED_HELPER_VERSION_NAME 脱敏诊断报告 ===")
+            appendLine("时间: ${java.time.Instant.now()}")
+            appendLine("设备: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
+            appendLine("系统: Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+            appendLine("Root: ${env.rootProvider} (hasRoot=$hasRoot)")
+            appendLine("eBPF: attached=$ebpfAttached, err=${_ebpfError.value.ifBlank { "none" }}, drops=${_ringbufDrops.value}")
+            appendLine("守护状态: stale=${_daemonStale.value}, tracked=${snap?.stats?.tracked ?: 0}, frozen=${snap?.stats?.frozen ?: 0}")
+            appendLine("动态保护数: ${_protectedRoles.value.size}, 永久免冻数: ${_pinnedExemptPackages.value.size}")
+            appendLine("--- 环境体检明细 ---")
+            checks.forEach { c ->
+                appendLine("[${if (c.ok) "PASS" else "WARN"}] ${c.title}: ${c.status} | ${c.detail}")
+            }
+        }
+    }
+
+    /** Runs a comprehensive cross-ROM environment & daemon health diagnostic. */
     fun runEnvironmentDiagnostics(includeLatencyTest: Boolean): List<DiagCheckItem> {
         val out = ArrayList<DiagCheckItem>()
         if (!hasRoot && openRootShell()) {
@@ -397,24 +492,55 @@ class RootFreezerController private constructor(private val context: Context) {
             detail = if (hasRoot) "su 常驻通道已连通，可直接读写 cgroup v2 与守护进程" else "请先在主页授予 Magisk / KernelSU / APatch Root 权限",
             ok = hasRoot,
         )
+        val daemonAlive = hasRoot && !_daemonStale.value && execRoot("pidof freezerx-daemon 2>/dev/null").trim().isNotBlank()
+        out += DiagCheckItem(
+            title = "守护进程心跳与存活",
+            status = if (daemonAlive) "在线" else "异常/离线",
+            detail = if (daemonAlive) "freezerx-daemon 进程存活且心跳新鲜（oom_score_adj=-900）" else "守护进程未运行或心跳超时，可尝试在主页重新开启或重刷辅助模块",
+            ok = daemonAlive,
+        )
+        val btfExists = hasRoot && execRoot("[ -r /sys/kernel/btf/vmlinux ] && echo 1 || echo 0").trim() == "1"
+        val ebpfErrStr = _ebpfError.value
         out += DiagCheckItem(
             title = "原生 eBPF Binder 唤醒探针",
-            status = if (ebpfAttached) "已挂载" else "未挂载",
-            detail = if (ebpfAttached) "tracepoint/binder_transaction 正常运行，支持毫秒级同步唤醒" else "未挂载 eBPF 探针（守护进程已默认开启防死锁保护）",
+            status = if (ebpfAttached) "已挂载" else "冻结已停用",
+            detail = when {
+                ebpfAttached -> "tracepoint/binder_transaction 正常运行（ringbuf 丢包：${_ringbufDrops.value}）"
+                ebpfErrStr.isNotBlank() -> "eBPF 加载失败，已安全停用冻结。原因：$ebpfErrStr"
+                !btfExists -> "内核缺少 /sys/kernel/btf/vmlinux，已安全停用冻结以防死锁"
+                else -> "未挂载 eBPF 探针，守护进程已自动停用冻结以防同步 Binder 死锁"
+            },
             ok = ebpfAttached,
         )
         val cg2Check = if (hasRoot) execRoot("grep -m1 ' cgroup2 ' /proc/mounts 2>/dev/null | awk '{print \$2}'").trim() else ""
+        val cgWritable = if (hasRoot && cg2Check.isNotBlank()) {
+            execRoot("find '$cg2Check' -maxdepth 3 -name cgroup.freeze 2>/dev/null | head -n 1").trim().isNotBlank()
+        } else false
         out += DiagCheckItem(
             title = "内核 cgroup v2 冻结器",
-            status = if (cg2Check.isNotBlank()) "就绪" else "未检测到",
-            detail = if (cg2Check.isNotBlank()) "挂载点：$cg2Check" else "未能读取 cgroup2 挂载路径",
-            ok = cg2Check.isNotBlank(),
+            status = when {
+                cg2Check.isNotBlank() && cgWritable -> "可写就绪"
+                cg2Check.isNotBlank() -> "已挂载（无 freeze 节点）"
+                else -> "未检测到"
+            },
+            detail = if (cg2Check.isNotBlank()) "挂载点：$cg2Check${if (cgWritable) " · cgroup.freeze 节点存在" else " · 未找到 cgroup.freeze 节点"}" else "未能读取 cgroup2 挂载路径",
+            ok = cg2Check.isNotBlank() && cgWritable,
         )
-        val helperOk = env.helperInstalled && env.helperVersionCode >= BUNDLED_HELPER_VERSION_CODE
+        val pendingReboot = hasRoot && execRoot("[ -d /data/adb/modules_update/freezerx_helper ] && echo 1 || echo 0").trim() == "1"
+        val helperOk = env.helperInstalled && env.helperVersionCode >= BUNDLED_HELPER_VERSION_CODE && !pendingReboot
         out += DiagCheckItem(
-            title = "开机自启与看门狗模块",
-            status = if (helperOk) "最新 v$BUNDLED_HELPER_VERSION_NAME" else if (env.helperInstalled) "有新版可升" else "未安装",
-            detail = if (helperOk) "已安装最新防掉与崩溃恢复看门狗模块" else "建议在「开机自启与防掉模块」一键刷入 v$BUNDLED_HELPER_VERSION_NAME",
+            title = "开机自启与阻塞看门狗模块",
+            status = when {
+                pendingReboot -> "已安装（待重启生效）"
+                helperOk -> "最新 v$BUNDLED_HELPER_VERSION_NAME"
+                env.helperInstalled -> "有新版可升"
+                else -> "未安装"
+            },
+            detail = when {
+                pendingReboot -> "模块已暂存于 modules_update，请重启手机以启用毫秒级崩溃解冻看门狗"
+                helperOk -> "已安装最新零轮询阻塞式看门狗与卸载清理模块"
+                else -> "建议在「开机自启与防掉模块」一键刷入 v$BUNDLED_HELPER_VERSION_NAME"
+            },
             ok = helperOk,
         )
         val batteryOk = dev.freezerx.app.ui.OemPermissionNavigator.isIgnoringBatteryOptimizations(context)
@@ -424,7 +550,7 @@ class RootFreezerController private constructor(private val context: Context) {
             detail = if (batteryOk) "已忽略系统电池优化，息屏采样与微胶囊更稳定" else "建议前往「权限管理」放行电池无限制",
             ok = batteryOk,
         )
-        if (includeLatencyTest && hasRoot) {
+        if (hasRoot) {
             val pingId = System.currentTimeMillis()
             val t0 = android.os.SystemClock.elapsedRealtime()
             execRoot("rm -f /data/adb/freezerx/ping_ack; printf 'PING %d\\n' $pingId >> /data/adb/freezerx/cmd.txt 2>/dev/null")
@@ -438,10 +564,10 @@ class RootFreezerController private constructor(private val context: Context) {
                 }
             }
             out += DiagCheckItem(
-                title = "守护进程指令响应延迟（Pro 实测）",
+                title = "守护进程往返响应延迟",
                 status = if (rttMs >= 0L) "${rttMs} ms" else "超时",
                 detail = if (rttMs >= 0L) "原生 C 守护进程在线且响应迅速，冻结/解冻通道健康" else "未收到守护进程回执，请重启守护进程后重试",
-                ok = rttMs in 0L..500L,
+                ok = rttMs in 0L..600L,
             )
         }
         return out
@@ -599,7 +725,9 @@ class RootFreezerController private constructor(private val context: Context) {
                 cp -f "${'$'}STAGE/module.prop" "${'$'}MOD_DST/module.prop" &&
                 cp -f "${'$'}STAGE/service.sh" "${'$'}MOD_DST/service.sh" &&
                 ( [ ! -f "${'$'}STAGE/customize.sh" ] || cp -f "${'$'}STAGE/customize.sh" "${'$'}MOD_DST/customize.sh" ) &&
+                ( [ ! -f "${'$'}STAGE/uninstall.sh" ] || cp -f "${'$'}STAGE/uninstall.sh" "${'$'}MOD_DST/uninstall.sh" ) &&
                 chmod 0755 "${'$'}MOD_DST" "${'$'}MOD_DST/service.sh" &&
+                ( [ ! -f "${'$'}MOD_DST/uninstall.sh" ] || chmod 0755 "${'$'}MOD_DST/uninstall.sh" ) &&
                 chmod 0644 "${'$'}MOD_DST/module.prop" &&
                 (chcon -R u:object_r:adb_data_file:s0 "${'$'}MOD_DST" 2>/dev/null || true) &&
                 INSTALLED="Direct"
@@ -1185,9 +1313,12 @@ class RootFreezerController private constructor(private val context: Context) {
         val config = ClientChannel.get().config.value
         val g = config.global
         val protectedRoles = protectedRolePackages()
+        _protectedRoles.value = protectedRoles
+        val pinnedExempt = _pinnedExemptPackages.value
 
         val powerState = PowerMonitor.get(context).state.value
         val keepAlive = powerState.notificationEnabled || powerState.overlayEnabled
+        val hasPro = dev.freezerx.app.license.LicenseManager.get(context).state.value.hasProAccess
         val cfgText = buildString {
             appendLine("enabled=${if (g.masterEnabled) 1 else 0}")
             appendLine("dry_run=${if (_dryRun.value) 1 else 0}")
@@ -1197,25 +1328,30 @@ class RootFreezerController private constructor(private val context: Context) {
             appendLine("block_chain_wake=${if (_blockChainWake.value) 1 else 0}")
             appendLine("screen_off_deep_sleep=${if (_screenOffDeepSleep.value) 1 else 0}")
             appendLine("zram_reclaim=${if (_zramReclaim.value) 1 else 0}")
+            appendLine("game_focus=${if (hasPro && _gameFocusEnabled.value) 1 else 0}")
+            appendLine("high_temp_extreme=${if (powerState.highTempAutoExtreme) 1 else 0}")
+            appendLine("low_batt_extreme=${if (hasPro && powerState.lowBatteryAutoExtreme) 1 else 0}")
+            appendLine("low_batt_threshold=${powerState.lowBatteryThreshold}")
             appendLine("bg_delay_ms=${g.backgroundDelayMs}")
             appendLine("screen_off_delay_ms=${g.screenOffDelayMs}")
             appendLine("temp_thaw_ms=${g.tempThawMs}")
             appendLine("min_oom_adj=250")
         }
 
-        val hasPro = dev.freezerx.app.license.LicenseManager.get(context).state.value.hasProAccess
         val socialSet = if (hasPro) _socialPushPackages.value else emptySet()
         val uidsSb = StringBuilder()
+        val gameUidsSb = StringBuilder()
         val seenUids = HashSet<Int>()
         val installed = runCatching { pm.getInstalledApplications(0) }.getOrDefault(emptyList())
         val pkgToProfileCode = HashMap<String, Int>()
+        val desiredIsolatedPkgs = HashSet<String>()
         for (info in installed) {
             if (!isSafeManageable(info)) continue
             val pkg = info.packageName
             val isSystem = (info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
             val isOemOrSys = isOemOrSystemPackage(pkg, isSystem)
             val code = when {
-                pkg in protectedRoles -> 0
+                pkg in protectedRoles || pkg in pinnedExempt -> 0
                 pkg in socialSet -> 4 // Social Push-Preserving: keep :push / :MSF alive, freeze main & child procs
                 isOemOrSys && pkg !in config.rules -> 0
                 else -> when (config.ruleFor(pkg).toHostingProfile()) {
@@ -1226,6 +1362,10 @@ class RootFreezerController private constructor(private val context: Context) {
                 }
             }
             pkgToProfileCode[pkg] = code
+            if (code == 3) desiredIsolatedPkgs += pkg
+            if (hasPro && _gameFocusEnabled.value && isGameTarget(pkg)) {
+                gameUidsSb.append(info.uid).append('\n')
+            }
             if (seenUids.add(info.uid)) {
                 uidsSb.append(info.uid).append(' ').append(code).append(' ').append(pkg).append('\n')
             }
@@ -1316,11 +1456,30 @@ class RootFreezerController private constructor(private val context: Context) {
 
         val tmpCfg = File(context.filesDir, "daemon_config.txt").apply { writeText(cfgText) }
         val tmpUids = File(context.filesDir, "managed_uids.txt").apply { writeText(uidsSb.toString()) }
+        val tmpGames = File(context.filesDir, "game_uids.txt").apply { writeText(gameUidsSb.toString()) }
+        val appOpsCmd = buildString {
+            // Apply native AppOps background & boot-auto-start restriction for ISOLATED (profile=3) apps
+            val toRestrict = desiredIsolatedPkgs - appliedIsolatedAppOps
+            val toRestore = appliedIsolatedAppOps - desiredIsolatedPkgs
+            for (pkg in toRestrict) {
+                append("cmd appops set ").append(pkg).append(" RUN_ANY_IN_BACKGROUND ignore 2>/dev/null; ")
+                append("cmd appops set ").append(pkg).append(" BOOT_COMPLETED ignore 2>/dev/null; ")
+                appliedIsolatedAppOps += pkg
+            }
+            for (pkg in toRestore) {
+                append("cmd appops set ").append(pkg).append(" RUN_ANY_IN_BACKGROUND allow 2>/dev/null; ")
+                append("cmd appops set ").append(pkg).append(" BOOT_COMPLETED allow 2>/dev/null; ")
+                appliedIsolatedAppOps -= pkg
+            }
+        }
         execRoot(
             "cp -f ${tmpCfg.absolutePath} /data/adb/freezerx/daemon_config.txt.tmp && " +
                 "mv -f /data/adb/freezerx/daemon_config.txt.tmp /data/adb/freezerx/daemon_config.txt && " +
                 "cp -f ${tmpUids.absolutePath} /data/adb/freezerx/managed_uids.txt.tmp && " +
-                "mv -f /data/adb/freezerx/managed_uids.txt.tmp /data/adb/freezerx/managed_uids.txt",
+                "mv -f /data/adb/freezerx/managed_uids.txt.tmp /data/adb/freezerx/managed_uids.txt && " +
+                "cp -f ${tmpGames.absolutePath} /data/adb/freezerx/game_uids.txt.tmp && " +
+                "mv -f /data/adb/freezerx/game_uids.txt.tmp /data/adb/freezerx/game_uids.txt" +
+                if (appOpsCmd.isNotEmpty()) "; $appOpsCmd" else "",
         )
     }
 
@@ -1342,7 +1501,25 @@ class RootFreezerController private constructor(private val context: Context) {
         if (raw.isNullOrBlank()) return
 
         val root = JSONObject(raw)
+        val daemonTs = root.optLong("ts", 0L)
+        val nowPollMs = System.currentTimeMillis()
+        val isStale = daemonTs <= 0L || (nowPollMs - daemonTs) > 20_000L
+        _daemonStale.value = isStale
+        if (isStale && hasRoot && (nowPollMs - lastAutoRestartAttemptAt) >= 30_000L) {
+            lastAutoRestartAttemptAt = nowPollMs
+            addLog(LogLevel.WARN, "daemon", "检测到守护进程心跳超时，正在解冻残留并尝试自动恢复…")
+            runCatching {
+                thawAll()
+                deployAndStartDaemon()
+            }
+        }
         val ebpf = root.optBoolean("ebpf", false)
+        val ebpfErr = root.optString("ebpfErr", "").trim()
+        _ebpfError.value = ebpfErr
+        _ringbufDrops.value = root.optLong("ringbufDrops", 0L).coerceAtLeast(0L)
+        if (root.has("gameFocusActive")) {
+            _gameFocusActive.value = root.optBoolean("gameFocusActive", false)
+        }
         val dryRun = root.optBoolean("dryRun", false)
         val screenOn = root.optBoolean("screenOn", true)
         val cycleCount = root.optInt("cycleCount", -1)
@@ -1594,22 +1771,42 @@ class RootFreezerController private constructor(private val context: Context) {
 
         val fgPkg = fgPkgCached
         val modeLabel = buildString {
-            append(if (ebpf) "Root + eBPF" else "Root Cgroup")
+            when {
+                isStale -> append("守护异常 (心跳超时)")
+                ebpf -> append("Root + eBPF")
+                else -> append("冻结已停用 (无 eBPF)")
+            }
             if (dryRun) append(" (演练)")
         }
 
+        val kernelStatus = when {
+            isStale -> KernelChannelStatus(
+                type = "daemon-stale",
+                connected = false,
+                state = "STALE",
+                detail = "守护进程心跳超时，正在尝试自动解冻并重启守护进程",
+            )
+            ebpf -> KernelChannelStatus(
+                type = "freezerx-ebpf",
+                connected = true,
+                state = "CONNECTED",
+                detail = "独立守护进程 + 原生 eBPF 同步 Binder 唤醒",
+            )
+            else -> KernelChannelStatus(
+                type = "ebpf-missing",
+                connected = false,
+                state = "EBPF_MISSING",
+                detail = if (ebpfErr.isNotBlank()) "eBPF 不可用，已安全停用冻结（$ebpfErr）" else "当前内核未挂载 eBPF，为防死锁已自动停用冻结（仅记录功耗）",
+            )
+        }
+
         val snapshot = RuntimeSnapshot(
-            generatedAt = System.currentTimeMillis(),
+            generatedAt = if (daemonTs > 0L) daemonTs else System.currentTimeMillis(),
             androidSdk = Build.VERSION.SDK_INT,
             configuredMode = FreezeMode.CGROUP_V2,
             activeExecutor = modeLabel,
             screenOn = screenOn,
-            kernel = KernelChannelStatus(
-                type = if (ebpf) "freezerx-ebpf" else "root-cgroup",
-                connected = ebpf,
-                state = if (ebpf) "CONNECTED" else "FALLBACK",
-                detail = if (ebpf) "独立守护进程 + 原生 eBPF 同步 Binder 唤醒" else "独立守护进程 (仅第三方应用, adj≥250)",
-            ),
+            kernel = kernelStatus,
             apps = runtimeApps,
             stats = SnapshotStats(
                 tracked = runtimeApps.size,
@@ -1638,12 +1835,13 @@ class RootFreezerController private constructor(private val context: Context) {
     }
 
     companion object {
-        const val BUNDLED_HELPER_VERSION_CODE = 230
-        const val BUNDLED_HELPER_VERSION_NAME = "2.3.0"
+        const val BUNDLED_HELPER_VERSION_CODE = 240
+        const val BUNDLED_HELPER_VERSION_NAME = "2.4.0"
 
         private const val KEY_CHARGING_RELAX = "charging_relax_v2"
         private const val KEY_DRY_RUN = "dry_run_mode"
         private const val KEY_SOCIAL_PUSH = "social_push_packages"
+        private const val KEY_PINNED_EXEMPT = "pinned_exempt_packages"
         const val PKG_WECHAT = "com.tencent.mm"
         const val PKG_QQ = "com.tencent.mobileqq"
 

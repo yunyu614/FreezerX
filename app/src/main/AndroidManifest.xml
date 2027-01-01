@@ -115,12 +115,15 @@
             android:label="@string/widget_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="dev.freezerx.app.ACTION_WIDGET_FREEZE_BG" />
-                <action android:name="dev.freezerx.app.ACTION_WIDGET_THAW_ALL" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/freezer_widget_info" />
         </receiver>
+
+        <!-- Non-exported receiver for privileged widget button actions so third-party apps cannot trigger Root freeze/thaw -->
+        <receiver
+            android:name=".power.WidgetActionReceiver"
+            android:exported="false" />
     </application>
 </manifest>

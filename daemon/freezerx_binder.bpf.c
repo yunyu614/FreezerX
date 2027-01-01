@@ -35,6 +35,13 @@ struct {
     __uint(max_entries, 4096);
 } frozen_pids SEC(".maps");
 
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __type(key, __u32);
+    __type(value, __u64);
+    __uint(max_entries, 1);
+} ringbuf_drops SEC(".maps");
+
 struct binder_txn_ctx {
     __u16 common_type;
     __u8  common_flags;
@@ -65,8 +72,13 @@ int handle_binder_transaction(void *ctx)
         return 0;
 
     ev = bpf_ringbuf_reserve(&wake_events, sizeof(*ev), 0);
-    if (!ev)
+    if (!ev) {
+        __u32 k = 0;
+        __u64 *cnt = bpf_map_lookup_elem(&ringbuf_drops, &k);
+        if (cnt)
+            __sync_fetch_and_add(cnt, 1);
         return 0;
+    }
 
     ev->target_pid = pid;
     ev->target_uid = *uid_ptr;

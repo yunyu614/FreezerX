@@ -52,6 +52,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -487,7 +488,7 @@ fun OverviewScreen(
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         GlassMetricPill("已冻结", "$frozenAnim", Modifier.weight(1f), onOpenFrozenApps)
-                        GlassMetricPill("省内存", savedMemMb, Modifier.weight(1f), onOpenApps)
+                        GlassMetricPill("冻结占用", savedMemMb, Modifier.weight(1f), onOpenApps)
                         GlassMetricPill(
                             if (power.charging) "充电功率" else "实时功耗",
                             String.format(Locale.US, "%s%.1fW", if (power.charging) "+" else "", abs(power.powerW)),
@@ -1047,14 +1048,49 @@ fun AppsScreen(
         }
 
         item {
+            val detailCtx = androidx.compose.ui.platform.LocalContext.current
+            val detailRoot = remember { dev.freezerx.app.root.RootFreezerController.get(detailCtx) }
+            val pinnedSet by detailRoot.pinnedExemptPackages.collectAsState()
+            val protectedSet by detailRoot.protectedRoles.collectAsState()
+            val isPinned = app.packageName in pinnedSet
+            val isRoleProtected = app.packageName in protectedSet || dev.freezerx.app.root.RootFreezerController.isCoreProtected(app.packageName)
             LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
-                Text(
-                    if (app.userId > 0) "分身独立托管策略（互不影响主号）" else "托管策略",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.content,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        if (app.userId > 0) "分身独立托管策略（互不影响主号）" else "托管策略",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.content,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (isRoleProtected) {
+                        Surface(shape = CircleShape, color = palette.success.copy(alpha = 0.16f)) {
+                            Text(
+                                "系统角色保护",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.success,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+                if (isRoleProtected) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "该应用当前承担默认输入法/桌面/VPN/无障碍或系统核心角色，底层已自动保护免冻。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.secondaryContent,
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
+                GlassSwitchLine(
+                    title = "永久固定免冻锁",
+                    subtitle = "开启后永不冻结，且批量修改或应用云端推荐也不会覆盖（适合隐藏包名的 Root 管理器）",
+                    checked = isPinned,
+                    onCheckedChange = { detailRoot.togglePinnedExempt(app.packageName) },
+                )
+                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

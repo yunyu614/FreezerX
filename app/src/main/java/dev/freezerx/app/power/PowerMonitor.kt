@@ -143,8 +143,13 @@ class PowerMonitor private constructor(private val context: Context) {
     private var lastPruneTs = 0L
     private var lastSceneCheckTs = 0L
     private var lastCyclesQueryTs = 0L
+    private var lastSlicesRefreshTs = 0L
     private var cachedCycles: List<ChargeCycleRecord> = emptyList()
     private var cachedTrends: List<DailyPowerTrend> = emptyList()
+    /** In-memory ring buffer for live samples so 3s sampleNow() never scans 6h SQLite rows. */
+    private val memSamples = ArrayDeque<PowerSample>(256)
+    @Volatile
+    private var memSamplesBootstrapped = false
 
     private val workerExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "freezerx-power-io").apply { isDaemon = true }
@@ -571,6 +576,8 @@ class PowerMonitor private constructor(private val context: Context) {
                 .putLong(KEY_PREV_BG_DELAY, g.backgroundDelayMs)
                 .putLong(KEY_PREV_OFF_DELAY, g.screenOffDelayMs)
                 .putLong(KEY_PREV_THAW_DELAY, g.tempThawMs)
+                .putLong(KEY_PREV_PUSH_THAW_DELAY, g.pushThawMs)
+                .putLong(KEY_PREV_NET_THAW_DELAY, g.networkThawMs)
                 .putBoolean(KEY_AUTO_EXTREME_ACTIVE, true)
                 .apply()
             channel.updateConfig { it.copy(global = dev.freezerx.common.config.GlobalPreset.EXTREME.applyTo(it.global)) }
@@ -581,15 +588,29 @@ class PowerMonitor private constructor(private val context: Context) {
             val prevBg = prefs.getLong(KEY_PREV_BG_DELAY, 3_000L)
             val prevOff = prefs.getLong(KEY_PREV_OFF_DELAY, 1_000L)
             val prevThaw = prefs.getLong(KEY_PREV_THAW_DELAY, 3_000L)
+            val prevPush = prefs.getLong(KEY_PREV_PUSH_THAW_DELAY, 2_000L)
+            val prevNet = prefs.getLong(KEY_PREV_NET_THAW_DELAY, 2_500L)
+            val extremeRef = dev.freezerx.common.config.GlobalPreset.EXTREME.applyTo(channel.config.value.global)
             prefs.edit().putBoolean(KEY_AUTO_EXTREME_ACTIVE, false).apply()
-            channel.updateConfig {
-                it.copy(
-                    global = it.global.copy(
-                        backgroundDelayMs = prevBg,
-                        screenOffDelayMs = prevOff,
-                        tempThawMs = prevThaw,
-                    ),
-                )
+            // Compare-and-set restore: only restore if user did not manually change preset during auto-extreme
+            channel.updateConfig { cur ->
+                val cg = cur.global
+                val stillExtreme = cg.backgroundDelayMs == extremeRef.backgroundDelayMs &&
+                    cg.screenOffDelayMs == extremeRef.screenOffDelayMs &&
+                    cg.tempThawMs == extremeRef.tempThawMs
+                if (!stillExtreme) {
+                    cur
+                } else {
+                    cur.copy(
+                        global = cg.copy(
+                            backgroundDelayMs = prevBg,
+                            screenOffDelayMs = prevOff,
+                            tempThawMs = prevThaw,
+                            pushThawMs = prevPush,
+                            networkThawMs = prevNet,
+                        ),
+                    )
+                }
             }
             _state.value = _state.value.copy(autoExtremeActive = false, autoExtremeReason = "")
         }
@@ -832,8 +853,21 @@ class PowerMonitor private constructor(private val context: Context) {
         }
         val liveW = powerMw / 1000.0
         val nextPeakCharge = if (charging) maxOf(_state.value.peakChargeW, abs(liveW)) else 0.0
-        val nextSamples = if (screenOn) db.querySamples(windowStart, now, 240) else _state.value.recentSamples
-        val nextSlices = if (screenOn) db.querySlices(windowStart, now) else _state.value.recentSlices
+        // Use in-memory ring buffer instead of querying 6h SQLite rows on every 3s sample
+        if (!memSamplesBootstrapped) {
+            memSamplesBootstrapped = true
+            memSamples.clear()
+            memSamples.addAll(db.querySamples(windowStart, now, 240))
+        }
+        memSamples.addLast(sample)
+        while (memSamples.size > 240) memSamples.removeFirst()
+        val nextSamples = if (screenOn) memSamples.toList() else _state.value.recentSamples
+        val nextSlices = if (screenOn && (lastSlicesRefreshTs == 0L || now - lastSlicesRefreshTs >= 60_000L)) {
+            lastSlicesRefreshTs = now
+            db.querySlices(windowStart, now)
+        } else {
+            _state.value.recentSlices
+        }
         _state.value = _state.value.copy(
             powerW = liveW,
             peakChargeW = nextPeakCharge,
@@ -872,6 +906,144 @@ class PowerMonitor private constructor(private val context: Context) {
             }
             .reversed()
     }
+
+    /** Adaptive 7-day median standby power (W) for this device; null when insufficient history. */
+    fun medianStandbyW(): Double? {
+        val vals = _state.value.dailyTrends
+            .map { it.avgScreenOffW }
+            .filter { it > 0.01 && it < 5.0 }
+            .sorted()
+        if (vals.size < 2) return null
+        val mid = vals.size / 2
+        return if (vals.size % 2 == 1) vals[mid] else (vals[mid - 1] + vals[mid]) / 2.0
+    }
+
+    /** Full configuration bundle export (ModuleConfig + root/power/capsule preferences; backward compatible). */
+    fun exportFullBackupJson(): String {
+        val channel = ClientChannel.get()
+        val rootCtrl = dev.freezerx.app.root.RootFreezerController.get(context)
+        val cap = FloatingPowerOverlay.loadConfig(context)
+        val uiPrefs = context.getSharedPreferences("freezerx_ui_prefs", Context.MODE_PRIVATE)
+        val rootObj = org.json.JSONObject().apply {
+            put("bundleVersion", 2)
+            put("exportedAt", System.currentTimeMillis())
+            put("moduleConfig", org.json.JSONObject(channel.exportConfig()))
+            put("root", org.json.JSONObject().apply {
+                put("chargingRelax", rootCtrl.chargingRelax.value)
+                put("dryRun", rootCtrl.dryRun.value)
+                put("blockChainWake", rootCtrl.blockChainWake.value)
+                put("screenOffDeepSleep", rootCtrl.screenOffDeepSleep.value)
+                put("zramReclaim", rootCtrl.zramReclaim.value)
+                put("dualAppSync", rootCtrl.dualAppSync.value)
+                put("socialPushPackages", org.json.JSONArray(rootCtrl.socialPushPackages.value.toList()))
+                put("pinnedExemptPackages", org.json.JSONArray(rootCtrl.pinnedExemptPackages.value.toList()))
+                put("gameFocusEnabled", rootCtrl.gameFocusEnabled.value)
+                put("gameFocusPackages", org.json.JSONArray(rootCtrl.gameFocusPackages.value.toList()))
+            })
+            put("power", org.json.JSONObject().apply {
+                val st = _state.value
+                put("dualCellEnabled", st.dualCellEnabled)
+                put("standbyAlertEnabled", st.standbyAlertEnabled)
+                put("lowBatteryAutoExtreme", st.lowBatteryAutoExtreme)
+                put("lowBatteryThreshold", st.lowBatteryThreshold)
+                put("nightAutoExtreme", st.nightAutoExtreme)
+                put("highTempAutoExtreme", st.highTempAutoExtreme)
+                put("mobileDataAutoTighten", st.mobileDataAutoTighten)
+            })
+            put("capsule", org.json.JSONObject().apply {
+                put("offsetX", cap.offsetX)
+                put("offsetY", cap.offsetY)
+                put("fontSizeDp", cap.fontSizeDp.toDouble())
+                put("alphaPct", cap.alphaPct)
+                put("showPower", cap.showPower)
+                put("showTemp", cap.showTemp)
+                put("showFrozen", cap.showFrozen)
+                put("showCurrent", cap.showCurrent)
+                put("showRamPct", cap.showRamPct)
+                put("hideInLandscape", cap.hideInLandscape)
+                put("thermalColorAlert", cap.thermalColorAlert)
+            })
+            put("ui", org.json.JSONObject().apply {
+                put("themeMode", uiPrefs.getString("theme_mode", "SYSTEM") ?: "SYSTEM")
+                put("wallpaper", uiPrefs.getString("wallpaper", "SILK_SAND") ?: "SILK_SAND")
+            })
+        }
+        return rootObj.toString(2)
+    }
+
+    /** Imports either v2 full bundle JSON or legacy v1 ModuleConfig JSON seamlessly. */
+    fun importFullBackupJson(raw: String): Boolean = runCatching {
+        val trimmed = raw.trim()
+        val obj = org.json.JSONObject(trimmed)
+        val channel = ClientChannel.get()
+        if (!obj.has("bundleVersion") || !obj.has("moduleConfig")) {
+            return channel.importConfig(trimmed).isSuccess
+        }
+        val ok = channel.importConfig(obj.getJSONObject("moduleConfig").toString()).isSuccess
+        if (!ok) return false
+        val rootCtrl = dev.freezerx.app.root.RootFreezerController.get(context)
+        obj.optJSONObject("root")?.let { r ->
+            if (r.has("chargingRelax")) rootCtrl.setChargingRelax(r.optBoolean("chargingRelax", true))
+            if (r.has("dryRun")) rootCtrl.setDryRun(r.optBoolean("dryRun", false))
+            if (r.has("blockChainWake")) rootCtrl.setBlockChainWake(r.optBoolean("blockChainWake", true))
+            if (r.has("screenOffDeepSleep")) rootCtrl.setScreenOffDeepSleep(r.optBoolean("screenOffDeepSleep", true))
+            if (r.has("zramReclaim")) rootCtrl.setZramReclaim(r.optBoolean("zramReclaim", true))
+            if (r.has("dualAppSync")) rootCtrl.setDualAppSync(r.optBoolean("dualAppSync", true))
+            if (r.has("gameFocusEnabled")) rootCtrl.setGameFocusEnabled(r.optBoolean("gameFocusEnabled", false))
+            r.optJSONArray("socialPushPackages")?.let { arr ->
+                val pkgs = (0 until arr.length()).mapNotNull { idx -> arr.optString(idx).takeIf { it.isNotBlank() } }.toSet()
+                rootCtrl.setSocialPushPackages(pkgs)
+            }
+            r.optJSONArray("pinnedExemptPackages")?.let { arr ->
+                val pkgs = (0 until arr.length()).mapNotNull { idx -> arr.optString(idx).takeIf { it.isNotBlank() } }.toSet()
+                rootCtrl.setPinnedExemptPackages(pkgs)
+            }
+            r.optJSONArray("gameFocusPackages")?.let { arr ->
+                val pkgs = (0 until arr.length()).mapNotNull { idx -> arr.optString(idx).takeIf { it.isNotBlank() } }.toSet()
+                rootCtrl.setGameFocusPackages(pkgs)
+            }
+        }
+        obj.optJSONObject("power")?.let { p ->
+            if (p.has("dualCellEnabled")) setDualCell(p.optBoolean("dualCellEnabled", false))
+            if (p.has("standbyAlertEnabled")) setStandbyAlertEnabled(p.optBoolean("standbyAlertEnabled", true))
+            if (p.has("lowBatteryAutoExtreme") || p.has("lowBatteryThreshold")) {
+                setLowBatteryAutoExtreme(
+                    p.optBoolean("lowBatteryAutoExtreme", _state.value.lowBatteryAutoExtreme),
+                    p.optInt("lowBatteryThreshold", _state.value.lowBatteryThreshold),
+                )
+            }
+            if (p.has("nightAutoExtreme")) setNightAutoExtreme(p.optBoolean("nightAutoExtreme", false))
+            if (p.has("highTempAutoExtreme")) setHighTempAutoExtreme(p.optBoolean("highTempAutoExtreme", true))
+            if (p.has("mobileDataAutoTighten")) setMobileDataAutoTighten(p.optBoolean("mobileDataAutoTighten", false))
+        }
+        obj.optJSONObject("capsule")?.let { c ->
+            val cur = FloatingPowerOverlay.loadConfig(context)
+            FloatingPowerOverlay.saveAndApplyConfig(
+                context,
+                cur.copy(
+                    offsetX = c.optInt("offsetX", cur.offsetX),
+                    offsetY = c.optInt("offsetY", cur.offsetY),
+                    fontSizeDp = c.optDouble("fontSizeDp", cur.fontSizeDp.toDouble()).toFloat(),
+                    alphaPct = c.optInt("alphaPct", cur.alphaPct),
+                    showPower = c.optBoolean("showPower", cur.showPower),
+                    showTemp = c.optBoolean("showTemp", cur.showTemp),
+                    showFrozen = c.optBoolean("showFrozen", cur.showFrozen),
+                    showCurrent = c.optBoolean("showCurrent", cur.showCurrent),
+                    showRamPct = c.optBoolean("showRamPct", cur.showRamPct),
+                    hideInLandscape = c.optBoolean("hideInLandscape", cur.hideInLandscape),
+                    thermalColorAlert = c.optBoolean("thermalColorAlert", cur.thermalColorAlert),
+                ),
+            )
+        }
+        obj.optJSONObject("ui")?.let { u ->
+            val uiPrefs = context.getSharedPreferences("freezerx_ui_prefs", Context.MODE_PRIVATE)
+            uiPrefs.edit()
+                .putString("theme_mode", u.optString("themeMode", "SYSTEM"))
+                .putString("wallpaper", u.optString("wallpaper", "SILK_SAND"))
+                .apply()
+        }
+        true
+    }.getOrDefault(false)
 
     fun queryWindow(fromTs: Long, toTs: Long = System.currentTimeMillis()): Pair<List<PowerSample>, List<AppUsageSlice>> =
         db.querySamples(fromTs, toTs, 240) to db.querySlices(fromTs, toTs)
@@ -1037,6 +1209,8 @@ class PowerMonitor private constructor(private val context: Context) {
         private const val KEY_PREV_BG_DELAY = "prev_bg_delay_ms"
         private const val KEY_PREV_OFF_DELAY = "prev_off_delay_ms"
         private const val KEY_PREV_THAW_DELAY = "prev_thaw_delay_ms"
+        private const val KEY_PREV_PUSH_THAW_DELAY = "prev_push_thaw_delay_ms"
+        private const val KEY_PREV_NET_THAW_DELAY = "prev_net_thaw_delay_ms"
         private const val KEY_LAST_DAEMON_TS = "last_daemon_power_ts"
         private const val KEY_LAST_DAEMON_INGEST_WALL = "last_daemon_ingest_wall"
         private const val KEY_LAST_CREDITED_TS = "last_credited_ts"

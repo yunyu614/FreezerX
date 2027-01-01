@@ -372,7 +372,7 @@ class LicenseManager private constructor(private val context: Context) {
      */
     suspend fun saveCloudBackup(configJson: String): Result<String> = withContext(Dispatchers.IO) {
         val cur = _state.value
-        if (!cur.isPro || cur.licenseId.isBlank()) {
+        if (!cur.isProActive || cur.licenseId.isBlank()) {
             return@withContext Result.failure(IllegalStateException("云备份仅限已激活的 Pro 授权使用"))
         }
         runCatching {
@@ -398,7 +398,7 @@ class LicenseManager private constructor(private val context: Context) {
     /** Lists up to 3 latest backup days stored in Cloudflare D1 for this Pro license. */
     suspend fun listCloudBackups(): Result<List<CloudBackupEntry>> = withContext(Dispatchers.IO) {
         val cur = _state.value
-        if (!cur.isPro || cur.licenseId.isBlank()) {
+        if (!cur.isProActive || cur.licenseId.isBlank()) {
             return@withContext Result.success(emptyList())
         }
         runCatching {
@@ -437,7 +437,7 @@ class LicenseManager private constructor(private val context: Context) {
      */
     suspend fun loadCloudBackup(backupDate: String = ""): Result<String> = withContext(Dispatchers.IO) {
         val cur = _state.value
-        if (!cur.isPro || cur.licenseId.isBlank()) {
+        if (!cur.isProActive || cur.licenseId.isBlank()) {
             return@withContext Result.failure(IllegalStateException("云恢复仅限已激活的 Pro 授权使用"))
         }
         runCatching {
@@ -464,7 +464,7 @@ class LicenseManager private constructor(private val context: Context) {
     /** Deletes a specific backupDate snapshot or clears all cloud backups when backupDate is blank. */
     suspend fun deleteCloudBackup(backupDate: String = ""): Result<String> = withContext(Dispatchers.IO) {
         val cur = _state.value
-        if (!cur.isPro || cur.licenseId.isBlank()) {
+        if (!cur.isProActive || cur.licenseId.isBlank()) {
             return@withContext Result.failure(IllegalStateException("仅限已激活的 Pro 授权管理云备份"))
         }
         runCatching {
@@ -494,7 +494,7 @@ class LicenseManager private constructor(private val context: Context) {
      */
     suspend fun unbindCurrentDevice(): Result<String> = withContext(Dispatchers.IO) {
         val cur = _state.value
-        if (!cur.isPro || cur.licenseId.isBlank()) {
+        if (!cur.isProActive || cur.licenseId.isBlank()) {
             return@withContext Result.failure(IllegalStateException("当前未激活在线授权"))
         }
         runCatching {

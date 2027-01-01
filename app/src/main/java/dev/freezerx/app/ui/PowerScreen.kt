@@ -395,7 +395,7 @@ fun PowerScreen(
                             if (power.charging) {
                                 "充电期间电池处于净充入状态，暂无法分离单个应用放电功耗；拔掉充电器使用后将自动生成耗电排行。"
                             } else {
-                                "正常使用并切换应用后，将自动统计各应用真实耗电。"
+                                "正常使用并切换应用后，将自动按前台时段归属统计各应用估算耗电。"
                             },
                         )
                     }
@@ -410,22 +410,25 @@ fun PowerScreen(
                 }
             }
             PowerSubTab.WAKES -> {
-                // Screen-off standby drain summary card (cross-ROM)
+                // Screen-off standby drain summary card (adaptive 7-day median baseline)
                 item(key = "screen-off-drain-card") {
                     val cycle = power.activeCycle
                     val offW = cycle?.avgScreenOffW ?: 0.0
                     val offMs = cycle?.screenOffMs ?: 0L
                     val offMwh = cycle?.screenOffMwh ?: 0.0
+                    val medianW = remember(power.dailyTrends) { monitor.medianStandbyW() }
+                    val warnThreshold = if (medianW != null) maxOf(0.28, medianW * 1.45) else 0.35
+                    val greatThreshold = if (medianW != null) minOf(0.18, medianW * 0.90) else 0.15
                     val statusLabel = when {
                         offMs < 60_000L -> "统计中"
-                        offW <= 0.15 -> "极佳待机"
-                        offW <= 0.35 -> "待机正常"
-                        else -> "存在偷跑"
+                        offW <= greatThreshold -> "极佳待机"
+                        offW <= warnThreshold -> "待机正常"
+                        else -> "高于本机基线"
                     }
                     val statusColor = when {
                         offMs < 60_000L -> palette.secondaryContent
-                        offW <= 0.15 -> palette.success
-                        offW <= 0.35 -> palette.accent
+                        offW <= greatThreshold -> palette.success
+                        offW <= warnThreshold -> palette.accent
                         else -> palette.warning
                     }
                     LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
@@ -452,14 +455,21 @@ fun PowerScreen(
                                 Text(formatShortDuration(offMs), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.content)
                             }
                             Column(Modifier.weight(1f)) {
-                                Text("拦截互拉", style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent)
+                                Text("拦截单向唤醒", style = MaterialTheme.typography.labelSmall, color = palette.secondaryContent)
                                 Text("${blockedWakesToday} 次", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.accent)
                             }
                         }
-                        if (offMwh > 1.0) {
+                        val baselineNote = if (medianW != null) {
+                            String.format(Locale.US, "本机近 7 日待机中位数 %.2fW · 累计 %.0f mWh（估算）", medianW, offMwh)
+                        } else if (offMwh > 1.0) {
+                            String.format(Locale.US, "本周期息屏累计耗能约 %.0f mWh（估算）", offMwh)
+                        } else {
+                            ""
+                        }
+                        if (baselineNote.isNotEmpty()) {
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                String.format(Locale.US, "本周期息屏累计耗能约 %.0f mWh", offMwh),
+                                baselineNote,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.secondaryContent,
                             )
@@ -467,7 +477,7 @@ fun PowerScreen(
                     }
                 }
 
-                // Chain-Wake Graph: Who woke whom (A -> B, count)
+                // Wake source leaderboard: Who woke whom (A -> B, count)
                 val chainEdges = wakeLeaderboard
                     .flatMap { target ->
                         target.sources.map { (src, cnt) -> Triple(src, target.packageName, cnt) }
@@ -477,10 +487,10 @@ fun PowerScreen(
                 if (chainEdges.isNotEmpty()) {
                     item(key = "chain-wake-graph") {
                         LiquidGlassCard(radius = 22.dp, contentPadding = 16.dp) {
-                            Text("链式唤醒图谱（谁拉起了谁）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = palette.content)
+                            Text("唤醒来源追踪（谁拉起了谁）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = palette.content)
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "基于 eBPF 同步 Binder 探针追踪跨应用唤醒链路，可直接对源头应用设为严格隔离。",
+                                "基于 eBPF Binder 探针追踪后台唤醒来源，可将非受保护源头设为严格隔离（原生 AppOps 禁自启 + 拦截链式唤醒）。",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.secondaryContent,
                             )
@@ -489,6 +499,10 @@ fun PowerScreen(
                                 chainEdges.forEach { (src, targetPkg, cnt) ->
                                     val srcLabel = if (src.contains('.')) rememberAppLabel(src) else src
                                     val dstLabel = rememberAppLabel(targetPkg)
+                                    val canIsolate = src.contains('.') &&
+                                        src != "android" &&
+                                        src != "dev.freezerx.app" &&
+                                        !dev.freezerx.app.root.RootFreezerController.isCoreProtected(src)
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.fillMaxWidth(),
@@ -509,7 +523,7 @@ fun PowerScreen(
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.padding(horizontal = 8.dp),
                                         )
-                                        if (src.contains('.') && src != "android") {
+                                        if (canIsolate) {
                                             LiquidActionButton(
                                                 compact = true,
                                                 onClick = { onSetIsolatedPackage(src) },

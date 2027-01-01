@@ -40,6 +40,19 @@ class PowerMonitorService : Service() {
 
     private var lastTickAt = 0L
     private var lastTickCharging: Boolean? = null
+    private var lastNotifyAt = 0L
+    private var lastNotifyPowerW = Double.NaN
+    private var lastNotifyFrozen = -1
+    private var lastNotifyCharging: Boolean? = null
+    private var lastNotifyScreenOn: Boolean? = null
+
+    private fun shouldPostNotify(now: Long, st: PowerLiveState, frozen: Int): Boolean {
+        if (lastNotifyAt == 0L) return true
+        if (lastNotifyFrozen != frozen || lastNotifyCharging != st.charging || lastNotifyScreenOn != st.screenOn) return true
+        val powerDiff = if (lastNotifyPowerW.isNaN()) 999.0 else kotlin.math.abs(st.powerW - lastNotifyPowerW)
+        if (powerDiff >= 0.20 && now - lastNotifyAt >= 5_000L) return true
+        return now - lastNotifyAt >= 10_000L
+    }
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -59,7 +72,15 @@ class PowerMonitorService : Service() {
                 }
                 lastTickCharging = sample.charging
                 val st = monitor.state.value
-                nm.notify(NOTIFY_ID, buildNotification(st))
+                val frozen = ClientChannel.get().snapshot.value?.stats?.frozen ?: 0
+                if (shouldPostNotify(now, st, frozen)) {
+                    lastNotifyAt = now
+                    lastNotifyPowerW = st.powerW
+                    lastNotifyFrozen = frozen
+                    lastNotifyCharging = st.charging
+                    lastNotifyScreenOn = st.screenOn
+                    nm.notify(NOTIFY_ID, buildNotification(st))
+                }
                 delay = if (sample.screenOn) 3_000L else 30_000L
             }
             handler.postDelayed(this, delay)
@@ -97,12 +118,14 @@ class PowerMonitorService : Service() {
         if (monitor.state.value.overlayEnabled && !FloatingPowerOverlay.isShowing) {
             FloatingPowerOverlay.show(this)
         }
+        isRunning = true
         handler.removeCallbacks(ticker)
         handler.post(ticker)
         return START_STICKY
     }
 
     override fun onDestroy() {
+        isRunning = false
         monitor.removeSyncListener(syncCallback)
         ClientChannel.get().removeSnapshotListener(syncCallback)
         handler.removeCallbacks(notifyRefresh)
@@ -216,6 +239,10 @@ class PowerMonitorService : Service() {
         private const val CHANNEL_ID = "freezerx_power_live"
         private const val NOTIFY_ID = 1007
         const val ACTION_STOP = "dev.freezerx.app.STOP_MONITOR"
+
+        @Volatile
+        var isRunning: Boolean = false
+            internal set
 
         fun start(context: Context) {
             context.startForegroundService(Intent(context, PowerMonitorService::class.java))
