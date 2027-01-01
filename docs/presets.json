@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-27",
-  "sampleUsers": 13,
+  "updatedAt": "2027-01-01",
+  "sampleUsers": 26,
   "note": "基于脱敏真实云备份统计与常见国产/OEM 应用分类整理",
   "free": [
     "com.android.mms",
@@ -13,6 +13,7 @@
     "bin.mt.plus",
     "com.omarea.vtools",
     "org.lsposed.manager",
+    "me.weishu.kernelsu",
     "com.lcstore.app",
     "com.tencent.wetype",
     "com.sohu.inputmethod.sogou",
@@ -38,7 +39,11 @@
     "com.tencent.mobileqq",
     "com.alibaba.android.rimet",
     "com.ss.android.lark",
-    "com.tencent.wework"
+    "com.tencent.wework",
+    "com.xiaomi.smarthome",
+    "org.telegram.messenger",
+    "com.MobileTicket",
+    "com.mi.health"
   ],
   "aggressive": [
     "com.taobao.taobao",
@@ -72,7 +77,10 @@
     "com.oplus.aimemory",
     "com.miui.themestore",
     "com.xiaomi.market",
-    "com.android.browser"
+    "com.android.browser",
+    "com.android.chrome",
+    "com.microsoft.appmanager",
+    "com.larus.nova"
   ],
   "isolated": []
 }
