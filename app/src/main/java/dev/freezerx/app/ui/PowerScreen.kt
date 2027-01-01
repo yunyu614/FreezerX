@@ -578,7 +578,7 @@ fun PowerScreen(
                 }
             }
             PowerSubTab.CYCLES -> {
-                val threeDaysAgo = now - 3L * 86_400_000L
+                val threeDaysAgo = System.currentTimeMillis() - 3L * 86_400_000L
                 val cleanCycles = PowerMonitor.filterDisplayCycles(power.historyCycles, power.activeCycle?.id)
                 val visibleCycles = if (hasProAccess) {
                     cleanCycles
