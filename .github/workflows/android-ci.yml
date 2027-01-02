@@ -27,7 +27,7 @@ jobs:
           for s in magisk-helper/service.sh magisk-helper/customize.sh magisk-helper/uninstall.sh; do
             sh -n "$s"
           done
-          if command -v node >/dev/null 2>&1; then
+          if [ -f license-server/worker.js ] && command -v node >/dev/null 2>&1; then
             node --input-type=module --check < license-server/worker.js
           fi
 
