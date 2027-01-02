@@ -596,7 +596,7 @@ class RootFreezerController private constructor(private val context: Context) {
         lastConfigSyncAt = 0L
     }
 
-    /** Root-backed ingestion of daemon power_samples.csv (works even when /data/adb is 0700). */
+    /** Root-backed ingestion of daemon power_samples.csv + authoritative dumpsys batterystats sync. */
     fun ingestDaemonPowerAsync() {
         if (!hasRoot) return
         Thread({
@@ -604,12 +604,28 @@ class RootFreezerController private constructor(private val context: Context) {
             if (csvFile.canRead()) {
                 PowerMonitor.get(context).ingestDaemonPowerLog()
             } else {
-                val csvTail = execRoot("tail -n 2000 /data/adb/freezerx/power_samples.csv 2>/dev/null")
+                val csvTail = execRoot("tail -n 3000 /data/adb/freezerx/power_samples.csv 2>/dev/null")
                 if (csvTail.isNotBlank()) {
                     PowerMonitor.get(context).ingestDaemonPowerLines(csvTail.lineSequence())
                 }
             }
+            syncSystemBatteryStatsInternal()
         }, "freezerx-pwr-sync").start()
+    }
+
+    private fun syncSystemBatteryStatsInternal() {
+        if (!hasRoot) return
+        runCatching {
+            val raw = execRoot(
+                "dumpsys batterystats 2>/dev/null | awk '/Statistics since last charge:/{f=1} f{print; if(++n>=50) exit}'",
+            )
+            if (raw.isNotBlank()) {
+                val parsed = dev.freezerx.app.power.BatteryStatsParser.parseSinceLastCharge(raw)
+                if (parsed != null) {
+                    PowerMonitor.get(context).applySystemBatteryStats(parsed)
+                }
+            }
+        }
     }
 
     /** Executes a command on the shared hardened Root shell. */
@@ -1624,6 +1640,7 @@ class RootFreezerController private constructor(private val context: Context) {
                     PowerMonitor.get(context).ingestDaemonPowerLines(csvTail.lineSequence())
                 }
             }
+            syncSystemBatteryStatsInternal()
         }
 
         if (!daemonLogSeeded) {
@@ -1873,8 +1890,8 @@ class RootFreezerController private constructor(private val context: Context) {
     }
 
     companion object {
-        const val BUNDLED_HELPER_VERSION_CODE = 241
-        const val BUNDLED_HELPER_VERSION_NAME = "2.4.1"
+        const val BUNDLED_HELPER_VERSION_CODE = 245
+        const val BUNDLED_HELPER_VERSION_NAME = "2.4.3"
 
         private const val KEY_CHARGING_RELAX = "charging_relax_v2"
         private const val KEY_DRY_RUN = "dry_run_mode"

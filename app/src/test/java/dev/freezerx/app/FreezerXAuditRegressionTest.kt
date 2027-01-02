@@ -1,5 +1,6 @@
 package dev.freezerx.app
 
+import dev.freezerx.app.power.BatteryStatsParser
 import dev.freezerx.app.power.ChargeCycleRecord
 import dev.freezerx.app.power.PowerMonitor
 import dev.freezerx.app.power.SystemMemorySnapshot
@@ -131,5 +132,50 @@ class FreezerXAuditRegressionTest {
         assertEquals(60, snap.ramPercent)
         assertEquals(2_000_000L, snap.swapUsedKb)
         assertEquals(0.25f, snap.swapRatio, 0.001f)
+    }
+
+    @Test
+    fun `batteryStatsParser parses multi-OEM dumpsys batterystats with AOD doze cleanly`() {
+        val sample = """
+            Statistics since last charge:
+              System starts: 0, currently on battery: true
+              Time on battery: 1d 2h 10m 5s 250ms (99.1%) realtime, 4h 30m 0s 0ms (17.2%) uptime
+              Time on battery screen off: 22h 0m 5s 250ms (84.0%) realtime, 20m 0s 0ms (1.3%) uptime
+              Time on battery screen doze: 3h 15m 0s 0ms (12.4%)
+              Discharge: 2150 mAh
+              Screen off discharge: 140 mAh (doesn't include WiFi/BT/etc.)
+              Screen doze discharge: 60 mAh
+              Screen on discharge: 1950 mAh
+              Screen on: 4h 12m 0s 0ms (16.0%) 24x, Interactive: 4h 10m 0s 0ms (15.9%)
+        """.trimIndent()
+
+        val parsed = BatteryStatsParser.parseSinceLastCharge(sample)!!
+        assertTrue(parsed.onBattery)
+        val expectedTotal = 86_400_000L + 2L * 3_600_000L + 10L * 60_000L + 5_250L
+        val expectedOn = 4L * 3_600_000L + 10L * 60_000L // Prefers Interactive (AOD-immune)
+        assertEquals(expectedTotal, parsed.timeOnBatteryMs)
+        assertEquals(expectedOn, parsed.screenOnMs)
+        assertEquals(expectedTotal - expectedOn, parsed.screenOffMs)
+        assertEquals(3L * 3_600_000L + 15L * 60_000L, parsed.screenDozeMs)
+        assertEquals(1950.0, parsed.screenOnMah, 0.01)
+        assertEquals(200.0, parsed.screenOffTotalMah, 0.01) // 140 off + 60 doze
+    }
+
+    @Test
+    fun `batteryStatsParser derives screen-off mAh when OEM omits separate off discharge line`() {
+        val sample = """
+            Statistics since last charge:
+              System starts: 0, currently on battery: true
+              Time on battery: 8h 0m 0s 0ms (100%) realtime, 1h 0m 0s 0ms (12.5%) uptime
+              Discharge: 1000-1100 mAh
+              Screen on discharge: 850 mAh
+              Screen on: 1h 30m 0s 0ms (18.8%) 10x, Interactive: 1h 30m 0s 0ms (18.8%)
+        """.trimIndent()
+
+        val parsed = BatteryStatsParser.parseSinceLastCharge(sample)!!
+        assertEquals(1050.0, parsed.totalDischargeMah, 0.01)
+        assertEquals(850.0, parsed.screenOnMah, 0.01)
+        assertEquals(200.0, parsed.screenOffTotalMah, 0.01)
+        assertEquals(6L * 3_600_000L + 30L * 60_000L, parsed.screenOffMs)
     }
 }

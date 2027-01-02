@@ -120,11 +120,10 @@ const val BACKDROP_URL = "https://github.com/Kyant0/AndroidLiquidGlass"
 val APP_VERSION: String = dev.freezerx.app.BuildConfig.VERSION_NAME
 
 private val CURRENT_VERSION_CHANGELOG = """
-v2.4.2 更新内容：
-• 功耗统计架构彻底重构（对标 Scene 单源模式）：砍掉 App 与 Daemon 双源对账，改为由 freezerx-daemon 单源采集落盘、App 纯读取展示，彻底消除重复计费、漏算息屏与周期错位
-• 统一电流单位锁定与持久化：Daemon 首次识别 µA/mA 后持久化锁定并同步给 App，杜绝重启漂移或 1000 倍跳变；移除息屏 350mW 人工限幅，真实反映异常偷跑
-• 隐私与合规全面加固：默认关闭非 Pro 用户的启动自动联网找回（仅用户主动恢复或已激活迁移时联网）；拆分并统一原生 GPL-2.0 与客户端专有许可，补齐第三方开源声明
-• 内核兼容性与排障升级：新增 Linux < 5.8 内核 eBPF RingBuf 明确诊断提示；修复悬浮微胶囊字号保存范围截断与 ProGuard/Provider 细节
+v2.4.3 更新内容：
+• 周期亮/息屏统计锚定系统权威源（全厂商不断档）：接入 system_server 原生 dumpsys batterystats 周期校准，覆盖小米 HyperOS、OPPO/一加 ColorOS、vivo OriginOS、三星 OneUI，彻底杜绝息屏漏算、杀后台断档与整夜休眠丢失
+• 彻底根治 AOD 息屏显示与息屏指纹误判：App 端强制要求 isInteractive && STATE_ON 双条件；Daemon 端新增一加/OPPO 硬件 panel power_status 零开销识别、双路径背光扫描与 mWakefulness=Dozing 权威裁判
+• 保留 Daemon 单源实时曲线与持久化电流单位锁（小米 µA / 一加 mA 自动锁死），同步修复内置模块版本标识与能效页文案
 """.trimIndent()
 private const val SITE_HOME_URL = "https://liancan.top"
 private const val SITE_PROJECT_URL = "https://freezerx.liancan.top"

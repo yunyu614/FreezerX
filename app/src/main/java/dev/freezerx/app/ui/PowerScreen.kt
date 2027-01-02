@@ -207,7 +207,7 @@ fun PowerScreen(
         item(key = "power-title") {
             PageLargeTitle(
                 title = "能效中心",
-                subtitle = if (power.screenOn) "亮屏采样 · 3s 精度" else "息屏低耗采样 · 30s 精度",
+                subtitle = if (power.screenOn) "系统权威周期 · Daemon 单源采样" else "息屏低耗采样 · 系统权威周期",
             )
         }
 

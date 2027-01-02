@@ -110,8 +110,14 @@ class PowerMonitor private constructor(private val context: Context) {
     @Volatile
     private var lastSample: PowerSample? = null
 
-    /** Authoritative screen-on detection: respects DisplayManager (DOZE/AOD = off) + PowerManager. */
+    /**
+     * Authoritative screen-on detection (100% AOD / FOD proof):
+     * On ColorOS / HyperOS / OneUI, AOD or in-display fingerprint illumination can report
+     * Display.STATE_ON while PowerManager.isInteractive is false. Require BOTH isInteractive
+     * AND Display.STATE_ON/VR to count as interactive screen-on.
+     */
     private fun queryCurrentScreenOn(): Boolean {
+        if (powerManager?.isInteractive == false) return false
         val displayState = runCatching {
             displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.state
         }.getOrNull()
@@ -119,10 +125,10 @@ class PowerMonitor private constructor(private val context: Context) {
             return when (displayState) {
                 Display.STATE_ON, Display.STATE_VR -> true
                 Display.STATE_OFF, Display.STATE_DOZE, Display.STATE_DOZE_SUSPEND, Display.STATE_ON_SUSPEND -> false
-                else -> powerManager?.isInteractive != false
+                else -> true
             }
         }
-        return powerManager?.isInteractive != false
+        return true
     }
 
     private val syncListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
@@ -273,6 +279,80 @@ class PowerMonitor private constructor(private val context: Context) {
         prefs.edit().putBoolean(KEY_OVERLAY, enabled).apply()
         _state.value = _state.value.copy(overlayEnabled = enabled)
         dev.freezerx.app.root.RootFreezerController.get(context).syncConfigNow()
+    }
+
+    /**
+     * Authoritatively calibrates the active discharge cycle using Android system_server's
+     * `dumpsys batterystats` (`Statistics since last charge:`).
+     * Guarantees zero-gap, AOD-immune, Deep-Doze-immune screen-on/screen-off durations and
+     * fuel-gauge energy across Xiaomi, OPPO/OnePlus, vivo, Samsung, and Pixel.
+     */
+    @Synchronized
+    fun applySystemBatteryStats(bs: SystemBatteryStatsSnapshot) {
+        if (bs.timeOnBatteryMs <= 0L) return
+        ensureCycleLoaded()
+        val now = System.currentTimeMillis()
+        val live = _state.value
+        val curLevel = live.level.coerceIn(0, 100)
+        val curTempDc = (live.tempC * 10.0).roundToInt().coerceIn(0, 900)
+        val rawVoltMv = (live.voltageV * 1000.0).roundToInt().takeIf { it > 2_000 } ?: 3_850
+        val effVoltV = (if (live.dualCellEnabled && rawVoltMv < 6_000) rawVoltMv * 2 else rawVoltMv) / 1000.0
+
+        val existing = currentCycle
+        val existingTotalMs = if (existing != null) existing.screenOnMs + existing.screenOffMs else 0L
+        // Detect a fresh unplug cycle when system_server reset Time on battery while our previous cycle was >= 3m
+        val startedNewCycle = existing == null ||
+            (bs.onBattery && bs.timeOnBatteryMs < 120_000L && existingTotalMs >= 180_000L)
+
+        val base = if (startedNewCycle) {
+            val reuseId = if (existing != null && existingTotalMs < 60_000L) existing.id else 0L
+            ChargeCycleRecord(
+                id = reuseId,
+                startTs = (now - bs.timeOnBatteryMs).coerceAtLeast(1L),
+                endTs = now,
+                startLevel = curLevel,
+                endLevel = curLevel,
+                screenOnMs = 0L,
+                screenOffMs = 0L,
+                screenOnMwh = 0.0,
+                screenOffMwh = 0.0,
+                maxTempDeciC = curTempDc,
+            )
+        } else {
+            existing!!
+        }
+
+        val calibratedOnMwh = if (bs.screenOnMah > 0.0) {
+            bs.screenOnMah * effVoltV
+        } else {
+            base.screenOnMwh
+        }
+        val calibratedOffMwh = if (bs.screenOffTotalMah > 0.0) {
+            bs.screenOffTotalMah * effVoltV
+        } else {
+            base.screenOffMwh
+        }
+
+        val calibrated = base.copy(
+            startTs = if (startedNewCycle) base.startTs else minOf(base.startTs, (now - bs.timeOnBatteryMs).coerceAtLeast(1L)),
+            endTs = maxOf(base.endTs, now),
+            endLevel = if (curLevel > 0) curLevel else base.endLevel,
+            screenOnMs = bs.screenOnMs,
+            screenOffMs = bs.screenOffMs,
+            screenOnMwh = calibratedOnMwh,
+            screenOffMwh = calibratedOffMwh,
+            maxTempDeciC = maxOf(base.maxTempDeciC, curTempDc),
+        )
+        val savedId = db.saveCycle(calibrated)
+        currentCycle = calibrated.copy(id = savedId)
+        cachedCycles = db.queryCycles(30)
+        cachedTrends = buildDailyTrends(cachedCycles)
+        _state.value = _state.value.copy(
+            activeCycle = currentCycle,
+            historyCycles = cachedCycles,
+            dailyTrends = cachedTrends,
+        )
+        notifySyncListeners()
     }
 
     /** Ingests the single authoritative power telemetry stream recorded by freezerx-daemon. */

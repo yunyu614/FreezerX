@@ -5,7 +5,7 @@
   <p><strong>静默压制后台 · 实时洞察能效</strong></p>
   <p>面向 Android 12–17 的原生 eBPF + cgroup v2 后台智冻与全链路能效分析中心</p>
   <p>
-    <img src="https://img.shields.io/badge/Version-v2.4.2-007AFF?style=flat-square" alt="Version v2.4.2" />
+    <img src="https://img.shields.io/badge/Version-v2.4.3-007AFF?style=flat-square" alt="Version v2.4.3" />
     <img src="https://img.shields.io/badge/Android-12--17-10B981?style=flat-square&logo=android&logoColor=white" alt="Android 12-17" />
     <img src="https://img.shields.io/badge/APK-~4.5MB-F59E0B?style=flat-square" alt="APK Size" />
     <img src="https://img.shields.io/badge/Engine-Native%20eBPF-6366F1?style=flat-square" alt="Native eBPF" />
@@ -13,7 +13,7 @@
   <p>
     <a href="https://freezerx.liancan.top/"><strong>🌐 项目官网</strong></a>
     &nbsp;&nbsp;|&nbsp;&nbsp;
-    <a href="https://github.com/yunyu614/FreezerX/releases/latest"><strong>📦 GitHub 正式版下载 (v2.4.2)</strong></a>
+    <a href="https://github.com/yunyu614/FreezerX/releases/latest"><strong>📦 GitHub 正式版下载 (v2.4.3)</strong></a>
     &nbsp;&nbsp;|&nbsp;&nbsp;
     <a href="https://wwbko.lanzn.com/iZ3X64liormh"><strong>☁️ 蓝奏云下载（提取码 79b7）</strong></a>
     &nbsp;&nbsp;|&nbsp;&nbsp;
@@ -26,12 +26,12 @@
 > [!TIP]
 > **即装即用，全 Root 管理器适配**：无需 LSPosed、无需刷第三方 ReKernel 内核、无需重启；仅需 ARM64 + Linux 5.8+（GKI 推荐）及 Root 权限（Magisk / KernelSU / SukiSU / KernelSU Next / APatch 全适配）即可 1 秒激活原生 ARM64 静态 eBPF 守护进程。本仓库原生守护进程（`daemon/`）遵循 **GPL-2.0**，Android 客户端（`app/`、`common/`）为**源码可见专有许可**，详见 [LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-## ✨ 核心特性（v2.4.2）
+## ✨ 核心特性（v2.4.3）
 
 - **🧊 轻量液态玻璃 UI**：基于 `Kyant0/AndroidLiquidGlass` 与 `Capsule` 打造，悬浮四底栏支持液态透镜折射、单次刻度震动、再点回顶与平板横屏适配，内置 **6 套浅/深色自适应主题壁纸**。
 - **⚡ 原生 eBPF 毫秒级唤醒与守护加固**：独立 ARM64 静态 C 守护进程挂载内核 `binder_transaction` 探针，内置单实例锁、异常重启/卸载前全量自解冻、无 eBPF 时默认安全保护、`oom_adj ≥ 250` 保护及隐藏包名 Root 管理器防误冻。
 - **💬 微信 / QQ 保通知与双开分身独立托管**：退后台保留 `:push` / `:MSF` 消息通道，冻结小程序与冗余子进程；双开/工作空间分身支持独立策略；四大厂商系统推送（MiPush / 欢太 MCS / vivo / 荣耀华为）默认免冻保护。
-- **📊 Daemon 单源全链路实时能效中心**：由 `freezerx-daemon` 单一数据源采集功耗、库仑计与状态切换锚点，App 纯读取展示（零双源对账漂移）；首次识别 µA/mA 后持久化锁定并同步，支持 15 秒拔线防抖、双电芯串联电压与 Android 14+ 原生循环次数读取；提供功耗/电量/温度三线叠加图、前台应用时间轴、唤醒榜溯源、7 日趋势与近 30 个历史周期明细。
+- **📊 系统权威周期 + Daemon 单源全链路能效中心**：周期亮/息屏总时长与耗电直接锚定 `system_server`（`dumpsys batterystats`）权威源，覆盖小米 / OPPO / 一加 / vivo / 三星，100% 免疫 AOD 息屏显示、杀后台与深度休眠断档；实时功耗曲线与前台应用排行由 `freezerx-daemon` 单一数据源采集并持久化锁定 µA/mA 单位，支持双电芯串联电压、Android 14+ 原生循环次数、唤醒榜溯源、7 日趋势与近 30 个历史周期明细。
 - **💊 极简磨砂微胶囊（永久免费）**：通过系统前台服务持续实时同步功耗、温度与已冻数；支持高温/高耗预警变色、全屏横屏瞬时隐藏与 Android 12–17 触控穿透保护。
 - **☁️ 本地免费 + Pro 云端 3 日滚动备份**：本地 JSON 导入/导出永久免费；Pro 云端备份默认关闭、需手动开启，单条上限 **128 KB**，按最近 3 个有备份日期滚动保留，卸载不自动清空，支持按日恢复及单条/一键清空。
 - **🧩 内置防掉模块与前台自动更新提醒**：App 内一键自动适配刷入 KernelSU / APatch / Magisk 开机自启防掉模块（含看门狗与卸载清理）；切回前台自动检测新正式版并弹窗展示完整更新内容，关于页同步提供更新内容专栏。

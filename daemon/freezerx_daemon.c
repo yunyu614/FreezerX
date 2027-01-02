@@ -390,6 +390,26 @@ static bool g_cached_screen_on = true;
 static int64_t g_last_wakefulness_check = 0;
 static int64_t g_last_dumpsys_check = 0;
 
+/* Zero-fork vendor AOD/panel power probe (returns true if authoritative state was read).
+ * On OPPO / OnePlus / Realme ColorOS kernels, /sys/kernel/oplus_display/power_status reports:
+ *   0 = OFF, 1 = DOZE/LP1 (AOD), 2 = ON, 3 = DOZE_SUSPEND/LP2 (AOD). */
+static bool check_vendor_panel_state(bool *out_on)
+{
+    char buf[32];
+    if (read_file_str("/sys/kernel/oplus_display/power_status", buf, sizeof(buf))) {
+        int st = atoi(buf);
+        if (st == 2) {
+            *out_on = true;
+            return true;
+        }
+        if (st == 0 || st == 1 || st == 3) {
+            *out_on = false;
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool check_sysfs_backlight(bool *out_on, int *out_pct)
 {
     char buf[32], mbuf[32];
@@ -419,7 +439,9 @@ static bool check_sysfs_backlight(bool *out_on, int *out_pct)
         }
         closedir(bd);
     }
-    if (!saw_any) {
+    /* Always scan /sys/class/leds backlight/lcd nodes too so a dummy 0 node in /sys/class/backlight
+     * never masks a live panel backlight in /sys/class/leds. */
+    if (!any_on) {
         DIR *ld = opendir("/sys/class/leds");
         if (ld) {
             struct dirent *le;
@@ -462,8 +484,14 @@ static bool is_screen_on(void)
     }
     g_last_wakefulness_check = now;
 
-    /* 1. Zero-fork physical backlight fast-path: if backlight brightness == 0, screen is DEFINITIVELY OFF,
-     *    even if PowerMonitorService's screen_state file hasn't flushed yet (e.g., OEM delayed broadcast). */
+    /* 1. Zero-fork vendor hardware panel power state (distinguishes AOD/LP1/LP2 from ON natively) */
+    bool vendor_on = false;
+    if (check_vendor_panel_state(&vendor_on)) {
+        g_cached_screen_on = vendor_on;
+        return vendor_on;
+    }
+
+    /* 2. Zero-fork physical backlight fast-path: if ALL backlight/lcd nodes == 0, screen is DEFINITIVELY OFF */
     bool sysfs_on = false;
     int sysfs_pct = 0;
     if (check_sysfs_backlight(&sysfs_on, &sysfs_pct)) {
@@ -473,15 +501,15 @@ static bool is_screen_on(void)
         }
     }
 
-    /* 2. Zero-fork fast path: read authoritative screen state written by PowerMonitorService
-     *    format: "<0|1> <app_pid> [wall_ms]". Require tighter freshness (20s) for ON, 60s for OFF. */
+    /* 3. Zero-fork fast path: read authoritative screen state written by PowerMonitor (isInteractive && STATE_ON)
+     *    format: "<0|1> <app_pid> [wall_ms]". Require 15s freshness for ON, 30s for OFF. */
     char sbuf[96];
     bool had_fresh_state_file = false;
     if (read_file_str(SCREEN_STATE_PATH, sbuf, sizeof(sbuf))) {
         int st = -1, writer_pid = -1;
         long long ts_ms = 0;
         int n = sscanf(sbuf, "%d %d %lld", &st, &writer_pid, &ts_ms);
-        long long max_age = (st == 1) ? 20000LL : 60000LL;
+        long long max_age = (st == 1) ? 15000LL : 30000LL;
         bool fresh = (n < 3) || (ts_ms > 0 && (now_ms() - ts_ms) <= max_age);
         if (n >= 2 && (st == 0 || st == 1) && writer_pid > 1 && fresh && kill(writer_pid, 0) == 0) {
             had_fresh_state_file = true;
@@ -490,8 +518,7 @@ static bool is_screen_on(void)
         }
     }
 
-    /* 3. Rate-limited dumpsys power/display verification (handles AOD/Dozing accurately across Android 11-16).
-     *    If screen_state file just went stale, check immediately rather than waiting 10s. */
+    /* 4. Universal AOSP dumpsys power/display verification (handles AOD/Dozing accurately across all OEMs). */
     int dumpsys_interval = had_fresh_state_file ? 10000 : 5000;
     if (g_last_dumpsys_check == 0 || now - g_last_dumpsys_check >= dumpsys_interval) {
         g_last_dumpsys_check = now;
@@ -512,7 +539,8 @@ static bool is_screen_on(void)
                 pclose(fp);
             }
         }
-        FILE *dp = popen("dumpsys display 2>/dev/null | grep -m1 -E 'mGlobalDisplayState=|Display Power: state=|mState=(ON|OFF|DOZE)'", "r");
+        /* Only match global/primary display power state (never generic mState= which can match virtual displays) */
+        FILE *dp = popen("dumpsys display 2>/dev/null | grep -m1 -E 'mGlobalDisplayState=|Display Power: state='", "r");
         if (dp) {
             char line[256] = {0};
             if (fgets(line, sizeof(line), dp)) {
@@ -1628,7 +1656,7 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
         }
     }
 
-    fprintf(out, "{\"ts\":%lld,\"pid\":%d,\"ver\":\"2.4.2\",\"ebpf\":%s,\"ebpfErr\":\"%s\",\"ringbufDrops\":%llu,"
+    fprintf(out, "{\"ts\":%lld,\"pid\":%d,\"ver\":\"2.4.3\",\"ebpf\":%s,\"ebpfErr\":\"%s\",\"ringbufDrops\":%llu,"
                  "\"dryRun\":%s,\"enabled\":%s,\"screenOn\":%s,\"charging\":%s,\"powerUnitUa\":%s,"
                  "\"gameFocusActive\":%s,\"autoExtremeActive\":%s,"
                  "\"cycleCount\":%d,\"chargeFull\":%d,\"chargeDesign\":%d,"
