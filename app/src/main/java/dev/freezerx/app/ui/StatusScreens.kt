@@ -93,42 +93,10 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 
-private data class MemorySnapshot(
-    val ramTotalKb: Long = 0L,
-    val ramAvailableKb: Long = 0L,
-    val swapTotalKb: Long = 0L,
-    val swapFreeKb: Long = 0L,
-) {
-    val ramUsedKb: Long get() = (ramTotalKb - ramAvailableKb).coerceAtLeast(0L)
-    val ramRatio: Float get() = if (ramTotalKb > 0L) (ramUsedKb.toFloat() / ramTotalKb.toFloat()).coerceIn(0f, 1f) else 0f
-    val swapUsedKb: Long get() = (swapTotalKb - swapFreeKb).coerceAtLeast(0L)
-    val swapRatio: Float get() = if (swapTotalKb > 0L) (swapUsedKb.toFloat() / swapTotalKb.toFloat()).coerceIn(0f, 1f) else 0f
-}
+private typealias MemorySnapshot = dev.freezerx.app.power.SystemMemorySnapshot
 
-private fun readProcMemInfo(): MemorySnapshot = runCatching {
-    var memTotal = 0L
-    var memAvail = 0L
-    var memFree = 0L
-    var buffers = 0L
-    var cached = 0L
-    var swapTotal = 0L
-    var swapFree = 0L
-    File("/proc/meminfo").forEachLine { line ->
-        when {
-            line.startsWith("MemTotal:") -> memTotal = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
-            line.startsWith("MemAvailable:") -> memAvail = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
-            line.startsWith("MemFree:") -> memFree = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
-            line.startsWith("Buffers:") -> buffers = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
-            line.startsWith("Cached:") -> cached = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
-            line.startsWith("SwapTotal:") -> swapTotal = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
-            line.startsWith("SwapFree:") -> swapFree = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
-        }
-    }
-    if (memAvail <= 0L && memTotal > 0L) {
-        memAvail = (memFree + buffers + cached).coerceAtMost(memTotal)
-    }
-    MemorySnapshot(memTotal, memAvail, swapTotal, swapFree)
-}.getOrDefault(MemorySnapshot())
+private fun readProcMemInfo(context: android.content.Context? = null): MemorySnapshot =
+    dev.freezerx.app.power.SystemMemoryReader.read(context)
 
 private fun formatGb(kib: Long): String = when {
     kib <= 0L -> "0 MB"
@@ -242,6 +210,7 @@ fun OverviewScreen(
         String.format(Locale.US, "%.0f MB", kb / 1024.0)
     }
 
+    val overviewCtx = androidx.compose.ui.platform.LocalContext.current
     var memInfo by remember { mutableStateOf(MemorySnapshot()) }
     var showMemTopSheet by remember { mutableStateOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -249,7 +218,7 @@ fun OverviewScreen(
         if (!isActive) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                memInfo = withContext(Dispatchers.IO) { readProcMemInfo() }
+                memInfo = withContext(Dispatchers.IO) { readProcMemInfo(overviewCtx) }
                 delay(4_000L)
             }
         }
@@ -290,8 +259,6 @@ fun OverviewScreen(
             }
         }
     }
-
-    val overviewCtx = androidx.compose.ui.platform.LocalContext.current
 
     FreezerModalSheet(
         visible = showMemTopSheet,

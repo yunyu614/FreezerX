@@ -213,11 +213,21 @@ static int64_t now_ms(void)
     return (int64_t)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
 }
 
-static int64_t mono_ms(void)
+static int64_t boot_ms(void)
 {
     struct timespec ts;
+#ifdef CLOCK_BOOTTIME
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0) {
+        return (int64_t)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+    }
+#endif
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
+static int64_t mono_ms(void)
+{
+    return boot_ms();
 }
 
 static bool read_file_str(const char *path, char *buf, size_t sz)
@@ -287,20 +297,41 @@ static int read_proc_oom_adj(int pid)
     return atoi(buf);
 }
 
+/* Read accurate proportional memory (PSS) from /proc/<pid>/smaps_rollup (Android 10+ / Linux 4.14+).
+ * Unlike VmRSS (which double-counts shared Zygote/ART/WebView libraries and inflates totals beyond physical RAM),
+ * PSS matches Android dumpsys meminfo. Falls back to RssAnon+RssShmem or VmRSS on older kernels. */
 static long read_proc_rss_kb(int pid)
 {
     char path[64], line[256];
-    snprintf(path, sizeof(path), "/proc/%d/status", pid);
+    snprintf(path, sizeof(path), "/proc/%d/smaps_rollup", pid);
     FILE *f = fopen(path, "r");
+    if (f) {
+        long pss = -1;
+        while (fgets(line, sizeof(line), f)) {
+            if (strncmp(line, "Pss:", 4) == 0) {
+                sscanf(line + 4, "%ld", &pss);
+                break;
+            }
+        }
+        fclose(f);
+        if (pss >= 0) return pss;
+    }
+
+    snprintf(path, sizeof(path), "/proc/%d/status", pid);
+    f = fopen(path, "r");
     if (!f) return -1;
-    long rss = -1;
+    long rss = -1, anon = -1, shmem = -1;
     while (fgets(line, sizeof(line), f)) {
         if (strncmp(line, "VmRSS:", 6) == 0) {
             sscanf(line + 6, "%ld", &rss);
-            break;
+        } else if (strncmp(line, "RssAnon:", 8) == 0) {
+            sscanf(line + 8, "%ld", &anon);
+        } else if (strncmp(line, "RssShmem:", 9) == 0) {
+            sscanf(line + 9, "%ld", &shmem);
         }
     }
     fclose(f);
+    if (anon >= 0) return anon + (shmem > 0 ? shmem / 2 : 0);
     return rss;
 }
 
@@ -325,24 +356,27 @@ static bool is_charging(void)
     char buf[32];
     if (read_file_str("/sys/class/power_supply/battery/status", buf, sizeof(buf))) {
         if (strcasecmp(buf, "Charging") == 0 || strcasecmp(buf, "Full") == 0) return true;
-        if (strcasecmp(buf, "Not charging") == 0) {
-            static const char *online_paths[] = {
-                "/sys/class/power_supply/usb/online",
-                "/sys/class/power_supply/wireless/online",
-                "/sys/class/power_supply/wls/online",
-                "/sys/class/power_supply/ac/online",
-                "/sys/class/power_supply/dc/online",
-                "/sys/class/power_supply/main/online",
-                "/sys/class/power_supply/mains/online",
-                "/sys/class/power_supply/pc_port/online",
-                "/sys/class/power_supply/mtk-master-charger/online",
-            };
-            char online[16];
-            for (size_t i = 0; i < sizeof(online_paths) / sizeof(online_paths[0]); i++) {
-                if (read_file_str(online_paths[i], online, sizeof(online)) && atoi(online) == 1) {
-                    return true; /* 80% charge-limit / bypass / wireless charging */
-                }
-            }
+    }
+    /* Across HyperOS/ColorOS/OriginOS/OneUI, 80% charge-limit & bypass charging may report
+     * "Not charging" or even "Discharging" while USB/AC/wireless power is physically online. */
+    static const char *online_paths[] = {
+        "/sys/class/power_supply/usb/online",
+        "/sys/class/power_supply/wireless/online",
+        "/sys/class/power_supply/wls/online",
+        "/sys/class/power_supply/ac/online",
+        "/sys/class/power_supply/dc/online",
+        "/sys/class/power_supply/main/online",
+        "/sys/class/power_supply/mains/online",
+        "/sys/class/power_supply/pc_port/online",
+        "/sys/class/power_supply/charger/online",
+        "/sys/class/power_supply/mtk-master-charger/online",
+        "/sys/class/power_supply/qcom-smbchg-usb/online",
+        "/sys/class/power_supply/usb-pd/online",
+    };
+    char online[16];
+    for (size_t i = 0; i < sizeof(online_paths) / sizeof(online_paths[0]); i++) {
+        if (read_file_str(online_paths[i], online, sizeof(online)) && atoi(online) == 1) {
+            return true;
         }
     }
     return false;
@@ -424,22 +458,8 @@ static bool is_screen_on(void)
     }
     g_last_wakefulness_check = now;
 
-    /* 1. Zero-fork fast path: read authoritative screen state written by PowerMonitorService
-     *    format: "<0|1> <app_pid> [wall_ms]". Valid whenever the writer PID is alive AND fresh (<60s). */
-    char sbuf[96];
-    if (read_file_str(SCREEN_STATE_PATH, sbuf, sizeof(sbuf))) {
-        int st = -1, writer_pid = -1;
-        long long ts_ms = 0;
-        int n = sscanf(sbuf, "%d %d %lld", &st, &writer_pid, &ts_ms);
-        bool fresh = (n < 3) || (ts_ms > 0 && (now_ms() - ts_ms) <= 60000);
-        if (n >= 2 && (st == 0 || st == 1) && writer_pid > 1 && fresh && kill(writer_pid, 0) == 0) {
-            g_cached_screen_on = (st == 1);
-            return g_cached_screen_on;
-        }
-    }
-
-    /* 2. Zero-fork sysfs backlight fast-path for definitive screen-off (brightness == 0).
-     *    Avoid trusting low/medium brightness directly as ON because OLED AOD/Dozing varies widely. */
+    /* 1. Zero-fork physical backlight fast-path: if backlight brightness == 0, screen is DEFINITIVELY OFF,
+     *    even if PowerMonitorService's screen_state file hasn't flushed yet (e.g., OEM delayed broadcast). */
     bool sysfs_on = false;
     int sysfs_pct = 0;
     if (check_sysfs_backlight(&sysfs_on, &sysfs_pct)) {
@@ -449,8 +469,27 @@ static bool is_screen_on(void)
         }
     }
 
-    /* 3. Rate-limited dumpsys power/display verification (handles AOD/Dozing accurately across all ROMs) */
-    if (now - g_last_dumpsys_check >= 10000) {
+    /* 2. Zero-fork fast path: read authoritative screen state written by PowerMonitorService
+     *    format: "<0|1> <app_pid> [wall_ms]". Require tighter freshness (20s) for ON, 60s for OFF. */
+    char sbuf[96];
+    bool had_fresh_state_file = false;
+    if (read_file_str(SCREEN_STATE_PATH, sbuf, sizeof(sbuf))) {
+        int st = -1, writer_pid = -1;
+        long long ts_ms = 0;
+        int n = sscanf(sbuf, "%d %d %lld", &st, &writer_pid, &ts_ms);
+        long long max_age = (st == 1) ? 20000LL : 60000LL;
+        bool fresh = (n < 3) || (ts_ms > 0 && (now_ms() - ts_ms) <= max_age);
+        if (n >= 2 && (st == 0 || st == 1) && writer_pid > 1 && fresh && kill(writer_pid, 0) == 0) {
+            had_fresh_state_file = true;
+            g_cached_screen_on = (st == 1);
+            return g_cached_screen_on;
+        }
+    }
+
+    /* 3. Rate-limited dumpsys power/display verification (handles AOD/Dozing accurately across Android 11-16).
+     *    If screen_state file just went stale, check immediately rather than waiting 10s. */
+    int dumpsys_interval = had_fresh_state_file ? 10000 : 5000;
+    if (g_last_dumpsys_check == 0 || now - g_last_dumpsys_check >= dumpsys_interval) {
         g_last_dumpsys_check = now;
         FILE *fp = popen("dumpsys power 2>/dev/null | grep -m1 'mWakefulness='", "r");
         if (fp) {
@@ -469,18 +508,18 @@ static bool is_screen_on(void)
                 pclose(fp);
             }
         }
-        FILE *dp = popen("dumpsys display 2>/dev/null | grep -m1 'mGlobalDisplayState='", "r");
+        FILE *dp = popen("dumpsys display 2>/dev/null | grep -m1 -E 'mGlobalDisplayState=|Display Power: state=|mState=(ON|OFF|DOZE)'", "r");
         if (dp) {
             char line[256] = {0};
             if (fgets(line, sizeof(line), dp)) {
                 pclose(dp);
-                if (strstr(line, "=ON")) {
-                    g_cached_screen_on = true;
-                    return true;
-                }
-                if (strstr(line, "=OFF") || strstr(line, "=DOZE")) {
+                if (strstr(line, "=OFF") || strstr(line, "=DOZE") || strstr(line, "state=OFF") || strstr(line, "state=DOZE")) {
                     g_cached_screen_on = false;
                     return false;
+                }
+                if (strstr(line, "=ON") || strstr(line, "state=ON")) {
+                    g_cached_screen_on = true;
+                    return true;
                 }
             } else {
                 pclose(dp);
@@ -1300,12 +1339,21 @@ static void record_power_sample(bool screen_on, bool charging)
     int eff_volt_mv = (g_cfg.dual_cell && volt_mv < 6000) ? (volt_mv * 2) : volt_mv;
     int power_mw = (int)((double)signed_ma * ((double)eff_volt_mv / 1000.0));
 
+    long long charge_counter_uah = 0;
+    if (read_file_str("/sys/class/power_supply/battery/charge_counter", buf, sizeof(buf))) {
+        charge_counter_uah = atoll(buf);
+    } else if (read_file_str("/sys/class/power_supply/bms/charge_counter", buf, sizeof(buf))) {
+        charge_counter_uah = atoll(buf);
+    }
+    if (charge_counter_uah < 0) charge_counter_uah = 0;
+
     FILE *f = fopen(POWER_LOG_PATH, "a");
     if (!f) return;
     int fg_uid_out = screen_on ? g_fg_uid : -1;
-    fprintf(f, "%lld,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
+    fprintf(f, "%lld,%d,%d,%d,%d,%d,%d,%d,%d,%d,%lld,%lld\n",
             (long long)now_ms(), level, power_mw, signed_ma, volt_mv, temp_dc,
-            screen_on ? 1 : 0, charging ? 1 : 0, g_last_frozen_apps, fg_uid_out);
+            screen_on ? 1 : 0, charging ? 1 : 0, g_last_frozen_apps, fg_uid_out,
+            charge_counter_uah, (long long)boot_ms());
     fclose(f);
     chmod(POWER_LOG_PATH, 0644);
 
@@ -1835,7 +1883,8 @@ int main(void)
     int64_t last_tick = 0;
     int64_t last_power = 0;
     int64_t last_watchdog = 0;
-    bool prev_screen_on = true;
+    bool prev_screen_on = is_screen_on();
+    bool prev_charging = is_charging();
     while (!g_stop) {
         bool screen_on_hint = is_screen_on();
         bool deep_idle = (!screen_on_hint && g_cfg.screen_off_deep_sleep && !g_has_pending_freeze);
@@ -1856,10 +1905,12 @@ int main(void)
         bool screen_on = is_screen_on();
         bool charging = is_charging();
         bool screen_changed = (screen_on != prev_screen_on);
+        bool charging_changed = (charging != prev_charging);
         prev_screen_on = screen_on;
+        prev_charging = charging;
 
         int tick_interval = screen_on ? 1000 : (deep_idle ? 15000 : 3000);
-        if (screen_changed || now - last_tick >= tick_interval) {
+        if (screen_changed || charging_changed || now - last_tick >= tick_interval) {
             last_tick = now;
             pthread_mutex_lock(&g_state_mu);
             g_pending_reclaim_count = 0;
@@ -1874,7 +1925,8 @@ int main(void)
                 try_reclaim_cgroup_cold_pages(g_pending_reclaim[r]);
             }
         }
-        if (now - last_power >= (screen_on ? 5000 : 30000)) {
+        /* Always log exact boundary samples on screen/charging transitions so Deep Sleep never miscredits state */
+        if (screen_changed || charging_changed || now - last_power >= (screen_on ? 5000 : 30000)) {
             last_power = now;
             record_power_sample(screen_on, charging);
         }

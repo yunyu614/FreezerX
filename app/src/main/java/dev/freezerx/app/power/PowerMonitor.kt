@@ -4,9 +4,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.hardware.display.DisplayManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import android.view.Display
 import dev.freezerx.app.channel.ClientChannel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -69,6 +71,7 @@ class PowerMonitor private constructor(private val context: Context) {
     private val db = PowerDatabase(context)
     private val batteryManager = context.getSystemService(BatteryManager::class.java)
     private val powerManager = context.getSystemService(PowerManager::class.java)
+    private val displayManager = context.getSystemService(DisplayManager::class.java)
 
     private val _state = MutableStateFlow(
         PowerLiveState(
@@ -94,6 +97,15 @@ class PowerMonitor private constructor(private val context: Context) {
     private var lastSampleScreenOn: Boolean? = null
 
     @Volatile
+    private var lastSamplePowerMw: Int = 0
+
+    @Volatile
+    private var lastSampleChargeUah: Long = 0L
+
+    @Volatile
+    private var lastSampleBootMs: Long = 0L
+
+    @Volatile
     private var lastSampleCharging: Boolean? = null
 
     @Volatile
@@ -111,8 +123,45 @@ class PowerMonitor private constructor(private val context: Context) {
     @Volatile
     private var lastSample: PowerSample? = null
 
-    /** Exact [start, end] intervals already credited by live sampleNow(), so Deep Doze gaps are never swallowed. */
+    /** Exact [start, end] intervals already credited by live sampleNow(), persisted across restarts so Deep Doze gaps are never swallowed. */
     private val liveCoveredIntervals = ArrayDeque<Pair<Long, Long>>()
+    private var lastIntervalsPersistTs = 0L
+
+    private fun recordLiveCoveredInterval(startTs: Long, endTs: Long, forcePersist: Boolean = false) {
+        if (endTs <= startTs) return
+        val cutoff = endTs - 48L * 3_600_000L
+        while (liveCoveredIntervals.isNotEmpty() && liveCoveredIntervals.first().second < cutoff) {
+            liveCoveredIntervals.removeFirst()
+        }
+        val lastInterval = liveCoveredIntervals.lastOrNull()
+        if (lastInterval != null && startTs <= lastInterval.second + 5_000L) {
+            liveCoveredIntervals[liveCoveredIntervals.lastIndex] = lastInterval.first to maxOf(lastInterval.second, endTs)
+        } else {
+            liveCoveredIntervals.addLast(startTs to endTs)
+            while (liveCoveredIntervals.size > MAX_COVERED_INTERVALS) {
+                liveCoveredIntervals.removeFirst()
+            }
+        }
+        if (forcePersist || endTs - lastIntervalsPersistTs >= 30_000L) {
+            lastIntervalsPersistTs = endTs
+            prefs.edit().putString(KEY_LIVE_COVERED_INTERVALS, serializeIntervals(liveCoveredIntervals)).apply()
+        }
+    }
+
+    /** Authoritative screen-on detection: respects DisplayManager (DOZE/AOD = off) + PowerManager. */
+    private fun queryCurrentScreenOn(): Boolean {
+        val displayState = runCatching {
+            displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.state
+        }.getOrNull()
+        if (displayState != null) {
+            return when (displayState) {
+                Display.STATE_ON, Display.STATE_VR -> true
+                Display.STATE_OFF, Display.STATE_DOZE, Display.STATE_DOZE_SUSPEND, Display.STATE_ON_SUSPEND -> false
+                else -> powerManager?.isInteractive != false
+            }
+        }
+        return powerManager?.isInteractive != false
+    }
 
     private val syncListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
 
@@ -164,7 +213,7 @@ class PowerMonitor private constructor(private val context: Context) {
                     when (action) {
                         Intent.ACTION_POWER_DISCONNECTED -> {
                             finalizeCurrentSlice(System.currentTimeMillis())
-                            startNewCycle()
+                            // Route through unified 15s unplug debounce in sampleNow() instead of wiping immediately
                             sampleNow(force = true)
                         }
                         Intent.ACTION_POWER_CONNECTED -> {
@@ -175,12 +224,12 @@ class PowerMonitor private constructor(private val context: Context) {
                             finalizeCurrentSlice(System.currentTimeMillis())
                             highStandbySince = 0L
                             dev.freezerx.app.root.RootFreezerController.get(context).notifyScreenState(false)
-                            sampleNow(force = true)
+                            sampleNow(force = true, overrideScreenOn = false)
                         }
                         Intent.ACTION_SCREEN_ON -> {
                             highStandbySince = 0L
                             dev.freezerx.app.root.RootFreezerController.get(context).notifyScreenState(true)
-                            sampleNow(force = true)
+                            sampleNow(force = true, overrideScreenOn = true)
                         }
                         else -> sampleNow()
                     }
@@ -208,16 +257,22 @@ class PowerMonitor private constructor(private val context: Context) {
         }
         workerExecutor.execute {
             val latestCycles = db.queryCycles(30)
+            val restoredIntervals = deserializeIntervals(prefs.getString(KEY_LIVE_COVERED_INTERVALS, null))
+            val cutoff = System.currentTimeMillis() - 48L * 3_600_000L
             synchronized(this) {
                 currentCycle = latestCycles.firstOrNull()
                 cycleLoaded = true
+                liveCoveredIntervals.clear()
+                restoredIntervals.filter { it.second >= cutoff }.takeLast(MAX_COVERED_INTERVALS).forEach {
+                    liveCoveredIntervals.addLast(it)
+                }
             }
             _state.value = _state.value.copy(
                 activeCycle = currentCycle,
                 historyCycles = latestCycles,
                 dailyTrends = buildDailyTrends(latestCycles),
             )
-            val screenOn = powerManager?.isInteractive != false
+            val screenOn = queryCurrentScreenOn()
             dev.freezerx.app.root.RootFreezerController.get(context).notifyScreenState(screenOn)
             sampleNow()
         }
@@ -265,7 +320,11 @@ class PowerMonitor private constructor(private val context: Context) {
         var maxTs = lastIngested
         var prevTs = lastIngested
         var prevCharging = prefs.getBoolean(KEY_LAST_DAEMON_CHARGING, false)
-        var prevPowerMw = 0
+        var prevPowerMw = prefs.getInt(KEY_LAST_DAEMON_POWER_MW, 0)
+        var prevChargeUah = prefs.getLong(KEY_LAST_DAEMON_CHARGE_UAH, 0L)
+        var prevBootMs = prefs.getLong(KEY_LAST_DAEMON_BOOT_MS, 0L)
+        var unplugCandidateTs = 0L
+        var unplugCandidateLevel = -1
         val bootWallMs = System.currentTimeMillis() - android.os.SystemClock.elapsedRealtime()
         var prevScreenOn: Boolean? = if (prefs.contains(KEY_LAST_DAEMON_SCREEN_ON)) {
             prefs.getBoolean(KEY_LAST_DAEMON_SCREEN_ON, true)
@@ -274,11 +333,8 @@ class PowerMonitor private constructor(private val context: Context) {
         }
         var cycle = currentCycle
         var cycleChanged = false
-        val persistedCredited = prefs.getLong(KEY_LAST_CREDITED_TS, 0L)
-        val coveredSnapshot = buildList {
-            if (persistedCredited > 0L) add(0L to persistedCredited)
-            addAll(liveCoveredIntervals)
-        }
+        // Use exact persisted [start, end] live-covered intervals (NEVER a 0..now scalar watermark!)
+        val coveredSnapshot = liveCoveredIntervals.toList()
         val uidPkgCache = HashMap<Int, String?>()
         val pm = context.packageManager
 
@@ -329,6 +385,8 @@ class PowerMonitor private constructor(private val context: Context) {
                     val charging = p[7] == "1"
                     val frozenCount = p[8].toIntOrNull() ?: 0
                     val fgUid = p.getOrNull(9)?.toIntOrNull() ?: -1
+                    val chargeUah = p.getOrNull(10)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                    val bootMs = p.getOrNull(11)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
                     val fgPkg = if (screenOn && fgUid >= 10_000) {
                         uidPkgCache.getOrPut(fgUid) {
                             runCatching { pm.getPackagesForUid(fgUid % 100_000)?.firstOrNull() }.getOrNull()
@@ -364,7 +422,29 @@ class PowerMonitor private constructor(private val context: Context) {
                         )
                     }
                     if (!pointOverlapped || uncoveredMs > 5_000L) {
-                        if (prevCharging && !charging) {
+                        val debouncedUnplug = if (charging) {
+                            unplugCandidateTs = 0L
+                            unplugCandidateLevel = -1
+                            false
+                        } else if (prevCharging) {
+                            unplugCandidateTs = ts
+                            unplugCandidateLevel = level
+                            false
+                        } else if (unplugCandidateTs > 0L) {
+                            val elapsed = ts - unplugCandidateTs
+                            val dropped = unplugCandidateLevel > 0 && level < unplugCandidateLevel
+                            if (elapsed >= 15_000L || dropped) {
+                                unplugCandidateTs = 0L
+                                unplugCandidateLevel = -1
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+
+                        if (debouncedUnplug) {
                             flushDaemonSlice()
                             val existing = cycle
                             val alreadyFresh = existing != null && kotlin.math.abs(ts - existing.startTs) < 120_000L
@@ -392,9 +472,22 @@ class PowerMonitor private constructor(private val context: Context) {
                             }
                         } else if (!charging && prevTs in 1 until ts && uncoveredMs > 0L) {
                             val intervalScreenOn = prevScreenOn ?: screenOn
-                            // Never credit powered-off duration before the current boot into screenOffMs
-                            val crossedReboot = prevTs < bootWallMs && ts >= bootWallMs
-                            val effectiveUncovered = if (crossedReboot) (ts - bootWallMs).coerceAtMost(uncoveredMs) else uncoveredMs
+                            // Never credit powered-off duration across a reboot into screenOffMs
+                            val crossedRebootByBoot = prevBootMs > 0L && bootMs > 0L && bootMs < prevBootMs
+                            val crossedRebootByWall = prevTs < bootWallMs && ts >= bootWallMs
+                            val crossedReboot = crossedRebootByBoot || crossedRebootByWall
+                            // Guard against NTP wall-clock jumps using monotonic boot_ms delta when on same boot
+                            val ntpGuardedUncovered = if (!crossedReboot && prevBootMs > 0L && bootMs > prevBootMs) {
+                                val bootDelta = bootMs - prevBootMs
+                                uncoveredMs.coerceAtMost(bootDelta + 2_000L)
+                            } else {
+                                uncoveredMs
+                            }
+                            val effectiveUncovered = if (crossedReboot) {
+                                if (crossedRebootByBoot) 0L else (ts - bootWallMs).coerceAtMost(ntpGuardedUncovered)
+                            } else {
+                                ntpGuardedUncovered
+                            }
                             // During deep hardware sleep (screen OFF), the SoC suspends all processes for 30m..hours;
                             // NEVER truncate real screen-off deep-sleep gaps to 3-10 minutes!
                             val maxGap = if (intervalScreenOn) 300_000L else 12L * 3_600_000L
@@ -416,17 +509,22 @@ class PowerMonitor private constructor(private val context: Context) {
                                     val newId = db.saveCycle(fresh)
                                     fresh.copy(id = newId)
                                 }
-                                // For long Deep Doze gaps (>15m), avoid multiplying a post-wake spike across hours of sleep
-                                val effPowerMw = when {
-                                    !intervalScreenOn && gapMs > 900_000L -> {
-                                        val ref = if (prevPowerMw > 0) minOf(prevPowerMw, powerMw.coerceAtLeast(0)) else powerMw.coerceAtLeast(0)
-                                        ref.coerceIn(0, 350)
-                                    }
-                                    !intervalScreenOn && gapMs > 600_000L -> powerMw.coerceIn(0, 1_500)
-                                    !intervalScreenOn -> powerMw.coerceIn(0, 4_500)
-                                    else -> powerMw.coerceAtLeast(0)
+                                val effVoltageMv = if (_state.value.dualCellEnabled && voltageMv < 6_000) voltageMv * 2 else voltageMv
+                                val energyMwh = computeIntervalEnergyMwh(
+                                    intervalScreenOn = intervalScreenOn,
+                                    currentScreenOn = screenOn,
+                                    prevPowerMw = prevPowerMw,
+                                    currentPowerMw = powerMw.coerceAtLeast(0),
+                                    prevChargeUah = if (crossedReboot) 0L else prevChargeUah,
+                                    currentChargeUah = chargeUah,
+                                    effectiveVoltageMv = effVoltageMv,
+                                    gapMs = gapMs,
+                                )
+                                val effPowerMw = if (gapMs > 0L) {
+                                    (energyMwh / (gapMs / 3_600_000.0)).roundToInt().coerceAtLeast(0)
+                                } else {
+                                    0
                                 }
-                                val energyMwh = effPowerMw * (gapMs / 3_600_000.0)
                                 cycle = base.copy(
                                     endTs = maxOf(base.endTs, ts),
                                     endLevel = level,
@@ -460,6 +558,8 @@ class PowerMonitor private constructor(private val context: Context) {
 
                     prevTs = ts
                     prevPowerMw = powerMw.coerceAtLeast(0)
+                    prevChargeUah = chargeUah
+                    prevBootMs = bootMs
                     prevCharging = charging
                     prevScreenOn = screenOn
                     if (ts > maxTs) maxTs = ts
@@ -487,11 +587,12 @@ class PowerMonitor private constructor(private val context: Context) {
             notifySyncListeners()
         }
         if (maxTs > lastIngested) {
-            val prevCredited = prefs.getLong(KEY_LAST_CREDITED_TS, 0L)
             prefs.edit()
                 .putLong(KEY_LAST_DAEMON_TS, maxTs)
                 .putLong(KEY_LAST_DAEMON_INGEST_WALL, System.currentTimeMillis())
-                .putLong(KEY_LAST_CREDITED_TS, maxOf(prevCredited, maxTs))
+                .putInt(KEY_LAST_DAEMON_POWER_MW, prevPowerMw)
+                .putLong(KEY_LAST_DAEMON_CHARGE_UAH, prevChargeUah)
+                .putLong(KEY_LAST_DAEMON_BOOT_MS, prevBootMs)
                 .putBoolean(KEY_LAST_DAEMON_CHARGING, prevCharging)
                 .putBoolean(KEY_LAST_DAEMON_SCREEN_ON, prevScreenOn ?: true)
                 .apply()
@@ -682,7 +783,7 @@ class PowerMonitor private constructor(private val context: Context) {
 
     /** Takes one battery measurement, updates cycle & app slice integrals, and refreshes state. */
     @Synchronized
-    fun sampleNow(force: Boolean = false): PowerSample {
+    fun sampleNow(force: Boolean = false, overrideScreenOn: Boolean? = null): PowerSample {
         val now = System.currentTimeMillis()
         val cached = lastSample
         if (!force && cached != null && now - lastSampleTs in 0 until 1_200L) {
@@ -714,9 +815,10 @@ class PowerMonitor private constructor(private val context: Context) {
             plugged != 0
 
         val snap = ClientChannel.get().snapshot.value
-        val screenOn = powerManager?.isInteractive ?: (snap?.screenOn != false)
-        // Keep daemon's timestamped screen_state fresh while App is alive
-        if (now - lastScreenStateSyncTs >= 30_000L) {
+        val screenOn = overrideScreenOn ?: queryCurrentScreenOn()
+        // Keep daemon's timestamped screen_state fresh (10s when ON to stay well inside 20s daemon freshness)
+        val syncIntervalMs = if (screenOn) 10_000L else 30_000L
+        if (now - lastScreenStateSyncTs >= syncIntervalMs) {
             lastScreenStateSyncTs = now
             dev.freezerx.app.root.RootFreezerController.get(context).notifyScreenState(screenOn)
         }
@@ -728,6 +830,9 @@ class PowerMonitor private constructor(private val context: Context) {
             }
         }
         val rawCurrent = batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0
+        val currentChargeUah = (batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) ?: 0)
+            .toLong().coerceAtLeast(0L)
+        val nowBootMs = android.os.SystemClock.elapsedRealtime()
         val magnitudeMa = toMilliAmps(rawCurrent, screenOn, charging)
         val signedMa = (if (charging) -magnitudeMa else magnitudeMa).roundToInt()
         // For dual-cell 2S batteries: if kernel reports single-cell voltage (< 6.0V), double voltage;
@@ -753,8 +858,14 @@ class PowerMonitor private constructor(private val context: Context) {
         db.insertSample(sample)
 
         val prevTs = lastSampleTs
-        val rawGapMs = if (prevTs in 1 until now) now - prevTs else 0L
+        val prevBoot = lastSampleBootMs
+        val wallGapMs = if (prevTs in 1 until now) now - prevTs else 0L
+        val bootGapMs = if (prevBoot in 1 until nowBootMs) nowBootMs - prevBoot else wallGapMs
+        // Guard against NTP wall-clock jumps by preferring monotonic elapsedRealtime delta when available
+        val rawGapMs = if (prevTs > 0L) minOf(wallGapMs, bootGapMs + 2_000L).coerceAtLeast(0L) else 0L
         val intervalScreenOn = lastSampleScreenOn ?: screenOn
+        val prevPowerMw = lastSamplePowerMw
+        val prevChargeUah = lastSampleChargeUah
         val prevKnownCharging = lastSampleCharging
             ?: if (prefs.contains(KEY_LAST_LIVE_CHARGING)) prefs.getBoolean(KEY_LAST_LIVE_CHARGING, charging) else charging
         val intervalCharging = prevKnownCharging
@@ -784,7 +895,10 @@ class PowerMonitor private constructor(private val context: Context) {
             prefs.edit().putBoolean(KEY_LAST_LIVE_CHARGING, charging).apply()
         }
         lastSampleTs = now
+        lastSampleBootMs = nowBootMs
         lastSampleScreenOn = screenOn
+        lastSamplePowerMw = powerMw.coerceAtLeast(0)
+        lastSampleChargeUah = currentChargeUah
         lastSampleCharging = charging
         lastSample = sample
         ensureCycleLoaded()
@@ -794,39 +908,53 @@ class PowerMonitor private constructor(private val context: Context) {
             // delayed or dropped ACTION_POWER_DISCONNECTED while the UI app was closed.
             finalizeCurrentSlice(now)
             startNewCycle(pct, tempDeciC, now)
-            prefs.edit().putLong(KEY_LAST_CREDITED_TS, now).apply()
             // Also sync cachedCycles head immediately so notification & UI reflect 0m at once.
             cachedCycles = currentCycle?.let { listOf(it) + cachedCycles.filter { c -> c.id != it.id } } ?: cachedCycles
         } else if (rawGapMs in 1..120_000L) {
             // Normal contiguous sampling: credit to the state that held during [prevTs, now]
-            // and mark this exact interval as live-covered.
-            val lastInterval = liveCoveredIntervals.lastOrNull()
-            if (lastInterval != null && prevTs <= lastInterval.second + 5_000L) {
-                liveCoveredIntervals[liveCoveredIntervals.lastIndex] = lastInterval.first to now
-            } else {
-                liveCoveredIntervals.addLast(prevTs to now)
-                if (liveCoveredIntervals.size > 256) liveCoveredIntervals.removeFirst()
-            }
-            updateCycle(now, pct, powerMw, tempDeciC, intervalScreenOn, intervalCharging, rawGapMs)
-            prefs.edit().putLong(KEY_LAST_CREDITED_TS, now).apply()
-            updateAppSlice(now, fgPkg, powerMw, tempDeciC, intervalScreenOn, intervalCharging, rawGapMs)
+            // and mark this exact interval as live-covered (persisted across process restarts).
+            recordLiveCoveredInterval(prevTs, now, forcePersist = (screenOn != intervalScreenOn))
+            val energyMwh = computeIntervalEnergyMwh(
+                intervalScreenOn = intervalScreenOn,
+                currentScreenOn = screenOn,
+                prevPowerMw = prevPowerMw,
+                currentPowerMw = powerMw.coerceAtLeast(0),
+                prevChargeUah = prevChargeUah,
+                currentChargeUah = currentChargeUah,
+                effectiveVoltageMv = effectiveVoltageMv,
+                gapMs = rawGapMs,
+            )
+            val intervalPowerMw = (energyMwh / (rawGapMs / 3_600_000.0)).roundToInt().coerceAtLeast(0)
+            updateCycleWithEnergy(now, pct, energyMwh, tempDeciC, intervalScreenOn, intervalCharging, rawGapMs)
+            updateAppSlice(now, fgPkg, intervalPowerMw, tempDeciC, intervalScreenOn, intervalCharging, rawGapMs)
             checkStandbyAnomaly(now, powerMw, screenOn, charging, snap)
         } else if (rawGapMs > 120_000L) {
-            // Deep Doze / app suspension gap: if daemon CSV was recently active, leave [prevTs, now]
-            // for daemon CSV ingestion; otherwise safely credit fallback duration so standby time is never lost!
+            // Deep Doze / app suspension gap: if root daemon CSV has been active (within 24h), leave [prevTs, now]
+            // UNCOVERED and trigger daemon CSV ingestion so exact screen/charging transitions are credited!
             finalizeCurrentSlice(now)
             val lastDaemonIngest = prefs.getLong(KEY_LAST_DAEMON_INGEST_WALL, 0L)
-            val daemonRecentlyActive = lastDaemonIngest > 0L && (now - lastDaemonIngest) < 600_000L
-            if (!daemonRecentlyActive && !intervalCharging) {
-                val bootWallMs = now - android.os.SystemClock.elapsedRealtime()
+            val daemonActive = lastDaemonIngest > 0L && (now - lastDaemonIngest) < 24L * 3_600_000L
+            if (daemonActive) {
+                dev.freezerx.app.root.RootFreezerController.get(context).ingestDaemonPowerAsync()
+            } else if (!intervalCharging) {
+                val bootWallMs = now - nowBootMs
                 val crossedReboot = prevTs < bootWallMs && now >= bootWallMs
                 val effectiveGap = if (crossedReboot) (now - bootWallMs).coerceAtLeast(0L) else rawGapMs
                 val maxFallback = if (intervalScreenOn) 1_800_000L else 12L * 3_600_000L
                 val safeGap = effectiveGap.coerceAtMost(maxFallback)
                 if (safeGap > 0L) {
-                    val safePower = if (!intervalScreenOn && safeGap > 900_000L) powerMw.coerceIn(0, 350) else powerMw.coerceAtLeast(0)
-                    updateCycle(now, pct, safePower, tempDeciC, intervalScreenOn, false, safeGap)
-                    prefs.edit().putLong(KEY_LAST_CREDITED_TS, now).apply()
+                    val energyMwh = computeIntervalEnergyMwh(
+                        intervalScreenOn = intervalScreenOn,
+                        currentScreenOn = screenOn,
+                        prevPowerMw = prevPowerMw,
+                        currentPowerMw = powerMw.coerceAtLeast(0),
+                        prevChargeUah = if (crossedReboot) 0L else prevChargeUah,
+                        currentChargeUah = currentChargeUah,
+                        effectiveVoltageMv = effectiveVoltageMv,
+                        gapMs = safeGap,
+                    )
+                    recordLiveCoveredInterval(now - safeGap, now, forcePersist = true)
+                    updateCycleWithEnergy(now, pct, energyMwh, tempDeciC, intervalScreenOn, false, safeGap)
                 }
             }
         } else if (currentCycle == null) {
@@ -1094,21 +1222,28 @@ class PowerMonitor private constructor(private val context: Context) {
         lastCyclesQueryTs = 0L
     }
 
-    private fun updateCycle(now: Long, level: Int, powerMw: Int, tempDeciC: Int, screenOn: Boolean, charging: Boolean, deltaMs: Long) {
+    private fun updateCycleWithEnergy(
+        now: Long,
+        level: Int,
+        energyMwh: Double,
+        tempDeciC: Int,
+        screenOn: Boolean,
+        charging: Boolean,
+        deltaMs: Long,
+    ) {
         val cycle = currentCycle ?: run {
             startNewCycle(level, tempDeciC, now)
             return
         }
         if (charging) return
-        val effPowerMw = if (!screenOn) powerMw.coerceIn(0, 4_500) else powerMw.coerceAtLeast(0)
-        val energyMwh = (effPowerMw * (deltaMs / 3_600_000.0))
+        val safeEnergy = energyMwh.coerceAtLeast(0.0)
         val updated = cycle.copy(
             endTs = now,
             endLevel = level,
             screenOnMs = cycle.screenOnMs + if (screenOn) deltaMs else 0L,
             screenOffMs = cycle.screenOffMs + if (!screenOn) deltaMs else 0L,
-            screenOnMwh = cycle.screenOnMwh + if (screenOn) energyMwh else 0.0,
-            screenOffMwh = cycle.screenOffMwh + if (!screenOn) energyMwh else 0.0,
+            screenOnMwh = cycle.screenOnMwh + if (screenOn) safeEnergy else 0.0,
+            screenOffMwh = cycle.screenOffMwh + if (!screenOn) safeEnergy else 0.0,
             maxTempDeciC = maxOf(cycle.maxTempDeciC, tempDeciC),
         )
         db.saveCycle(updated)
@@ -1216,14 +1351,105 @@ class PowerMonitor private constructor(private val context: Context) {
         private const val KEY_PREV_NET_THAW_DELAY = "prev_net_thaw_delay_ms"
         private const val KEY_LAST_DAEMON_TS = "last_daemon_power_ts"
         private const val KEY_LAST_DAEMON_INGEST_WALL = "last_daemon_ingest_wall"
-        private const val KEY_LAST_CREDITED_TS = "last_credited_ts"
+        private const val KEY_LAST_DAEMON_POWER_MW = "last_daemon_power_mw"
+        private const val KEY_LAST_DAEMON_CHARGE_UAH = "last_daemon_charge_uah"
+        private const val KEY_LAST_DAEMON_BOOT_MS = "last_daemon_boot_ms"
+        private const val KEY_LIVE_COVERED_INTERVALS = "live_covered_intervals_v1"
         private const val KEY_LAST_DAEMON_CHARGING = "last_daemon_charging"
         private const val KEY_LAST_DAEMON_SCREEN_ON = "last_daemon_screen_on"
         private const val KEY_LAST_LIVE_CHARGING = "last_live_charging"
         private const val KEY_UNIT_UA = "current_unit_is_ua_v2"
         private const val KEY_UNIT_UA_LOCKED = "current_unit_ua_locked"
+        private const val MAX_COVERED_INTERVALS = 96
         private const val STANDBY_ALERT_MW = 850
         private const val STANDBY_ALERT_DURATION_MS = 180_000L
+
+        /**
+         * Computes accurate effective power (mW) for an elapsed interval [prevTs, now]:
+         * - When screen state flipped at the boundary (e.g. screen just woke ON), use [prevPowerMw]
+         *   so the wake-up spike never pollutes screen-off energy (and vice versa).
+         * - When state is unchanged, use trapezoidal average of prev and current power.
+         * - For long screen-off Deep Doze gaps (>15m), clamp conservatively so wake spikes never inflate standby W.
+         */
+        internal fun computeIntervalPowerMw(
+            intervalScreenOn: Boolean,
+            currentScreenOn: Boolean,
+            prevPowerMw: Int,
+            currentPowerMw: Int,
+            gapMs: Long,
+        ): Int {
+            val prev = prevPowerMw.coerceAtLeast(0)
+            val cur = currentPowerMw.coerceAtLeast(0)
+            val raw = when {
+                currentScreenOn != intervalScreenOn -> if (prev > 0) prev else cur
+                prev > 0 && cur > 0 -> (prev + cur) / 2
+                else -> maxOf(prev, cur)
+            }
+            return when {
+                !intervalScreenOn && gapMs > 900_000L -> {
+                    val ref = if (prev > 0 && cur > 0) minOf(prev, cur) else raw
+                    ref.coerceIn(0, 350)
+                }
+                !intervalScreenOn && gapMs > 600_000L -> raw.coerceIn(0, 1_500)
+                !intervalScreenOn -> raw.coerceIn(0, 4_500)
+                else -> raw
+            }
+        }
+
+        /**
+         * Hardware-calibrated energy integration (mWh) for [gapMs]:
+         * - When hardware Coulomb counter (charge_counter in uAh) is valid and gap >= 60s,
+         *   uses exact hardware charge delta * voltage (immune to Deep Sleep sampling gaps & wake spikes).
+         * - Validates implied average power against physical bounds before accepting Coulomb delta;
+         *   falls back cleanly to trapezoidal [computeIntervalPowerMw] on ROMs without charge_counter.
+         */
+        internal fun computeIntervalEnergyMwh(
+            intervalScreenOn: Boolean,
+            currentScreenOn: Boolean,
+            prevPowerMw: Int,
+            currentPowerMw: Int,
+            prevChargeUah: Long,
+            currentChargeUah: Long,
+            effectiveVoltageMv: Int,
+            gapMs: Long,
+        ): Double {
+            if (gapMs <= 0L) return 0.0
+            val hours = gapMs / 3_600_000.0
+            if (gapMs >= 60_000L && prevChargeUah > 0L && currentChargeUah > 0L && prevChargeUah > currentChargeUah) {
+                val deltaMah = (prevChargeUah - currentChargeUah) / 1000.0
+                val voltV = (effectiveVoltageMv.takeIf { it > 2_000 } ?: 3_850) / 1000.0
+                val coulombMwh = deltaMah * voltV
+                val impliedMw = coulombMwh / hours
+                val plausible = if (intervalScreenOn) {
+                    impliedMw in 100.0..25_000.0
+                } else {
+                    impliedMw in 5.0..4_500.0
+                }
+                if (plausible) return coulombMwh
+            }
+            val effMw = computeIntervalPowerMw(
+                intervalScreenOn = intervalScreenOn,
+                currentScreenOn = currentScreenOn,
+                prevPowerMw = prevPowerMw,
+                currentPowerMw = currentPowerMw,
+                gapMs = gapMs,
+            )
+            return effMw * hours
+        }
+
+        internal fun serializeIntervals(intervals: Iterable<Pair<Long, Long>>): String =
+            intervals.joinToString(",") { (s, e) -> "$s:$e" }
+
+        internal fun deserializeIntervals(raw: String?): List<Pair<Long, Long>> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return raw.split(',').mapNotNull { token ->
+                val parts = token.split(':')
+                if (parts.size != 2) return@mapNotNull null
+                val s = parts[0].toLongOrNull() ?: return@mapNotNull null
+                val e = parts[1].toLongOrNull() ?: return@mapNotNull null
+                if (e > s) s to e else null
+            }
+        }
 
         /**
          * Returns the net duration in [startTs, endTs] NOT already covered by any interval in [covered].

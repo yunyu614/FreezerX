@@ -150,19 +150,11 @@ object FloatingPowerOverlay {
         val now = System.currentTimeMillis()
         if (now - lastRamReadAt >= 6_000L) {
             lastRamReadAt = now
+            val ctx = view?.context?.applicationContext
             ramExecutor.execute {
-                var total = 0L
-                var avail = 0L
-                runCatching {
-                    File("/proc/meminfo").forEachLine { line ->
-                        when {
-                            line.startsWith("MemTotal:") -> total = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
-                            line.startsWith("MemAvailable:") -> avail = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
-                        }
-                    }
-                }
-                if (total > 0L) {
-                    lastRamPct = (((total - avail).coerceAtLeast(0L) * 100.0) / total).roundToInt().coerceIn(0, 100)
+                val snap = SystemMemoryReader.read(ctx)
+                if (snap.ramTotalKb > 0L) {
+                    lastRamPct = snap.ramPercent
                 }
             }
         }
