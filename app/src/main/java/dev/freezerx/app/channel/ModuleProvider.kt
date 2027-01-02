@@ -15,8 +15,8 @@ import dev.freezerx.common.ipc.IpcEnvelope
  * config and to push status snapshots and log records.
  *
  * The provider is exported because system_server is a different process, but only the system
- * may use it: the manifest protects it with the signature-level control permission and, as a
- * second check, every call verifies that the caller is the system uid.
+ * may use it: the manifest protects it with `android.permission.DUMP` and, as a hard second
+ * check, every call verifies that `Binder.getCallingUid() == Process.SYSTEM_UID`.
  */
 class ModuleProvider : ContentProvider() {
 

@@ -2,6 +2,7 @@ package dev.freezerx.app
 
 import dev.freezerx.app.power.ChargeCycleRecord
 import dev.freezerx.app.power.PowerMonitor
+import dev.freezerx.app.power.SystemMemorySnapshot
 import dev.freezerx.app.update.UpdateChecker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -9,23 +10,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FreezerXAuditRegressionTest {
-
-    @Test
-    fun `uncoveredDurationMs preserves 8h Deep Doze gap even when trailing 3s overlap live sample`() {
-        val t0 = 1_700_000_000_000L
-        val eightHours = 8L * 3_600_000L
-        val tWake = t0 + eightHours
-        val covered = listOf((tWake - 1_000L) to (tWake + 2_000L))
-        val uncovered = PowerMonitor.uncoveredDurationMs(t0, tWake + 1_000L, covered)
-        assertEquals(eightHours - 1_000L, uncovered)
-    }
-
-    @Test
-    fun `uncoveredDurationMs returns zero when fully covered and merges overlapping intervals`() {
-        val covered = listOf(100L to 300L, 250L to 500L, 600L to 700L)
-        assertEquals(0L, PowerMonitor.uncoveredDurationMs(150L, 450L, covered))
-        assertEquals(100L, PowerMonitor.uncoveredDurationMs(400L, 700L, covered))
-    }
 
     @Test
     fun `filterDisplayCycles keeps active 0m cycle and drops historical ghost cycles`() {
@@ -38,17 +22,17 @@ class FreezerXAuditRegressionTest {
 
     @Test
     fun `update checker compares semver and prefers stable over beta`() {
-        assertTrue(UpdateChecker.compareSemver("2.1.4", "2.1.4-beta.1") > 0)
-        assertTrue(UpdateChecker.compareSemver("2.1.4", "2.1.2") > 0)
+        assertTrue(UpdateChecker.compareSemver("2.4.2", "2.4.2-beta.1") > 0)
+        assertTrue(UpdateChecker.compareSemver("2.4.2", "2.4.1") > 0)
         assertTrue(UpdateChecker.compareSemver("2.1.0-beta.4", "2.1.0-beta.1") > 0)
         assertTrue(UpdateChecker.compareSemver("2.1.0-rc.1", "2.1.0-beta.9") > 0)
-        assertEquals(0, UpdateChecker.compareSemver("v2.1.4", "2.1.4"))
+        assertEquals(0, UpdateChecker.compareSemver("v2.4.2", "2.4.2"))
     }
 
     @Test
     fun `update checker enforces trusted HTTPS host allowlist`() {
-        assertTrue(UpdateChecker.isAllowedDownloadUrl("https://freezerx.liancan.top/downloads/FreezerX-v2.1.4-release.apk"))
-        assertTrue(UpdateChecker.isAllowedDownloadUrl("https://github.com/yunyu614/FreezerX/releases/download/v2.1.4/FreezerX.apk"))
+        assertTrue(UpdateChecker.isAllowedDownloadUrl("https://freezerx.liancan.top/downloads/FreezerX-v2.4.2-release.apk"))
+        assertTrue(UpdateChecker.isAllowedDownloadUrl("https://github.com/yunyu614/FreezerX/releases/download/v2.4.2/FreezerX.apk"))
         assertTrue(UpdateChecker.isAllowedDownloadUrl("https://objects.githubusercontent.com/some/path/FreezerX.apk"))
         assertFalse(UpdateChecker.isAllowedDownloadUrl("http://freezerx.liancan.top/downloads/FreezerX.apk"))
         assertFalse(UpdateChecker.isAllowedDownloadUrl("https://evil.example.com/FreezerX.apk"))
@@ -64,29 +48,8 @@ class FreezerXAuditRegressionTest {
     }
 
     @Test
-    fun `semver comparison ranks v2_4_0 above v2_3_0`() {
-        assertTrue(UpdateChecker.compareSemver("2.4.0", "2.3.0") > 0)
-        assertTrue(UpdateChecker.compareSemver("v2.4.0", "2.4.0-rc.1") > 0)
-    }
-
-    @Test
-    fun `persisted intervals round-trip and preserve 8h overnight gap after morning wake`() {
-        val tSleep = 1_700_000_000_000L
-        val eightHours = 8L * 3_600_000L
-        val tWake = tSleep + eightHours
-        val original = listOf(
-            (tSleep - 3_600_000L) to tSleep,
-            tWake to (tWake + 3_000L),
-        )
-        val restored = PowerMonitor.deserializeIntervals(PowerMonitor.serializeIntervals(original))
-        assertEquals(original, restored)
-        // Daemon CSV interval spanning the overnight sleep must stay 100% uncovered even after morning sampleNow() ran!
-        assertEquals(eightHours, PowerMonitor.uncoveredDurationMs(tSleep, tWake, restored))
-    }
-
-    @Test
-    fun `computeIntervalPowerMw prevents wake-up spike from polluting screen-off energy`() {
-        // Screen was OFF at 120mW, then just turned ON with a 3800mW wake spike after 90s
+    fun `computeIntervalPowerMw prevents wake-up spike and preserves real abnormal standby drain`() {
+        // Screen was OFF at 120mW, then just turned ON with a 3800mW wake spike after 90s -> keeps 120mW
         val eff = PowerMonitor.computeIntervalPowerMw(
             intervalScreenOn = false,
             currentScreenOn = true,
@@ -106,15 +69,24 @@ class FreezerXAuditRegressionTest {
         )
         assertEquals(2_000, onAvg)
 
-        // Long screen-off Deep Doze gap (>15m) caps conservatively
-        val doze = PowerMonitor.computeIntervalPowerMw(
+        // Abnormal screen-off drain (e.g. 900mW) is NOT artificially clamped to 350mW, while extreme spikes cap at 4500mW
+        val abnormalDrain = PowerMonitor.computeIntervalPowerMw(
             intervalScreenOn = false,
             currentScreenOn = false,
-            prevPowerMw = 90,
-            currentPowerMw = 1_200,
-            gapMs = 4L * 3_600_000L,
+            prevPowerMw = 850,
+            currentPowerMw = 950,
+            gapMs = 2L * 3_600_000L,
         )
-        assertEquals(90, doze)
+        assertEquals(900, abnormalDrain)
+
+        val clampedSpike = PowerMonitor.computeIntervalPowerMw(
+            intervalScreenOn = false,
+            currentScreenOn = false,
+            prevPowerMw = 6_000,
+            currentPowerMw = 6_000,
+            gapMs = 60_000L,
+        )
+        assertEquals(4_500, clampedSpike)
     }
 
     @Test
@@ -145,5 +117,19 @@ class FreezerXAuditRegressionTest {
             gapMs = 3_600_000L,
         )
         assertEquals(120.0, fallbackMwh, 0.01)
+    }
+
+    @Test
+    fun `system memory snapshot computes safe bounded ratios`() {
+        val snap = SystemMemorySnapshot(
+            ramTotalKb = 12_000_000L,
+            ramAvailKb = 4_800_000L,
+            swapTotalKb = 8_000_000L,
+            swapFreeKb = 6_000_000L,
+        )
+        assertEquals(7_200_000L, snap.ramUsedKb)
+        assertEquals(60, snap.ramPercent)
+        assertEquals(2_000_000L, snap.swapUsedKb)
+        assertEquals(0.25f, snap.swapRatio, 0.001f)
     }
 }

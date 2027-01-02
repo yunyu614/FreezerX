@@ -102,7 +102,7 @@ object FloatingPowerOverlay {
         val clamped = cfg.copy(
             offsetX = cfg.offsetX.coerceIn(-240, 240),
             offsetY = cfg.offsetY.coerceIn(0, 120),
-            fontSizeDp = cfg.fontSizeDp.coerceIn(5.5f, 12.0f),
+            fontSizeDp = cfg.fontSizeDp.coerceIn(5.5f, 14.0f),
             alphaPct = cfg.alphaPct.coerceIn(20, 95),
         )
         cachedConfig = clamped

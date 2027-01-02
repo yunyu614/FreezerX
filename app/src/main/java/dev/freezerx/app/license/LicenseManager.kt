@@ -252,14 +252,14 @@ class LicenseManager private constructor(private val context: Context) {
             runCatching { rootTokenWriter?.invoke(localSaved) }
         }
 
-        // 3. Auto-restore from cloud after ROM flash, or silently migrate legacy token to hardware ID.
-        val needsCloudRestore = !_state.value.isPro
+        // 3. Privacy-first: NEVER silently contact the activation server for non-Pro users on startup.
+        // Only migrate an existing local Pro token to hardware ID when the user is already Pro.
         val needsHardwareMigration = _state.value.isPro &&
             hwDeviceCode != null &&
             !localSaved.isNullOrBlank() &&
             tokenDevice(localSaved)?.equals(hwDeviceCode, ignoreCase = true) != true
 
-        if (needsCloudRestore || needsHardwareMigration) {
+        if (needsHardwareMigration) {
             restoreFromCloud()
         }
     }

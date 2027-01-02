@@ -1347,6 +1347,7 @@ class RootFreezerController private constructor(private val context: Context) {
             appendLine("charging_relax=${if (_chargingRelax.value) 1 else 0}")
             appendLine("keep_service_alive=${if (keepAlive) 1 else 0}")
             appendLine("dual_cell=${if (powerState.dualCellEnabled) 1 else 0}")
+            appendLine("power_unit_mode=${powerState.powerUnitMode}")
             appendLine("block_chain_wake=${if (_blockChainWake.value) 1 else 0}")
             appendLine("screen_off_deep_sleep=${if (_screenOffDeepSleep.value) 1 else 0}")
             appendLine("zram_reclaim=${if (_zramReclaim.value) 1 else 0}")
@@ -1606,15 +1607,19 @@ class RootFreezerController private constructor(private val context: Context) {
         }
         ebpfAttached = ebpf
 
+        if (root.has("powerUnitUa")) {
+            PowerMonitor.get(context).syncDaemonUnit(root.optBoolean("powerUnitUa", true))
+        }
         PowerMonitor.get(context).updateBatteryHealth(cycleCount, chargeFull, chargeDesign)
         val nowMs = System.currentTimeMillis()
-        if (lastPowerIngestAt == 0L || nowMs - lastPowerIngestAt >= 30_000L) {
+        val ingestIntervalMs = if (root.optBoolean("screenOn", true)) 10_000L else 60_000L
+        if (lastPowerIngestAt == 0L || nowMs - lastPowerIngestAt >= ingestIntervalMs) {
             lastPowerIngestAt = nowMs
             val csvFile = File("/data/adb/freezerx/power_samples.csv")
             if (csvFile.canRead()) {
                 PowerMonitor.get(context).ingestDaemonPowerLog()
             } else {
-                val csvTail = execRoot("tail -n 2000 /data/adb/freezerx/power_samples.csv 2>/dev/null")
+                val csvTail = execRoot("tail -n 3000 /data/adb/freezerx/power_samples.csv 2>/dev/null")
                 if (csvTail.isNotBlank()) {
                     PowerMonitor.get(context).ingestDaemonPowerLines(csvTail.lineSequence())
                 }

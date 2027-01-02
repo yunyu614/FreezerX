@@ -39,6 +39,7 @@ class PowerMonitorService : Service() {
     }
 
     private var lastTickAt = 0L
+    private var lastDaemonPullAt = 0L
     private var lastTickCharging: Boolean? = null
     private var lastNotifyAt = 0L
     private var lastNotifyPowerW = Double.NaN
@@ -61,13 +62,13 @@ class PowerMonitorService : Service() {
                 val now = System.currentTimeMillis()
                 val gap = if (lastTickAt > 0L) now - lastTickAt else 0L
                 lastTickAt = now
-                // After deep sleep or OEM freeze gap, trigger Root-backed daemon CSV ingestion
-                // so unplug / overnight stats sync even without opening the app UI.
-                if (gap > 45_000L) {
-                    dev.freezerx.app.root.RootFreezerController.get(this@PowerMonitorService).ingestDaemonPowerAsync()
-                }
                 val sample = monitor.sampleNow()
-                if (lastTickCharging != null && lastTickCharging != sample.charging) {
+                // Periodically sync the single authoritative daemon CSV (15s when screen ON, or immediately after sleep/charging flip)
+                if (gap > 45_000L ||
+                    (lastTickCharging != null && lastTickCharging != sample.charging) ||
+                    (sample.screenOn && now - lastDaemonPullAt >= 15_000L)
+                ) {
+                    lastDaemonPullAt = now
                     dev.freezerx.app.root.RootFreezerController.get(this@PowerMonitorService).ingestDaemonPowerAsync()
                 }
                 lastTickCharging = sample.charging

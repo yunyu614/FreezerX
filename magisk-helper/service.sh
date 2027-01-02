@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# FreezerX Helper v2.4.0
+# FreezerX Helper v2.4.2
 # Wait until Android boot completes, then supervise freezerx-daemon in blocking mode:
 # - Zero polling overhead while daemon is alive (parent sleeps in wait())
 # - Millisecond-level cgroup thaw immediately if daemon is killed by OOM/SIGKILL/crash

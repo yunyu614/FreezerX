@@ -27,6 +27,7 @@
 #include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -44,6 +45,7 @@
 #define STATUS_TMP_PATH   BASE_DIR "/status.json.tmp"
 #define STATUS_PATH       BASE_DIR "/status.json"
 #define POWER_LOG_PATH    BASE_DIR "/power_samples.csv"
+#define POWER_UNIT_PATH   BASE_DIR "/power_unit"
 #define LOCK_PATH         BASE_DIR "/daemon.lock"
 #define FROZEN_LOG_TMP    BASE_DIR "/frozen_paths.txt.tmp"
 #define FROZEN_LOG_PATH   BASE_DIR "/frozen_paths.txt"
@@ -98,6 +100,7 @@ struct daemon_config {
     bool charging_relax;
     bool keep_service_alive;
     bool dual_cell;
+    int  power_unit_mode; /* 0=auto-lock once, 1=force uA, 2=force mA */
     bool block_chain_wake;
     bool screen_off_deep_sleep;
     bool zram_reclaim;
@@ -119,6 +122,7 @@ static struct daemon_config g_cfg = {
     .charging_relax = true,
     .keep_service_alive = false,
     .dual_cell = false,
+    .power_unit_mode = 0,
     .block_chain_wake = true,
     .screen_off_deep_sleep = true,
     .zram_reclaim = true,
@@ -796,7 +800,15 @@ static void init_ebpf(void)
         return;
     }
     if (bpf_object__load(g_bpf_obj) != 0) {
-        if (!g_ebpf_err[0]) snprintf(g_ebpf_err, sizeof(g_ebpf_err), "bpf_load failed (errno=%d)", errno);
+        struct utsname u;
+        int kmaj = 0, kmin = 0;
+        if (uname(&u) == 0 && sscanf(u.release, "%d.%d", &kmaj, &kmin) == 2 &&
+            (kmaj < 5 || (kmaj == 5 && kmin < 8))) {
+            snprintf(g_ebpf_err, sizeof(g_ebpf_err),
+                     "kernel %d.%d < 5.8 (eBPF RingBuf requires Linux 5.8+ / GKI)", kmaj, kmin);
+        } else if (!g_ebpf_err[0]) {
+            snprintf(g_ebpf_err, sizeof(g_ebpf_err), "bpf_load failed (errno=%d)", errno);
+        }
         bpf_object__close(g_bpf_obj);
         g_bpf_obj = NULL;
         return;
@@ -855,6 +867,10 @@ static void load_config(void)
         else if (strcmp(line, "charging_relax") == 0) g_cfg.charging_relax = atoi(val) != 0;
         else if (strcmp(line, "keep_service_alive") == 0) g_cfg.keep_service_alive = atoi(val) != 0;
         else if (strcmp(line, "dual_cell") == 0) g_cfg.dual_cell = atoi(val) != 0;
+        else if (strcmp(line, "power_unit_mode") == 0) {
+            int m = atoi(val);
+            g_cfg.power_unit_mode = (m >= 0 && m <= 2) ? m : 0;
+        }
         else if (strcmp(line, "block_chain_wake") == 0) g_cfg.block_chain_wake = atoi(val) != 0;
         else if (strcmp(line, "screen_off_deep_sleep") == 0) g_cfg.screen_off_deep_sleep = atoi(val) != 0;
         else if (strcmp(line, "zram_reclaim") == 0) g_cfg.zram_reclaim = atoi(val) != 0;
@@ -1271,11 +1287,28 @@ static int g_low_cur_streak = 0;
 static int g_high_cur_streak = 0;
 static bool g_brand_prefers_ma = false;
 static bool g_brand_probed = false;
+static bool g_unit_locked = false;
+
+static void persist_power_unit(int is_ua)
+{
+    FILE *uf = fopen(POWER_UNIT_PATH, "w");
+    if (!uf) return;
+    fprintf(uf, "%d\n", is_ua ? 1 : 0);
+    fclose(uf);
+    chmod(POWER_UNIT_PATH, 0644);
+}
 
 static void probe_brand_current_unit(void)
 {
     if (g_brand_probed) return;
     g_brand_probed = true;
+    char ubuf[16];
+    if (read_file_str(POWER_UNIT_PATH, ubuf, sizeof(ubuf))) {
+        int saved = atoi(ubuf);
+        g_sysfs_cur_is_ua = (saved != 0) ? 1 : 0;
+        g_unit_locked = true;
+        return;
+    }
     struct stat st;
     if (stat("/sys/class/oplus_chg", &st) == 0) {
         g_brand_prefers_ma = true;
@@ -1312,26 +1345,34 @@ static void record_power_sample(bool screen_on, bool charging)
 
     int volt_mv = (raw_volt > 100000) ? (int)(raw_volt / 1000) : (int)raw_volt;
     long abs_cur = raw_cur < 0 ? -raw_cur : raw_cur;
-    long ua_thresh = g_brand_prefers_ma ? 50000L : 35000L;
-    int need_high = g_brand_prefers_ma ? 2 : 1;
-    if (abs_cur >= ua_thresh || (!charging && abs_cur > 20000L)) {
-        g_high_cur_streak++;
-        g_low_cur_streak = 0;
-        if (g_high_cur_streak >= need_high || abs_cur > 45000L) {
-            g_sysfs_cur_is_ua = 1;
-        }
-    } else {
-        g_high_cur_streak = 0;
-        /* Only treat low current as mA indicator when DISCHARGING with screen ON (avoid trickle/bypass charging flip) */
-        if (g_sysfs_cur_is_ua != 0 && !charging && screen_on && abs_cur >= 80 && abs_cur <= 12000) {
-            g_low_cur_streak++;
-            int need_low = (g_sysfs_cur_is_ua == 1) ? 10 : 3;
-            if (g_low_cur_streak >= need_low) {
-                g_sysfs_cur_is_ua = 0;
-                g_low_cur_streak = 0;
+    if (g_cfg.power_unit_mode == 1) {
+        g_sysfs_cur_is_ua = 1;
+    } else if (g_cfg.power_unit_mode == 2) {
+        g_sysfs_cur_is_ua = 0;
+    } else if (!g_unit_locked) {
+        long ua_thresh = g_brand_prefers_ma ? 50000L : 35000L;
+        int need_high = g_brand_prefers_ma ? 2 : 1;
+        if (abs_cur >= ua_thresh || (!charging && abs_cur > 20000L)) {
+            g_high_cur_streak++;
+            g_low_cur_streak = 0;
+            if (g_high_cur_streak >= need_high || abs_cur > 45000L) {
+                g_sysfs_cur_is_ua = 1;
+                g_unit_locked = true;
+                persist_power_unit(1);
             }
         } else {
-            g_low_cur_streak = 0;
+            g_high_cur_streak = 0;
+            if (g_sysfs_cur_is_ua != 0 && !charging && screen_on && abs_cur >= 80 && abs_cur <= 12000) {
+                g_low_cur_streak++;
+                if (g_low_cur_streak >= 3) {
+                    g_sysfs_cur_is_ua = 0;
+                    g_unit_locked = true;
+                    g_low_cur_streak = 0;
+                    persist_power_unit(0);
+                }
+            } else {
+                g_low_cur_streak = 0;
+            }
         }
     }
     double ma = (g_sysfs_cur_is_ua == 0) ? (double)abs_cur : ((double)abs_cur / 1000.0);
@@ -1357,9 +1398,9 @@ static void record_power_sample(bool screen_on, bool charging)
     fclose(f);
     chmod(POWER_LOG_PATH, 0644);
 
-    /* Cap log file size at ~512KB (~10,000+ rows, covers multiple days of standby) */
+    /* Cap log file size at ~1MB (~20,000+ rows, covers 5+ days of continuous single-source telemetry) */
     struct stat st;
-    if (stat(POWER_LOG_PATH, &st) == 0 && st.st_size > 524288) {
+    if (stat(POWER_LOG_PATH, &st) == 0 && st.st_size > 1048576) {
         char tmp_path[128];
         snprintf(tmp_path, sizeof(tmp_path), "%s.trim", POWER_LOG_PATH);
         FILE *in = fopen(POWER_LOG_PATH, "r");
@@ -1587,8 +1628,8 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
         }
     }
 
-    fprintf(out, "{\"ts\":%lld,\"pid\":%d,\"ver\":\"2.4.1-beta.1\",\"ebpf\":%s,\"ebpfErr\":\"%s\",\"ringbufDrops\":%llu,"
-                 "\"dryRun\":%s,\"enabled\":%s,\"screenOn\":%s,\"charging\":%s,"
+    fprintf(out, "{\"ts\":%lld,\"pid\":%d,\"ver\":\"2.4.2\",\"ebpf\":%s,\"ebpfErr\":\"%s\",\"ringbufDrops\":%llu,"
+                 "\"dryRun\":%s,\"enabled\":%s,\"screenOn\":%s,\"charging\":%s,\"powerUnitUa\":%s,"
                  "\"gameFocusActive\":%s,\"autoExtremeActive\":%s,"
                  "\"cycleCount\":%d,\"chargeFull\":%d,\"chargeDesign\":%d,"
                  "\"fgUid\":%d,\"blockedWakes\":%llu,\"reclaimSupported\":%s,\"apps\":[",
@@ -1601,6 +1642,7 @@ static void evaluate_and_write_status(bool screen_on, bool charging)
             g_cfg.enabled ? "true" : "false",
             screen_on ? "true" : "false",
             charging ? "true" : "false",
+            (g_sysfs_cur_is_ua != 0) ? "true" : "false",
             g_game_focus_active ? "true" : "false",
             g_auto_extreme_active ? "true" : "false",
             cycle_count, charge_full, charge_design,

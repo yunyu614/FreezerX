@@ -23,5 +23,6 @@
 -keep public class dev.freezerx.app.channel.ModuleProvider { *; }
 -keep public class dev.freezerx.app.power.FreezerTileService { *; }
 -keep public class dev.freezerx.app.power.FreezerWidgetProvider { *; }
+-keep public class dev.freezerx.app.power.WidgetActionReceiver { *; }
 
 -dontwarn android.app.**

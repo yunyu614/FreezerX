@@ -7,7 +7,7 @@ PROPFILE=false
 POSTFSDATA=false
 LATESTARTSERVICE=true
 
-ui_print "- FreezerX Helper v2.4.1"
+ui_print "- FreezerX Helper v2.4.2"
 ui_print "- Compatible with Magisk / KernelSU / SukiSU / ZayuKSU / APatch"
 ui_print "- No system files are modified (boot service only)."
 

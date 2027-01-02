@@ -1,6 +1,6 @@
 {
-  "versionName": "2.4.0",
-  "versionCode": 240,
-  "changelog": "• 四档托管策略彻底真实化：强力省电支持更短延迟与 adj≥200 压制；严格隔离新增按 UID 强制拦截链式唤醒 + 原生 AppOps 禁自启与后台限制\n• 守护可靠性架构升级：helper 升级为阻塞式父进程监管（零轮询开销，异常死亡毫秒级自动解冻防卡死）+ daemon oom_score_adj=-900 + 心跳防假死检测 + eBPF 写入双检防竞态\n• 能效与自耗电大幅减负：PowerMonitor 改用内存环形缓冲（取消每 3 秒查 6 小时库）+ 条件单点采样 + 通知变化节流 + 曲线真时间戳横轴 + 本机 7 日中位数自适应偷跑诊断\n• 自动化下沉与体验升级：游戏专注与高温/低电自动极致下沉至 daemon 1 秒响应；全新 3 步透明新人引导（完成引导才启动托管、可选先仅演练观察）；全量本地/云端配置备份（含游戏/微信QQ/微胶囊/场景）\n• 安全与排障加固：Widget 动作隔离至非导出 Receiver、Shortcut 来源校验、收款码与更新回退域名白名单、一键体检新增心跳/BTF/cgroup 可写性与脱敏诊断报告导出、支持永久固定免冻锁",
-  "downloadUrl": "https://freezerx.liancan.top/downloads/FreezerX-v2.4.0-release.apk"
+  "versionName": "2.4.2",
+  "versionCode": 244,
+  "changelog": "• 功耗统计架构彻底重构（对标 Scene 单源模式）：砍掉 App 与 Daemon 双源对账，改为由 freezerx-daemon 单源采集落盘、App 纯读取展示，彻底消除重复计费、漏算息屏与周期错位\n• 统一电流单位锁定与持久化：Daemon 首次识别 µA/mA 后持久化锁定并同步给 App，杜绝重启漂移或 1000 倍跳变；移除息屏 350mW 人工限幅，真实反映异常偷跑\n• 隐私与合规全面加固：默认关闭非 Pro 用户的启动自动联网找回；拆分并统一原生 GPL-2.0 与客户端专有许可，补齐第三方开源声明\n• 内核兼容性与排障升级：新增 Linux < 5.8 内核 eBPF RingBuf 明确诊断提示；修复悬浮微胶囊字号保存范围截断与 ProGuard/Provider 细节",
+  "downloadUrl": "https://freezerx.liancan.top/downloads/FreezerX-v2.4.2-release.apk"
 }

@@ -120,12 +120,11 @@ const val BACKDROP_URL = "https://github.com/Kyant0/AndroidLiquidGlass"
 val APP_VERSION: String = dev.freezerx.app.BuildConfig.VERSION_NAME
 
 private val CURRENT_VERSION_CHANGELOG = """
-v2.4.1 更新内容：
-• 重做亮/息屏与历史周期统计：修复整夜息屏漏算或错算成亮屏、唤醒瞬间拉高息屏均耗、旁路充电误清周期等问题，接入硬件库仑计并完善跨 ROM 兼容
-• 重做内存占用统计：应用内存改用真实 PSS（不再虚高），首页卡片与悬浮胶囊统一读取并兼容 SELinux 受限机型
-• 修复「严格隔离」切回普通模式、清数据或卸载后后台权限未自动恢复的问题
-• 增强守护进程稳定性：eBPF 丢包自动安全解冻，守护异常自动重启，对齐游戏专注与高温控温策略
-• 修复横竖屏/折叠屏切页空白、备份还原主题壁纸错位、悬浮胶囊默认字号与快捷方式解冻等细节问题
+v2.4.2 更新内容：
+• 功耗统计架构彻底重构（对标 Scene 单源模式）：砍掉 App 与 Daemon 双源对账，改为由 freezerx-daemon 单源采集落盘、App 纯读取展示，彻底消除重复计费、漏算息屏与周期错位
+• 统一电流单位锁定与持久化：Daemon 首次识别 µA/mA 后持久化锁定并同步给 App，杜绝重启漂移或 1000 倍跳变；移除息屏 350mW 人工限幅，真实反映异常偷跑
+• 隐私与合规全面加固：默认关闭非 Pro 用户的启动自动联网找回（仅用户主动恢复或已激活迁移时联网）；拆分并统一原生 GPL-2.0 与客户端专有许可，补齐第三方开源声明
+• 内核兼容性与排障升级：新增 Linux < 5.8 内核 eBPF RingBuf 明确诊断提示；修复悬浮微胶囊字号保存范围截断与 ProGuard/Provider 细节
 """.trimIndent()
 private const val SITE_HOME_URL = "https://liancan.top"
 private const val SITE_PROJECT_URL = "https://freezerx.liancan.top"

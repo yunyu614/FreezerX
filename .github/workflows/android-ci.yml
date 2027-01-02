@@ -9,6 +9,9 @@ on:
     tags:
       - "v*"
 
+permissions:
+  contents: read
+
 jobs:
   verify-native-and-scripts:
     runs-on: ubuntu-24.04-arm
@@ -18,6 +21,36 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Verify Helper Scripts & Worker Syntax
+        run: |
+          sh -n magisk-helper/service.sh magisk-helper/customize.sh magisk-helper/uninstall.sh
+          if command -v node >/dev/null 2>&1; then
+            node --check license-server/worker.js
+          fi
+
+      - name: Verify Tag Matches app/build.gradle.kts & docs/version.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          APP_VER=$(grep 'versionName =' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          if [ "$APP_VER" != "$TAG_VER" ]; then
+            echo "FAIL: Tag v$TAG_VER does not match app/build.gradle.kts versionName=$APP_VER"
+            exit 1
+          fi
+          case "$TAG_VER" in
+            *beta*|*alpha*|*rc*)
+              echo "Prerelease tag v$TAG_VER: skipping docs/version.json stable check"
+              ;;
+            *)
+              DOC_VER=$(grep '"versionName"' docs/version.json | sed -E 's/.*"versionName"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')
+              if [ "$DOC_VER" != "$APP_VER" ]; then
+                echo "FAIL: docs/version.json versionName=$DOC_VER does not match app versionName=$APP_VER"
+                exit 1
+              fi
+              ;;
+          esac
+          echo "PASS: Tag v$TAG_VER matches versionName=$APP_VER"
 
       - name: Install ARM64 static eBPF/C build toolchain
         run: |
@@ -68,6 +101,7 @@ jobs:
           file /tmp/arm64-out/freezerx-daemon | grep -qi "statically linked"
           grep -a -q "max_brightness" /tmp/arm64-out/freezerx-daemon
           grep -a -q "power_samples.csv" /tmp/arm64-out/freezerx-daemon
+          grep -a -q "power_unit" /tmp/arm64-out/freezerx-daemon
           ls -lh /tmp/arm64-out/
 
       - name: Upload Fresh ARM64 Daemon & eBPF Artifacts
@@ -81,7 +115,7 @@ jobs:
     needs: verify-native-and-scripts
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
 
     steps:
       - name: Checkout
@@ -111,7 +145,14 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Run Unit Tests & Lint (PRs without signing secrets)
+        if: github.event_name == 'pull_request'
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --console=plain
+
       - name: Run All Unit Tests & Build Signed Release APK
+        if: github.event_name != 'pull_request'
         env:
           FREEZERX_KEYSTORE_BASE64: ${{ secrets.FREEZERX_KEYSTORE_BASE64 }}
           FREEZERX_KEYSTORE_PASS: ${{ secrets.FREEZERX_KEYSTORE_PASS }}
@@ -126,6 +167,7 @@ jobs:
           ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --console=plain
 
       - name: Verify Release APK Embeds Fresh ARM64 Daemon & BTF eBPF Object
+        if: github.event_name != 'pull_request'
         run: |
           APK=$(ls app/build/outputs/apk/release/*.apk | head -n1)
           unzip -o "$APK" 'assets/ebpf/freezerx-daemon' 'assets/ebpf/freezerx_binder.bpf.o' -d /tmp/apk_verify >/dev/null
@@ -135,7 +177,7 @@ jobs:
             echo "FAIL: eBPF object missing .BTF section!"
             exit 1
           fi
-          if grep -a -q "frozen_paths.txt" /tmp/apk_verify/assets/ebpf/freezerx-daemon; then
+          if grep -a -q "power_unit" /tmp/apk_verify/assets/ebpf/freezerx-daemon; then
             echo "PASS: Fresh ARM64 static freezerx-daemon embedded in APK!"
           else
             echo "FAIL: Stale freezerx-daemon detected in APK!"
@@ -143,6 +185,7 @@ jobs:
           fi
 
       - name: Prepare Release APK
+        if: github.event_name != 'pull_request'
         run: |
           mkdir -p dist
           VERSION=$(grep 'versionName =' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
@@ -150,14 +193,28 @@ jobs:
           ls -lh dist/
 
       - name: Upload APK Artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: freezerx-release-apk
           path: dist/*.apk
           if-no-files-found: error
 
+  publish-release:
+    needs: build-release
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Release APK Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: freezerx-release-apk
+          path: dist
+
       - name: Publish GitHub Release on Tag
-        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
