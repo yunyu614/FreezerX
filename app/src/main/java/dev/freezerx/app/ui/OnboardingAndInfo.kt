@@ -120,12 +120,12 @@ const val BACKDROP_URL = "https://github.com/Kyant0/AndroidLiquidGlass"
 val APP_VERSION: String = dev.freezerx.app.BuildConfig.VERSION_NAME
 
 private val CURRENT_VERSION_CHANGELOG = """
-v2.4.1-beta.1（二次审计修复测试版）更新内容：
-• 修复严格隔离 AppOps 生命周期：移除 AOSP 不存在的 BOOT_COMPLETED，持久化受管 RUN_ANY_IN_BACKGROUND 列表至 /data/adb/freezerx/isolated_appops.txt，切回非隔离、彻底清除数据或卸载模块时自动恢复 allow
-• 修复快捷方式空调用方绕过：当调用方为空或非受信任桌面时，弹出确认框由用户点击确认后再执行；Widget 与快捷方式的一键全部解冻统一走带 cgroup 直接回退的 thawAll()
-• 修复守护可靠性边界：eBPF ringbuf 溢出丢包时自动触发安全全量解冻；心跳超时按亮屏 20s / 息屏 60s 区分并在超时时强制重启僵死守护进程；修复无 eBPF / 心跳异常时主界面与顶栏状态展示
-• 修复 UI 与备份细节：修复横竖屏/折叠屏切换后非首页空白、修复全量备份主题/壁纸 prefs key 错配、修复微胶囊首次加载字号 fallback 仍为 7dp、修复 PowerScreen 3 秒重查 SQLite 与近 7 日中位数自然日窗口
-• 对齐自动化策略：游戏专注进入时尊重充电放松开关并按 UID 去重；daemon 高温自动极致阈值对齐为 40.0°C（36.5°C 回滞）；刷机免码恢复态访问云备份/解绑提供清晰引导提示
+v2.4.1 更新内容：
+• 重做亮/息屏与历史周期统计：修复整夜息屏漏算或错算成亮屏、唤醒瞬间拉高息屏均耗、旁路充电误清周期等问题，接入硬件库仑计并完善跨 ROM 兼容
+• 重做内存占用统计：应用内存改用真实 PSS（不再虚高），首页卡片与悬浮胶囊统一读取并兼容 SELinux 受限机型
+• 修复「严格隔离」切回普通模式、清数据或卸载后后台权限未自动恢复的问题
+• 增强守护进程稳定性：eBPF 丢包自动安全解冻，守护异常自动重启，对齐游戏专注与高温控温策略
+• 修复横竖屏/折叠屏切页空白、备份还原主题壁纸错位、悬浮胶囊默认字号与快捷方式解冻等细节问题
 """.trimIndent()
 private const val SITE_HOME_URL = "https://liancan.top"
 private const val SITE_PROJECT_URL = "https://freezerx.liancan.top"
