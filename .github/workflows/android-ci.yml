@@ -24,9 +24,11 @@ jobs:
 
       - name: Verify Helper Scripts & Worker Syntax
         run: |
-          sh -n magisk-helper/service.sh magisk-helper/customize.sh magisk-helper/uninstall.sh
+          for s in magisk-helper/service.sh magisk-helper/customize.sh magisk-helper/uninstall.sh; do
+            sh -n "$s"
+          done
           if command -v node >/dev/null 2>&1; then
-            node --check license-server/worker.js
+            node --input-type=module --check < license-server/worker.js
           fi
 
       - name: Verify Tag Matches app/build.gradle.kts & docs/version.json
